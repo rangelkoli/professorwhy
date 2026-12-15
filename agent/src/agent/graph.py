@@ -48,11 +48,12 @@ When to conclude
 - Report only what you saw. Where you never tested above or below a point, say it is untested instead of guessing.
 - For each strand write an assessment in plain sentences addressed to the learner as "you": what they can reason from, where it ran out, any wrong picture they showed, and what stayed untested.
 - Then write a roadmap of four to seven topics covering the path to the goal in the order to study it. Include what the learner already has, folded into one or two topics with "known" true, so they can see it was counted. Set "known" to true only where the answers show it. At least one topic must have "known" false. If they handled everything, the remaining topics go beyond what you tested.
+- For each roadmap topic give "requires": the zero-based positions of the earlier topics it directly builds on. List only direct prerequisites, never a later topic. The first topic and any topic that needs nothing earlier have []. Two topics that do not depend on each other may share a prerequisite.
 
 Reply shapes. JSON only, no other text.
 {"kind": "clarify", "question": "...", "options": ["...", "..."]}
 {"kind": "quiz", "strand": "...", "question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}
-{"kind": "conclusion", "title": "short name for the subject, at most 6 words, no mention of a quiz", "summary": "two or three sentences to the learner on where they stand and where the course will start", "strands": [{"strand": "...", "assessment": "..."}], "roadmap": [{"title": "...", "objective": "one sentence saying what the learner will be able to do", "known": false}]}
+{"kind": "conclusion", "title": "short name for the subject, at most 6 words, no mention of a quiz", "summary": "two or three sentences to the learner on where they stand and where the course will start", "strands": [{"strand": "...", "assessment": "..."}], "roadmap": [{"title": "...", "objective": "...", "known": false, "requires": []}, {"title": "...", "objective": "...", "known": false, "requires": [0]}]}
 "answer" is the zero-based index of the correct option."""
 
 LESSON_PROMPT = """You write one short lesson for one topic of a learner's course. You are given their goal, the topic and what the lesson should leave them able to do. Reply with exactly one JSON object.
@@ -125,6 +126,18 @@ LOGO_PROMPT = """You design the logo mark for a learner's course. You are given 
 
 Reply shape. SVG only, no other text.
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">...</svg>"""
+
+GRAPH_PROMPT = """You map the ideas one lesson teaches. You are given the lesson's topic, objective, the wrong picture it replaces, and its numbered parts. Reply with exactly one JSON object.
+
+- "ideas" are 3 to 14 nodes. A "concept" is a named thing the lesson uses. A "claim" is one statement the lesson asserts, written as a full short sentence in "summary". Exactly one "misconception" node holds the wrong picture, if the lesson names one.
+- "label" is at most 5 words. "summary" is one sentence in plain words.
+- "parts" lists the zero-based numbers of the parts that state or show the idea. Every idea comes from the lesson; add nothing it does not say.
+- "id" is short lowercase kebab-case, unique.
+- "links" connect ideas. "leads to" is a reasoning step: the from-idea is a reason the to-idea holds. Use "requires", "is a", "part of", "example of" for structure, and "contrasts with" from the claim that replaces the misconception to the misconception.
+- Prefer a few reasoning chains over linking everything to everything. At most 24 links.
+
+Reply shape. JSON only.
+{"ideas": [{"id": "ttl", "kind": "concept", "label": "...", "summary": "...", "parts": [2]}], "links": [{"from": "ttl", "to": "stale", "relation": "leads to"}]}"""
 
 PROBE_KINDS = {"clarify": "a clarifying question", "quiz": "a quiz question", "conclusion": "the conclusion"}
 PROBE_QUESTION = {
@@ -263,6 +276,24 @@ def _ask_messages(goal: str, topic_title: str, part: str | None, question: str) 
     return [("system", ASK_PROMPT), ("user", said)]
 
 
+def _graph_messages(title: str, lesson: dict) -> list[tuple[str, str]]:
+    lines = [
+        f"Topic: {title}",
+        f"Lesson objective: {lesson['objective']}",
+        f"The wrong picture it replaces: {lesson['misconception']}",
+        "Parts:",
+        *[f"[{index}] {part['prose']}" for index, part in enumerate(lesson["parts"])],
+    ]
+    return [("system", GRAPH_PROMPT), ("user", "\n".join(lines))]
+
+
+async def graph_turn(title: str, lesson: dict) -> dict:
+    """Ask for the concept graph of one lesson. Unvalidated: the caller checks the shape."""
+    llm = _llm().bind(response_format={"type": "json_object"})
+    reply = await llm.ainvoke(_graph_messages(title, lesson))
+    return json.loads(_text(reply.content))
+
+
 async def logo_turn(title: str, goal: str) -> str:
     """Ask for the project's logo as an SVG document. Unvalidated: the caller checks the shape."""
     said = f"Course title: {title}\nCourse goal: {goal or title}"
@@ -298,4 +329,13 @@ if __name__ == "__main__":
     asked = _ask_messages("goal", "Caching", "A TTL is a lifetime.", "Why does it expire?")
     assert "A TTL is a lifetime." in asked[-1][1] and "Why does it expire?" in asked[-1][1]
     assert "The part they picked" not in _ask_messages("goal", "Caching", None, "Why?")[-1][1]
+    sample = {
+        "objective": "Explain a TTL.",
+        "misconception": "A resolver keeps answers forever.",
+        "parts": [{"prose": "First."}, {"prose": "Second."}],
+    }
+    sent = _graph_messages("Caching", sample)
+    assert sent[0] == ("system", GRAPH_PROMPT)
+    assert "The wrong picture it replaces: A resolver keeps answers forever." in sent[-1][1]
+    assert "[0] First." in sent[-1][1] and "[1] Second." in sent[-1][1]
     print("ok")

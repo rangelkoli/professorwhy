@@ -1,65 +1,78 @@
 import { auth } from "@clerk/nextjs/server";
-import { ArrowRight, Check } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
+import { KnowledgeGraph } from "@/components/knowledge-graph";
 import { LessonStage } from "@/components/lesson-stage";
 import { ProjectLogo } from "@/components/project-logo";
+import { RoadmapMap } from "@/components/roadmap-map";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { loadProjects, type Project, type TopicStatus } from "@/lib/projects";
+import { loadProjects, type Project } from "@/lib/projects";
 
 // ponytail: auth() needs the request, so this route can't prerender
 export const instant = false;
 
-function TopicMark({ status }: { status: TopicStatus }) {
-  if (status === "done") {
-    return (
-      <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white">
-        <Check className="size-3" strokeWidth={2.5} />
-      </span>
-    );
-  }
-  if (status === "current") {
-    return (
-      <span className="flex size-5 shrink-0 items-center justify-center rounded-full border-2 border-[#7251FA]">
-        <span className="size-1.5 rounded-full bg-[#7251FA]" />
-      </span>
-    );
-  }
-  return (
-    <span className="flex size-5 shrink-0 items-center justify-center rounded-full border border-border">
-      <span className="size-1.5 rounded-full bg-foreground/25" />
-    </span>
-  );
-}
-
-function ProjectDashboard({ project }: { project: Project }) {
+function ProjectDashboard({ project, concepts }: { project: Project; concepts: string | null }) {
   const total = project.topics.length;
-  const completed = project.topics.filter((topic) => topic.status === "done");
   const remaining = project.topics.filter((topic) => topic.status !== "done");
-  const done = completed.length;
-  const next = remaining[0] ?? project.topics[0];
+  const done = total - remaining.length;
+  const current =
+    project.topics.find((topic) => topic.status === "current") ??
+    remaining[0] ??
+    project.topics[0];
+  const active = concepts ? project.topics.find((topic) => topic.id === concepts) : undefined;
   const percent = total === 0 ? 0 : Math.round((done / total) * 100);
+  const openTopic = active?.id ?? current?.id;
 
   return (
-    <div className="mx-auto w-full max-w-3xl flex-1">
-      <div className="pb-6">
-        <h1 className="flex items-center gap-2 text-lg font-semibold">
-          <ProjectLogo
-            projectId={project.id}
-            title={project.title}
-            logo={project.logo}
-            className="size-6"
-            draw
-          />
-          {project.title}
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          {remaining.length === 0
-            ? "Every topic is complete."
-            : `${remaining.length} of ${total} topics remaining`}
-        </p>
+    <div className="mx-auto w-full min-w-0 max-w-3xl flex-1">
+      <div className="flex flex-col gap-3 pb-6 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h1 className="flex items-center gap-2 text-lg font-semibold">
+            <ProjectLogo
+              projectId={project.id}
+              title={project.title}
+              logo={project.logo}
+              className="size-6"
+              draw
+            />
+            {project.title}
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            {remaining.length === 0
+              ? "Every topic is complete."
+              : `${remaining.length} of ${total} topics remaining`}
+          </p>
+        </div>
+        <nav
+          aria-label="Project view"
+          className="inline-flex shrink-0 self-start rounded-full border border-border bg-muted/40 p-0.5 text-xs"
+        >
+          <Link
+            href={`/dashboard/projects/${project.id}`}
+            aria-current={concepts ? undefined : "page"}
+            className={`rounded-full px-3 py-1 font-medium transition-colors ${
+              concepts
+                ? "text-muted-foreground hover:text-foreground"
+                : "bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
+            }`}
+          >
+            Roadmap
+          </Link>
+          <Link
+            href={`/dashboard/projects/${project.id}?concepts=${concepts ?? current?.id}`}
+            aria-current={concepts ? "page" : undefined}
+            className={`rounded-full px-3 py-1 font-medium transition-colors ${
+              concepts
+                ? "bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            Concepts
+          </Link>
+        </nav>
       </div>
 
       <div className="mb-6">
@@ -76,56 +89,53 @@ function ProjectDashboard({ project }: { project: Project }) {
 
       <Card>
         <CardHeader>
-          <CardTitle>Up next</CardTitle>
-          <CardDescription>Pick a topic to open it on the whiteboard.</CardDescription>
+          <CardTitle>{concepts ? "Concept map" : "Roadmap"}</CardTitle>
+          <CardDescription>
+            {concepts
+              ? "Pick a topic to see the ideas its lesson teaches."
+              : "Arrows point from what a topic builds on. Pick one to open its whiteboard."}
+          </CardDescription>
         </CardHeader>
-        <CardContent>
-          {remaining.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">
-              Nothing left. Every topic is done.
-            </p>
+        <CardContent className="min-w-0">
+          {active ? (
+            <>
+              <div className="flex flex-wrap gap-1.5">
+                {project.topics.map((topic) => {
+                  const on = topic.id === active.id;
+                  return (
+                    <Link
+                      key={topic.id}
+                      href={`/dashboard/projects/${project.id}?concepts=${topic.id}`}
+                      aria-current={on ? "page" : undefined}
+                      className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+                        on
+                          ? "border-[#7251FA] bg-[#7251FA] font-medium text-white"
+                          : "border-border text-muted-foreground hover:border-foreground/25 hover:text-foreground"
+                      }`}
+                    >
+                      {topic.title}
+                    </Link>
+                  );
+                })}
+              </div>
+              <div className="mt-4">
+                <KnowledgeGraph
+                  key={active.id}
+                  projectId={project.id}
+                  topicId={active.id}
+                  topicTitle={active.title}
+                />
+              </div>
+            </>
           ) : (
-            <ul className="-mx-2">
-              {remaining.map((topic) => (
-                <li key={topic.id}>
-                  <Link
-                    href={`/dashboard/projects/${project.id}?topic=${topic.id}`}
-                    className="flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-muted"
-                  >
-                    <TopicMark status={topic.status} />
-                    <span className="min-w-0 flex-1 truncate text-sm">{topic.title}</span>
-                    <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
-                  </Link>
-                </li>
-              ))}
-            </ul>
+            <RoadmapMap project={project} />
           )}
         </CardContent>
       </Card>
 
-      {completed.length > 0 && (
-        <Card className="mt-4">
-          <CardHeader>
-            <CardTitle>Completed</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <ul className="-mx-2">
-              {completed.map((topic) => (
-                <li key={topic.id} className="flex items-center gap-3 px-2 py-2">
-                  <TopicMark status="done" />
-                  <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground line-through">
-                    {topic.title}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </CardContent>
-        </Card>
-      )}
-
-      {next && (
+      {openTopic && (
         <Button asChild className="mt-6">
-          <Link href={`/dashboard/projects/${project.id}?topic=${next.id}`}>
+          <Link href={`/dashboard/projects/${project.id}?topic=${openTopic}`}>
             Open whiteboard
             <ArrowRight />
           </Link>
@@ -140,7 +150,7 @@ export default async function ProjectPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ topic?: string | string[] }>;
+  searchParams: Promise<{ topic?: string | string[]; concepts?: string | string[] }>;
 }) {
   const { userId } = await auth();
   if (!userId) redirect("/sign-in");
@@ -149,29 +159,32 @@ export default async function ProjectPage({
   const project = projects.find((item) => item.id === id);
   if (!project) notFound();
 
-  const { topic } = await searchParams;
+  const { topic, concepts } = await searchParams;
   const active = typeof topic === "string" ? topic : null;
 
-  if (!active) {
-    return <ProjectDashboard project={project} />;
+  if (active) {
+    const opened = project.topics.find((item) => item.id === active);
+    if (!opened) notFound();
+
+    return (
+      <section data-project-canvas className="relative min-h-0 flex-1">
+        <LessonStage
+          key={`${project.id}:${opened.id}`}
+          projectId={project.id}
+          topicId={opened.id}
+          goal={project.goal || project.title}
+          topic={{
+            title: opened.title,
+            objective: opened.body || opened.title,
+            known: opened.status === "done",
+          }}
+        />
+      </section>
+    );
   }
 
-  const opened = project.topics.find((item) => item.id === active);
-  if (!opened) notFound();
+  const concept = typeof concepts === "string" ? concepts : null;
+  if (concept && !project.topics.some((item) => item.id === concept)) notFound();
 
-  return (
-    <section data-project-canvas className="relative min-h-0 flex-1">
-      <LessonStage
-        key={`${project.id}:${opened.id}`}
-        projectId={project.id}
-        topicId={opened.id}
-        goal={project.goal || project.title}
-        topic={{
-          title: opened.title,
-          objective: opened.body || opened.title,
-          known: opened.status === "done",
-        }}
-      />
-    </section>
-  );
+  return <ProjectDashboard project={project} concepts={concept} />;
 }

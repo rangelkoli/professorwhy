@@ -4,7 +4,13 @@ import { cache } from "react";
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 export type TopicStatus = "done" | "current" | "todo";
-export type Topic = { id: string; title: string; body: string; status: TopicStatus };
+export type Topic = {
+  id: string;
+  title: string;
+  body: string;
+  status: TopicStatus;
+  requires: string[];
+};
 export type Project = {
   id: string;
   title: string;

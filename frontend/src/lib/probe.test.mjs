@@ -3,7 +3,13 @@ import { test } from "node:test";
 
 import { blockedReason, runs, segments, topicsFrom } from "./probe.ts";
 
-const row = (id, known, title = `Topic ${id}`) => ({ id, title, body: `Objective ${id}`, known });
+const row = (id, known, title = `Topic ${id}`, requires = []) => ({
+  id,
+  title,
+  body: `Objective ${id}`,
+  known,
+  requires,
+});
 const statuses = (rows) => topicsFrom(rows).map((topic) => topic.status);
 
 test("a mixed list marks known rows done and the first gap current", () => {
@@ -34,8 +40,30 @@ test("nothing known starts at the first row", () => {
 
 test("titles are trimmed and the rest is carried over", () => {
   assert.deepEqual(topicsFrom([row("step-1", false, "  DNS records \n")]), [
-    { id: "step-1", title: "DNS records", body: "Objective step-1", status: "current" },
+    {
+      id: "step-1",
+      title: "DNS records",
+      body: "Objective step-1",
+      status: "current",
+      requires: [],
+    },
   ]);
+});
+
+test("topicsFrom keeps only earlier requires and drops the rest", () => {
+  const rows = [
+    row("a", true, "A", ["b", "a"]),
+    row("b", false, "B", ["a", "a", "ghost"]),
+    row("c", false, "C", ["b", "a"]),
+  ];
+  assert.deepEqual(
+    topicsFrom(rows).map((topic) => topic.requires),
+    [[], ["a"], ["b", "a"]],
+  );
+});
+
+test("a row whose requires all vanish becomes a root", () => {
+  assert.deepEqual(topicsFrom([row("a", false, "A", ["b"])])[0].requires, []);
 });
 
 test("each blocked case has its own reason, checked in order", () => {

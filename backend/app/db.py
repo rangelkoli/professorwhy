@@ -94,6 +94,10 @@ async def migrate():
             """)
         await conn.execute("""
             ALTER TABLE projects
+            ADD COLUMN IF NOT EXISTS graphs jsonb NOT NULL DEFAULT '{}'::jsonb
+            """)
+        await conn.execute("""
+            ALTER TABLE projects
             ADD COLUMN IF NOT EXISTS logo text
             """)
         await conn.execute("""
@@ -143,13 +147,15 @@ async def add_project(
         return project_id
 
 
-async def project(user_id: str, project_id: int) -> dict:
+async def project(user_id: str, project_id: int) -> dict | None:
     async with database() as conn:
         rows = await conn.execute(
             "SELECT id, title, goal, roadmap, logo FROM projects WHERE user_id = %s AND id = %s",
             (user_id, project_id),
         )
         row = await rows.fetchone()
+        if row is None:
+            return None
         return {
             "id": str(row[0]),
             "title": row[1],
@@ -196,7 +202,7 @@ async def write_lesson(
 ) -> dict | None:
     """The lesson now stored for the topic, which is an earlier one unless overwrite is set.
 
-    None when the user has no such project.
+    None when the user has no such project. overwrite=True must also clear `graphs - topic`.
     """
     async with database() as conn:
         rows = await conn.execute(
@@ -214,6 +220,44 @@ async def write_lesson(
                 "overwrite": overwrite,
                 "topic": topic_id,
                 "lesson": Jsonb(lesson),
+                "user": user_id,
+                "project": project_id,
+            },
+        )
+        row = await rows.fetchone()
+        return row and row[0]
+
+
+async def read_graph(user_id: str, project_id: int, topic_id: str) -> dict | None:
+    async with database() as conn:
+        rows = await conn.execute(
+            "SELECT graphs -> %s::text FROM projects WHERE user_id = %s AND id = %s",
+            (topic_id, user_id, project_id),
+        )
+        row = await rows.fetchone()
+        return row and row[0]
+
+
+async def write_graph(user_id: str, project_id: int, topic_id: str, graph: dict) -> dict | None:
+    """The graph now stored for the topic, which is an earlier one if present.
+
+    None when the user has no such project.
+    """
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            UPDATE projects
+            SET graphs = CASE
+                WHEN NOT graphs ? %(topic)s::text
+                THEN jsonb_set(graphs, ARRAY[%(topic)s::text], %(graph)s)
+                ELSE graphs
+            END
+            WHERE user_id = %(user)s AND id = %(project)s
+            RETURNING graphs -> %(topic)s::text
+            """,
+            {
+                "topic": topic_id,
+                "graph": Jsonb(graph),
                 "user": user_id,
                 "project": project_id,
             },
