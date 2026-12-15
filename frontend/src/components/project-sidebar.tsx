@@ -6,7 +6,7 @@ import {
   Check,
   ChevronRight,
   ListChecks,
-  MessageSquare,
+  LayoutDashboard,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -69,6 +69,7 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const currentProjectId = pathname.match(/^\/dashboard\/projects\/([^/]+)/)?.[1];
+  const isDashboardHome = pathname === "/dashboard";
 
   useEffect(() => {
     setOpenMobile(false);
@@ -78,14 +79,18 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
     <Sidebar id={sidebarId} collapsible="icon">
       <SidebarHeader>
         <SidebarMenu>
-          <SidebarMenuItem className="flex h-12 items-center gap-1">
+          <SidebarMenuItem className="flex h-12 items-center gap-1 rounded-lg px-1 transition-colors group-data-[collapsible=icon]:px-0">
             <SidebarMenuButton
               asChild
+              isActive={isDashboardHome && !isCollapsed}
               size="lg"
-              tooltip="professorwhy"
               className="h-10 min-w-0 flex-1 group-data-[collapsible=icon]:hidden"
             >
-              <Link href="/dashboard" aria-label="professorwhy">
+              <Link
+                href="/dashboard"
+                aria-label="professorwhy dashboard"
+                aria-current={isDashboardHome ? "page" : undefined}
+              >
                 <Image src="/logo.svg" alt="" width={26} height={26} />
                 <span className="truncate font-semibold tracking-tight">
                   professorwhy
@@ -117,6 +122,17 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                 <span className="group-data-[collapsible=icon]:hidden">
                   New project
                 </span>
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem className="hidden group-data-[collapsible=icon]:block">
+            <SidebarMenuButton asChild tooltip="Overview" isActive={isDashboardHome}>
+              <Link
+                href="/dashboard"
+                aria-label="Overview"
+                aria-current={isDashboardHome ? "page" : undefined}
+              >
+                <LayoutDashboard />
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
@@ -236,20 +252,6 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
 
       <SidebarFooter className="border-t border-sidebar-border">
         <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              asChild
-              tooltip="General chat"
-              isActive={pathname === "/dashboard"}
-            >
-              <Link href="/dashboard" aria-label="General chat">
-                <MessageSquare />
-                <span className="group-data-[collapsible=icon]:hidden">
-                  General chat
-                </span>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
           <SidebarMenuItem>
             <div className="flex h-8 items-center gap-1 px-1 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
               <UserButton appearance={{ elements: { avatarBox: "size-6!" } }} />
