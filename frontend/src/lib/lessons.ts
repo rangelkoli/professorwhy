@@ -259,12 +259,22 @@ function readEvent(block: string): { event: string; data: string } | null {
 
 type Event = { event: string; data: string };
 
+export class StreamHttpError extends Error {
+  status: number;
+
+  constructor(status: number) {
+    super(`Could not reach the server (${status})`);
+    this.status = status;
+  }
+}
+
 /** The events a streaming endpoint sends, one block at a time. Throws unless the caller aborted. */
-async function* streamEvents(
+export async function* streamEvents(
   token: string,
   path: string,
   body: unknown,
   signal: AbortSignal,
+  onOpen?: () => void,
 ): AsyncGenerator<Event> {
   const res = await fetch(`${API_URL}${path}`, {
     method: "POST",
@@ -272,7 +282,8 @@ async function* streamEvents(
     body: JSON.stringify(body),
     signal,
   });
-  if (!res.ok || !res.body) throw new Error(`Could not reach the lesson service (${res.status})`);
+  if (!res.ok || !res.body) throw new StreamHttpError(res.status);
+  onOpen?.();
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();

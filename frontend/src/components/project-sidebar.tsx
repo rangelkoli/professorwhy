@@ -7,6 +7,7 @@ import {
   ListChecks,
   LayoutDashboard,
   LogOut,
+  MessageSquare,
   Network,
   PanelLeftClose,
   PanelLeftOpen,
@@ -74,6 +75,7 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
   const currentProjectId = pathname.match(/^\/dashboard\/projects\/([^/]+)/)?.[1];
   const isDashboardHome = pathname === "/dashboard";
   const isMastery = pathname === "/dashboard/mastery";
+  const isChat = pathname === "/dashboard/chat";
 
   useEffect(() => {
     setOpenMobile(false);
@@ -279,6 +281,23 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
 
       <SidebarFooter className="border-t border-sidebar-border">
         <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              asChild
+              aria-label="Chat"
+              tooltip="Chat"
+              isActive={isChat}
+              className="font-medium"
+            >
+              <Link
+                href="/dashboard/chat"
+                aria-current={isChat ? "page" : undefined}
+              >
+                <MessageSquare />
+                <span className="group-data-[collapsible=icon]:hidden">Chat</span>
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
           <SidebarMenuItem>
             <div className="flex items-center gap-1 group-data-[collapsible=icon]:flex-col">
               <button
