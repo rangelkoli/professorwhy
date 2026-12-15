@@ -252,11 +252,13 @@ function Board({
   title,
   cards,
   position,
+  writing,
 }: {
   lesson: LessonDraft;
   title: string;
   cards: Card[];
   position: number;
+  writing: boolean;
 }) {
   const flow = useReactFlow();
   const container = useRef<HTMLDivElement>(null);
@@ -317,15 +319,21 @@ function Board({
   const showRef = useRef(show);
   showRef.current = show;
 
-  // The first look jumps into place, then every move glides. Two frames let the new card mount and
-  // report its height first, so the camera lands on measured coordinates.
+  // The first look jumps into place. A new card glides in, and the same card re-aims when it grows or
+  // shrinks: instantly while the model is still writing, so each card measuring doesn't stutter the
+  // board, and gliding once it is done, so an opened answer moves the camera with it. Two frames let
+  // the card mount and report its height first, so the camera lands on measured coordinates.
   const opened = useRef(false);
+  const aimed = useRef({ position, writing });
+  const aim = `${position}:${tops[position]}:${heightOf(position)}`;
   useEffect(() => {
-    const duration = opened.current ? MOVE_MS : 0;
+    const moved = aimed.current.position !== position;
+    aimed.current = { position, writing };
+    const duration = !opened.current ? 0 : moved || !writing ? MOVE_MS : 0;
     opened.current = true;
     const frame = requestAnimationFrame(() => requestAnimationFrame(() => showRef.current(duration)));
     return () => cancelAnimationFrame(frame);
-  }, [position]);
+  }, [aim, position, writing]);
 
   // Keep the current card centered when the board itself changes size (window, sidebar drag).
   useLayoutEffect(() => {
@@ -384,7 +392,13 @@ function Board({
   );
 }
 
-function LessonBoard(props: { lesson: LessonDraft; title: string; cards: Card[]; position: number }) {
+function LessonBoard(props: {
+  lesson: LessonDraft;
+  title: string;
+  cards: Card[];
+  position: number;
+  writing: boolean;
+}) {
   return (
     <ReactFlowProvider>
       <Board {...props} />
@@ -602,7 +616,13 @@ export function LessonView({
           </li>
         ))}
       </ol>
-      <LessonBoard lesson={lesson} title={title} cards={cards} position={Math.min(position, last)} />
+      <LessonBoard
+        lesson={lesson}
+        title={title}
+        cards={cards}
+        position={Math.min(position, last)}
+        writing={writing}
+      />
       <div
         data-slot="lesson-bar"
         className="pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 pb-3"
