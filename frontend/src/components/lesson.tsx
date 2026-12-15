@@ -1,23 +1,80 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { CheckIcon, XIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  Background,
+  Controls,
+  Handle,
+  MarkerType,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
+  type Node,
+  type NodeProps,
+} from "@xyflow/react";
+import { ArrowLeft, ArrowRight, CheckIcon, XIcon } from "lucide-react";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 
 import { SceneView } from "@/components/scene";
 import { Button } from "@/components/ui/button";
-import { draftLesson, storedLesson, type Lesson, type LessonTopic } from "@/lib/lessons";
+import {
+  draftLesson,
+  storedLesson,
+  type Lesson,
+  type LessonPart,
+  type LessonTopic,
+} from "@/lib/lessons";
 
 type State =
   | { kind: "loading" }
   | { kind: "error"; message: string }
   | { kind: "ready"; lesson: Lesson };
 
+// The lesson as a chain of cards: the header, one per part, then the quiz. `position` is the index the
+// learner has reached; cards past it are not on the board yet, so the quiz is unreachable until the
+// last part is done.
+type Card = { kind: "header" } | { kind: "part"; index: number } | { kind: "check" };
+
+const cardsOf = (lesson: Lesson): Card[] => [
+  { kind: "header" },
+  ...lesson.parts.map((_, index) => ({ kind: "part" as const, index })),
+  { kind: "check" },
+];
+
+const CARD_WIDTH = 640;
+const CARD_GAP = 48;
+const GUTTER = 24;
+const MARGIN = 16;
+const MOVE_MS = 450;
+const REDUCED = "(prefers-reduced-motion: reduce)";
+const cardId = (index: number) => `card-${index}`;
+
+// Room a card gets until it is drawn and measured. A close guess keeps the board from jumping; the
+// only unmeasured card is always the newest one, at the end of the chain.
+function estimate(card: Card, lesson: Lesson) {
+  if (card.kind === "header") return 300;
+  if (card.kind === "check") return 280 + 220 * lesson.check.length;
+  const part = lesson.parts[card.index];
+  return 200 + (part.scene ? 360 : 0) + (part.teachBack ? 170 : 0);
+}
+
 function Check({ questions }: { questions: Lesson["check"] }) {
   const [picked, setPicked] = useState<Record<number, number>>({});
 
   return (
-    <section className="mt-10" aria-labelledby="check-heading">
+    <section aria-labelledby="check-heading">
       <h2 id="check-heading" className="text-sm font-semibold">
         Check yourself
       </h2>
@@ -74,6 +131,272 @@ function Check({ questions }: { questions: Lesson["check"] }) {
   );
 }
 
+function PartBody({ part, index }: { part: LessonPart; index: number }) {
+  return (
+    <div>
+      <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+        {String(index + 1).padStart(2, "0")}
+      </span>
+      <p className="mt-1.5 text-base leading-7 font-medium tracking-tight text-pretty">{part.prose}</p>
+      {part.scene && (
+        // Below sm the figure keeps its drawn size and scrolls sideways, so 12px labels stay readable.
+        <div className="mt-5 overflow-x-auto">
+          <SceneView scene={part.scene} className="mx-auto block max-w-none sm:max-w-full" />
+        </div>
+      )}
+      {part.teachBack && (
+        <label className="mt-4 block">
+          <span className="text-sm leading-6 text-pretty">{part.teachBack}</span>
+          {/* ponytail: practice only, not saved; persist it when lessons track teach-backs. */}
+          <textarea
+            rows={3}
+            placeholder="Write it in your own words."
+            className="mt-2 block w-full resize-y rounded-lg border border-border bg-background px-3 py-2 font-marker text-base leading-6 outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm"
+          />
+        </label>
+      )}
+    </div>
+  );
+}
+
+type CardData = { card: Card; current: boolean; title: string; lesson: Lesson };
+type CardNode = Node<CardData, "card">;
+
+const Measure = createContext<(id: string, height: number) => void>(() => {});
+
+const LessonCard = memo(function LessonCard({ id, data }: NodeProps<CardNode>) {
+  const report = useContext(Measure);
+  const ref = useRef<HTMLDivElement>(null);
+  const { card, current, title, lesson } = data;
+
+  // Report the real height, so the chain makes room as the card grows.
+  const measure = useCallback(() => {
+    if (ref.current) report(id, ref.current.offsetHeight);
+  }, [id, report]);
+  useLayoutEffect(measure);
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(measure);
+    if (ref.current) observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, [measure]);
+
+  return (
+    <div
+      ref={ref}
+      style={{ width: CARD_WIDTH }}
+      // pointer-events-auto: React Flow turns pointer events off on nodes that can't be dragged or selected.
+      // nopan keeps drag-pan from stealing text selection and the teach-back textarea.
+      className={`nopan pointer-events-auto rounded-2xl border bg-card p-4 text-left shadow-[0_2px_10px_rgba(0,0,0,0.04)] sm:p-6 ${
+        current ? "border-foreground/40 ring-2 ring-foreground/10" : "border-border opacity-70"
+      }`}
+    >
+      <Handle type="target" position={Position.Top} isConnectable={false} className="opacity-0!" />
+      {card.kind === "header" ? (
+        <header>
+          <p className="text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Lesson</p>
+          <h1 className="mt-0.5 text-2xl font-semibold tracking-tight text-balance">{title}</h1>
+          <p className="mt-1 text-sm text-pretty text-muted-foreground">{lesson.objective}</p>
+          <div className="mt-5 rounded-2xl border border-border bg-muted/35 px-4 py-3">
+            <p className="text-xs font-medium text-muted-foreground">The trap this lesson removes</p>
+            <p className="mt-0.5 text-sm leading-6 text-pretty">{lesson.misconception}</p>
+          </div>
+        </header>
+      ) : card.kind === "part" ? (
+        <PartBody part={lesson.parts[card.index]} index={card.index} />
+      ) : (
+        <Check questions={lesson.check} />
+      )}
+      <Handle type="source" position={Position.Bottom} isConnectable={false} className="opacity-0!" />
+    </div>
+  );
+});
+
+const nodeTypes = { card: LessonCard };
+
+function Board({
+  lesson,
+  title,
+  cards,
+  position,
+}: {
+  lesson: Lesson;
+  title: string;
+  cards: Card[];
+  position: number;
+}) {
+  const flow = useReactFlow();
+  const container = useRef<HTMLDivElement>(null);
+  const [measures, setMeasures] = useState<Record<string, number>>({});
+  const [placed, setPlaced] = useState(false);
+  const onMeasure = useCallback(
+    (id: string, height: number) =>
+      setMeasures((prev) => (prev[id] === height ? prev : { ...prev, [id]: height })),
+    [],
+  );
+
+  const heightOf = (index: number) => measures[cardId(index)] ?? estimate(cards[index], lesson);
+  const tops: number[] = [];
+  for (let top = 0, index = 0; index < cards.length; index++) {
+    tops.push(top);
+    top += heightOf(index) + CARD_GAP;
+  }
+
+  const nodes: CardNode[] = cards.slice(0, position + 1).map((card, index) => ({
+    id: cardId(index),
+    type: "card",
+    position: { x: 0, y: tops[index] },
+    width: CARD_WIDTH,
+    height: heightOf(index),
+    draggable: false,
+    selectable: false,
+    data: { card, current: index === position, title, lesson },
+  }));
+  const edges = nodes.slice(1).map((_, index) => ({
+    id: `${cardId(index)}-${cardId(index + 1)}`,
+    source: cardId(index),
+    target: cardId(index + 1),
+    markerEnd: { type: MarkerType.ArrowClosed },
+  }));
+
+  // Brings the current card, centered, into the space above the chat dock and the lesson bar. The
+  // bar sits one level up (a child of the same wrapper); the dock beside the wrapper in the page.
+  function show(duration: number) {
+    const element = container.current;
+    if (!element) return;
+    const root = element.parentElement;
+    const dock = root?.parentElement?.querySelector<HTMLElement>('[data-slot="board-dock"]');
+    const bar = root?.querySelector<HTMLElement>('[data-slot="lesson-bar"]');
+    const scale = Math.min(1, (element.clientWidth - 2 * GUTTER) / CARD_WIDTH);
+    const space = element.clientHeight - (dock?.offsetHeight ?? 0) - (bar?.offsetHeight ?? 0);
+    const height = heightOf(position);
+    const top = MARGIN + Math.max(0, (space - MARGIN - height * scale) / 2);
+    setPlaced(true);
+    void flow.setViewport(
+      {
+        x: element.clientWidth / 2 - (CARD_WIDTH / 2) * scale,
+        y: top - tops[position] * scale,
+        zoom: scale,
+      },
+      { duration: window.matchMedia(REDUCED).matches ? 0 : duration },
+    );
+  }
+  const showRef = useRef(show);
+  showRef.current = show;
+
+  // The first look jumps into place, then every move glides. Two frames let the new card mount and
+  // report its height first, so the camera lands on measured coordinates.
+  const opened = useRef(false);
+  useEffect(() => {
+    const duration = opened.current ? MOVE_MS : 0;
+    opened.current = true;
+    const frame = requestAnimationFrame(() => requestAnimationFrame(() => showRef.current(duration)));
+    return () => cancelAnimationFrame(frame);
+  }, [position]);
+
+  // Keep the current card centered when the board itself changes size (window, sidebar drag).
+  useLayoutEffect(() => {
+    const element = container.current;
+    if (!element) return;
+    let first = true;
+    const observer = new ResizeObserver(() => {
+      if (first) {
+        first = false;
+        return;
+      }
+      showRef.current(0);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div
+      ref={container}
+      className={`scheme-light h-full w-full bg-muted/20 ${placed ? "" : "invisible"}`}
+    >
+      <Measure.Provider value={onMeasure}>
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          defaultViewport={{ x: 0, y: 0, zoom: 1 }}
+          minZoom={0.15}
+          maxZoom={1.5}
+          fitViewOptions={{ padding: 0.15 }}
+          panOnScroll
+          zoomOnScroll={false}
+          zoomOnPinch
+          zoomOnDoubleClick={false}
+          panActivationKeyCode={null}
+          nodesDraggable={false}
+          nodesConnectable={false}
+          nodesFocusable={false}
+          edgesFocusable={false}
+          elementsSelectable={false}
+          // ponytail: React Flow defaults resolve light-dark() at :root, so the canvas stays dark on a dark-mode OS
+          style={
+            {
+              "--xy-background-color": "transparent",
+              "--xy-background-pattern-color": "var(--color-border)",
+              "--xy-edge-stroke": "var(--color-muted-foreground)",
+            } as CSSProperties
+          }
+        >
+          <Background gap={20} size={1.5} />
+          <Controls showInteractive={false} position="top-right" />
+        </ReactFlow>
+      </Measure.Provider>
+    </div>
+  );
+}
+
+function LessonBoard(props: { lesson: Lesson; title: string; cards: Card[]; position: number }) {
+  return (
+    <ReactFlowProvider>
+      <Board {...props} />
+    </ReactFlowProvider>
+  );
+}
+
+function LessonBar({
+  position,
+  cards,
+  onBack,
+  onNext,
+}: {
+  position: number;
+  cards: number;
+  onBack: () => void;
+  onNext: () => void;
+}) {
+  const parts = cards - 2;
+  const last = position === cards - 1;
+  const where = last ? `All ${parts} parts` : `${position} of ${parts}`;
+
+  return (
+    <div className="pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-border bg-card p-1 shadow-xs">
+      <Button
+        variant="ghost"
+        size="icon-lg"
+        className="rounded-full"
+        aria-label="Back"
+        title="Back (left arrow)"
+        disabled={position === 0}
+        onClick={onBack}
+      >
+        <ArrowLeft aria-hidden="true" />
+      </Button>
+      <span role="status" className="min-w-16 px-1 text-center text-sm text-muted-foreground tabular-nums">
+        {where}
+      </span>
+      <Button size="lg" className="rounded-full px-4" title="Next (right arrow)" disabled={last} onClick={onNext}>
+        {position === cards - 2 ? "Check yourself" : "Next"}
+        {!last && <ArrowRight aria-hidden="true" />}
+      </Button>
+    </div>
+  );
+}
+
 export function LessonView({
   projectId,
   topicId,
@@ -92,6 +415,7 @@ export function LessonView({
     preview ? { kind: "ready", lesson: preview } : { kind: "loading" },
   );
   const [attempt, setAttempt] = useState(0);
+  const [position, setPosition] = useState(0);
   const { title, objective, known } = topic;
   // Strict mode runs effects twice; drafting costs a model call, so each project, topic and retry fetches once.
   const started = useRef<string | null>(null);
@@ -102,6 +426,7 @@ export function LessonView({
     if (started.current === run) return;
     started.current = run;
     setState({ kind: "loading" });
+    setPosition(0);
 
     (async () => {
       try {
@@ -121,6 +446,38 @@ export function LessonView({
       }
     })();
   }, [getToken, projectId, topicId, goal, title, objective, known, attempt, preview]);
+
+  const back = useCallback(() => setPosition((p) => Math.max(0, p - 1)), []);
+  const cards = useMemo(() => (state.kind === "ready" ? cardsOf(state.lesson) : []), [state]);
+  const last = cards.length - 1;
+  const next = useCallback(() => setPosition((p) => Math.min(p + 1, last)), [last]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      const target = event.target as HTMLElement | null;
+      // Space is the composer's; arrows stay free while the learner types.
+      if (target?.closest("input, textarea, select, [contenteditable=true]")) return;
+      event.preventDefault();
+      if (event.key === "ArrowLeft") back();
+      else next();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [back, next]);
+
+  const root = useRef<HTMLDivElement>(null);
+  const [dockHeight, setDockHeight] = useState(0);
+  useLayoutEffect(() => {
+    // The chat dock is a sibling of this view in the page; the bar rides just above it.
+    const dock = root.current?.parentElement?.querySelector<HTMLElement>('[data-slot="board-dock"]');
+    if (!dock) return;
+    const report = () => setDockHeight(dock.offsetHeight);
+    report();
+    const observer = new ResizeObserver(report);
+    observer.observe(dock);
+    return () => observer.disconnect();
+  }, []);
 
   if (state.kind === "loading") {
     return (
@@ -147,50 +504,27 @@ export function LessonView({
   const { lesson } = state;
 
   return (
-    <article className="mx-auto w-full max-w-2xl px-4 pt-20 pb-36">
-      <header>
-        <p className="text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
-          Lesson
-        </p>
-        <h1 className="mt-0.5 text-2xl font-semibold tracking-tight text-balance">{topic.title}</h1>
-        <p className="mt-1 text-sm text-pretty text-muted-foreground">{lesson.objective}</p>
-        <div className="mt-5 rounded-2xl border border-border bg-muted/35 px-4 py-3">
-          <p className="text-xs font-medium text-muted-foreground">The trap this lesson removes</p>
-          <p className="mt-0.5 text-sm leading-6 text-pretty">{lesson.misconception}</p>
-        </div>
-      </header>
-
-      <ol className="mt-8 flex flex-col gap-3">
+    <div ref={root} className="relative h-full min-h-0 w-full">
+      {/* ponytail: text stays in the DOM so the lesson reads without the canvas */}
+      <ol className="sr-only" aria-label="Lesson text">
+        <li>
+          {title}. {lesson.objective} The trap this lesson removes: {lesson.misconception}
+        </li>
         {lesson.parts.map((part, index) => (
-          <li key={index} className="rounded-2xl border border-border bg-card p-4 sm:p-6">
-            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-              {String(index + 1).padStart(2, "0")}
-            </span>
-            <p className="mt-1.5 text-base leading-7 font-medium tracking-tight text-pretty">
-              {part.prose}
-            </p>
-            {part.scene && (
-              // Below sm the figure keeps its drawn size and scrolls sideways, so 12px labels stay readable.
-              <div className="mt-5 overflow-x-auto">
-                <SceneView scene={part.scene} className="mx-auto block max-w-none sm:max-w-full" />
-              </div>
-            )}
-            {part.teachBack && (
-              <label className="mt-4 block">
-                <span className="text-sm leading-6 text-pretty">{part.teachBack}</span>
-                {/* ponytail: practice only, not saved; persist it when lessons track teach-backs. */}
-                <textarea
-                  rows={3}
-                  placeholder="Write it in your own words."
-                  className="mt-2 block w-full resize-y rounded-lg border border-border bg-background px-3 py-2 font-marker text-base leading-6 outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm"
-                />
-              </label>
-            )}
+          <li key={index}>
+            {part.prose}
+            {part.teachBack ? ` ${part.teachBack}` : ""}
           </li>
         ))}
       </ol>
-
-      <Check questions={lesson.check} />
-    </article>
+      <LessonBoard lesson={lesson} title={title} cards={cards} position={Math.min(position, last)} />
+      <div
+        data-slot="lesson-bar"
+        className="pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 pb-3"
+        style={{ bottom: dockHeight + 8 }}
+      >
+        <LessonBar position={Math.min(position, last)} cards={cards.length} onBack={back} onNext={next} />
+      </div>
+    </div>
   );
 }

@@ -152,19 +152,17 @@ export default async function ProjectPage({
 
   return (
     <section data-project-canvas className="relative min-h-0 flex-1">
-      <div className="h-full overflow-y-auto">
-        <LessonView
-          key={`${project.id}:${opened.id}`}
-          projectId={project.id}
-          topicId={opened.id}
-          goal={project.goal || project.title}
-          topic={{
-            title: opened.title,
-            objective: opened.body || opened.title,
-            known: opened.status === "done",
-          }}
-        />
-      </div>
+      <LessonView
+        key={`${project.id}:${opened.id}`}
+        projectId={project.id}
+        topicId={opened.id}
+        goal={project.goal || project.title}
+        topic={{
+          title: opened.title,
+          objective: opened.body || opened.title,
+          known: opened.status === "done",
+        }}
+      />
       <ProjectChat />
     </section>
   );

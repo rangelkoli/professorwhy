@@ -48,7 +48,10 @@ export function ProjectChat() {
   }
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center px-4 pb-4 md:pb-6">
+    <div
+      data-slot="board-dock"
+      className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center px-4 pb-4 md:pb-6"
+    >
       <div className="pointer-events-auto flex w-full max-w-2xl flex-col gap-2">
         {error && (
           <Alert variant="destructive">
