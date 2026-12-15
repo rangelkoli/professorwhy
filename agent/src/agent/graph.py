@@ -226,6 +226,13 @@ async def lesson_turn(goal: str, topic: dict) -> dict:
     return json.loads(_text(reply.content))
 
 
+async def lesson_turn_stream(goal: str, topic: dict):
+    """The same lesson draft as it is written, one text piece at a time. Unvalidated."""
+    llm = _llm().bind(response_format={"type": "json_object"})
+    async for chunk in llm.astream(_lesson_messages(goal, topic)):
+        yield _text(chunk.content)
+
+
 if __name__ == "__main__":
     # Self-check: no API key needed, exercises the graph wiring.
     g = build_graph()
@@ -244,4 +251,5 @@ if __name__ == "__main__":
     topic = {"title": "Caching", "objective": "Explain a TTL.", "known": False}
     assert "brisk review" not in _lesson_messages("goal", topic)[-1][1]
     assert "brisk review" in _lesson_messages("goal", {**topic, "known": True})[-1][1]
+    assert hasattr(lesson_turn_stream("goal", topic), "__anext__")
     print("ok")

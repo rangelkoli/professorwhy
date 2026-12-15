@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from uuid import uuid4
 
@@ -380,6 +381,7 @@ def post_lesson(**body):
 
 def test_lessons_require_auth():
     assert post_lesson().status_code == 401
+    assert post_lesson_stream().status_code == 401
     assert client.get("/api/projects/1/lessons/step-2").status_code == 401
 
 
@@ -489,6 +491,117 @@ def test_lesson_rejects_a_malformed_request(lessons, monkeypatch, bad):
     calls = serve_lessons(monkeypatch, lesson())
     assert post_lesson(**bad).status_code == 422
     assert calls == []
+
+
+def post_lesson_stream(**body):
+    return client.post(
+        "/api/lessons/stream",
+        json={"project_id": 1, "topic_id": "step-2", "goal": GOAL, "topic": TOPIC, **body},
+    )
+
+
+def serve_streams(monkeypatch, *drafts):
+    """Replace the streamed model call: hand out each draft in small pieces, raise the exceptions."""
+    calls = []
+
+    async def lesson_turn_stream(goal, topic):
+        calls.append((goal, topic))
+        result = drafts[min(len(calls), len(drafts)) - 1]
+        if isinstance(result, Exception):
+            raise result
+        text = json.dumps(result)
+        for start in range(0, len(text), 7):
+            yield text[start : start + 7]
+
+    monkeypatch.setattr(main, "lesson_turn_stream", lesson_turn_stream)
+    return calls
+
+
+def read_events(text):
+    """(event, data) for each SSE block."""
+    events = []
+    for block in text.split("\n\n"):
+        if not block.strip():
+            continue
+        event, data = "message", None
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                event = line.removeprefix("event:").strip()
+            elif line.startswith("data:"):
+                data = json.loads(line.removeprefix("data:").strip())
+        events.append((event, data))
+    return events
+
+
+def test_lesson_streams_the_draft_then_the_stored_lesson(lessons, monkeypatch):
+    sent = lesson()
+    calls = serve_streams(monkeypatch, sent)
+
+    res = post_lesson_stream(goal=f"  {GOAL}  ")
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/event-stream")
+    assert res.headers["cache-control"] == "no-store"
+
+    events = read_events(res.text)
+    assert calls == [(GOAL, TOPIC)]
+    assert {event for event, _ in events[:-1]} == {"delta"}
+    assert json.loads("".join(data["text"] for _, data in events[:-1])) == sent
+
+    assert events[-1][0] == "done"
+    done = events[-1][1]
+    assert lessons == {("user", 1, "step-2"): done}
+    assert {**done, "check": sent["check"]} == sent
+    for shuffled, original in zip(done["check"], sent["check"], strict=True):
+        assert sorted(shuffled["options"]) == sorted(original["options"])
+        assert shuffled["options"][shuffled["answer"]] == original["options"][original["answer"]]
+
+    assert read_events(post_lesson_stream().text)[-1] == ("done", done)
+    assert len(calls) == 1
+
+
+def test_lesson_stream_serves_a_stored_lesson_without_drafting(lessons, monkeypatch):
+    stored = main.Lesson.model_validate(lesson()).stored()
+    lessons[("user", 1, "step-2")] = stored
+    calls = serve_streams(monkeypatch, lesson())
+
+    events = read_events(post_lesson_stream().text)
+    assert events == [("done", stored)]
+    assert calls == []
+
+
+def test_lesson_stream_checks_ownership_before_streaming(lessons, monkeypatch):
+    calls = serve_streams(monkeypatch, lesson())
+    assert post_lesson_stream(project_id=2).status_code == 404
+    assert post_lesson_stream(topic_id="step-3").status_code == 404
+    assert calls == []
+    assert lessons == {}
+
+
+def test_lesson_stream_resets_and_retries_an_unusable_draft(lessons, monkeypatch):
+    calls = serve_streams(monkeypatch, lesson(parts=3), lesson())
+
+    events = read_events(post_lesson_stream().text)
+    kinds = [event for event, _ in events]
+    assert kinds.count("reset") == 1
+    assert kinds[0] == "delta"
+    assert kinds[-1] == "done"
+    assert kinds.index("reset") < kinds.index("done")
+    assert len(calls) == 2
+    assert lessons[("user", 1, "step-2")]["parts"] == lesson()["parts"]
+
+
+def test_lesson_stream_errors_after_two_unusable_drafts(lessons, monkeypatch, caplog):
+    calls = serve_streams(monkeypatch, RuntimeError(f"{GOAL} {OBJECTIVE}"), lesson(parts=3))
+
+    events = read_events(post_lesson_stream().text)
+    kinds = [event for event, _ in events]
+    assert kinds.count("reset") == 1
+    assert events[-1] == ("error", {"message": "Could not draft this lesson"})
+    assert len(calls) == 2
+    assert lessons == {}
+    assert len(caplog.records) == 2
+    assert GOAL not in caplog.text
+    assert OBJECTIVE not in caplog.text
 
 
 @pytest.fixture

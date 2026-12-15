@@ -15,6 +15,7 @@ import {
 } from "@xyflow/react";
 import { ArrowLeft, ArrowRight, CheckIcon, XIcon } from "lucide-react";
 import {
+  Component,
   createContext,
   memo,
   useCallback,
@@ -25,14 +26,15 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 
 import { SceneView } from "@/components/scene";
 import { Button } from "@/components/ui/button";
 import {
-  draftLesson,
-  storedLesson,
+  draftLessonStream,
   type Lesson,
+  type LessonDraft,
   type LessonPart,
   type LessonTopic,
 } from "@/lib/lessons";
@@ -40,6 +42,7 @@ import {
 type State =
   | { kind: "loading" }
   | { kind: "error"; message: string }
+  | { kind: "drafting"; lesson: LessonDraft }
   | { kind: "ready"; lesson: Lesson };
 
 // The lesson as a chain of cards: the header, one per part, then the quiz. `position` is the index the
@@ -47,11 +50,15 @@ type State =
 // last part is done.
 type Card = { kind: "header" } | { kind: "part"; index: number } | { kind: "check" };
 
-const cardsOf = (lesson: Lesson): Card[] => [
-  { kind: "header" },
-  ...lesson.parts.map((_, index) => ({ kind: "part" as const, index })),
-  { kind: "check" },
-];
+// While the model writes, a card exists as soon as its content has arrived whole; the quiz waits for
+// the validated lesson, because its options are shuffled server-side.
+function cardsOf(lesson: LessonDraft, done: boolean): Card[] {
+  const cards: Card[] = [];
+  if (lesson.objective || lesson.misconception) cards.push({ kind: "header" });
+  lesson.parts.forEach((_, index) => cards.push({ kind: "part", index }));
+  if (done) cards.push({ kind: "check" });
+  return cards;
+}
 
 const CARD_WIDTH = 640;
 const CARD_GAP = 48;
@@ -63,7 +70,7 @@ const cardId = (index: number) => `card-${index}`;
 
 // Room a card gets until it is drawn and measured. A close guess keeps the board from jumping; the
 // only unmeasured card is always the newest one, at the end of the chain.
-function estimate(card: Card, lesson: Lesson) {
+function estimate(card: Card, lesson: LessonDraft) {
   if (card.kind === "header") return 300;
   if (card.kind === "check") return 280 + 220 * lesson.check.length;
   const part = lesson.parts[card.index];
@@ -159,8 +166,29 @@ function PartBody({ part, index }: { part: LessonPart; index: number }) {
   );
 }
 
-type CardData = { card: Card; current: boolean; title: string; lesson: Lesson };
+type CardData = { card: Card; current: boolean; title: string; lesson: LessonDraft };
 type CardNode = Node<CardData, "card">;
+
+// A drafted card has not been through the server's schema check, so a malformed one blanks its card
+// instead of taking the board down. `reset` is the draft it was drawn from: a new one tries again.
+class CardBoundary extends Component<{ reset: unknown; children: ReactNode }, { reset: unknown; failed: boolean }> {
+  state = { reset: this.props.reset, failed: false };
+
+  static getDerivedStateFromProps(
+    props: { reset: unknown },
+    state: { reset: unknown; failed: boolean },
+  ) {
+    return state.failed && props.reset !== state.reset ? { reset: props.reset, failed: false } : null;
+  }
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
 
 const Measure = createContext<(id: string, height: number) => void>(() => {});
 
@@ -186,26 +214,32 @@ const LessonCard = memo(function LessonCard({ id, data }: NodeProps<CardNode>) {
       style={{ width: CARD_WIDTH }}
       // pointer-events-auto: React Flow turns pointer events off on nodes that can't be dragged or selected.
       // nopan keeps drag-pan from stealing text selection and the teach-back textarea.
-      className={`nopan pointer-events-auto rounded-2xl border bg-card p-4 text-left shadow-[0_2px_10px_rgba(0,0,0,0.04)] sm:p-6 ${
+      className={`card-in nopan pointer-events-auto rounded-2xl border bg-card p-4 text-left shadow-[0_2px_10px_rgba(0,0,0,0.04)] sm:p-6 ${
         current ? "border-foreground/40 ring-2 ring-foreground/10" : "border-border opacity-70"
       }`}
     >
       <Handle type="target" position={Position.Top} isConnectable={false} className="opacity-0!" />
-      {card.kind === "header" ? (
-        <header>
-          <p className="text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Lesson</p>
-          <h1 className="mt-0.5 text-2xl font-semibold tracking-tight text-balance">{title}</h1>
-          <p className="mt-1 text-sm text-pretty text-muted-foreground">{lesson.objective}</p>
-          <div className="mt-5 rounded-2xl border border-border bg-muted/35 px-4 py-3">
-            <p className="text-xs font-medium text-muted-foreground">The trap this lesson removes</p>
-            <p className="mt-0.5 text-sm leading-6 text-pretty">{lesson.misconception}</p>
-          </div>
-        </header>
-      ) : card.kind === "part" ? (
-        <PartBody part={lesson.parts[card.index]} index={card.index} />
-      ) : (
-        <Check questions={lesson.check} />
-      )}
+      <CardBoundary reset={lesson}>
+        {card.kind === "header" ? (
+          <header>
+            <p className="text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Lesson</p>
+            <h1 className="mt-0.5 text-2xl font-semibold tracking-tight text-balance">{title}</h1>
+            {lesson.objective && (
+              <p className="mt-1 text-sm text-pretty text-muted-foreground">{lesson.objective}</p>
+            )}
+            {lesson.misconception && (
+              <div className="mt-5 rounded-2xl border border-border bg-muted/35 px-4 py-3">
+                <p className="text-xs font-medium text-muted-foreground">The trap this lesson removes</p>
+                <p className="mt-0.5 text-sm leading-6 text-pretty">{lesson.misconception}</p>
+              </div>
+            )}
+          </header>
+        ) : card.kind === "part" ? (
+          <PartBody part={lesson.parts[card.index]} index={card.index} />
+        ) : (
+          <Check questions={lesson.check} />
+        )}
+      </CardBoundary>
       <Handle type="source" position={Position.Bottom} isConnectable={false} className="opacity-0!" />
     </div>
   );
@@ -219,7 +253,7 @@ function Board({
   cards,
   position,
 }: {
-  lesson: Lesson;
+  lesson: LessonDraft;
   title: string;
   cards: Card[];
   position: number;
@@ -350,7 +384,7 @@ function Board({
   );
 }
 
-function LessonBoard(props: { lesson: Lesson; title: string; cards: Card[]; position: number }) {
+function LessonBoard(props: { lesson: LessonDraft; title: string; cards: Card[]; position: number }) {
   return (
     <ReactFlowProvider>
       <Board {...props} />
@@ -361,17 +395,19 @@ function LessonBoard(props: { lesson: Lesson; title: string; cards: Card[]; posi
 function LessonBar({
   position,
   cards,
+  writing,
   onBack,
   onNext,
 }: {
   position: number;
   cards: number;
+  writing: boolean;
   onBack: () => void;
   onNext: () => void;
 }) {
   const parts = cards - 2;
   const last = position === cards - 1;
-  const where = last ? `All ${parts} parts` : `${position} of ${parts}`;
+  const where = writing ? "Writing…" : last ? `All ${parts} parts` : `${position} of ${parts}`;
 
   return (
     <div className="pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-border bg-card p-1 shadow-xs">
@@ -389,9 +425,15 @@ function LessonBar({
       <span role="status" className="min-w-16 px-1 text-center text-sm text-muted-foreground tabular-nums">
         {where}
       </span>
-      <Button size="lg" className="rounded-full px-4" title="Next (right arrow)" disabled={last} onClick={onNext}>
-        {position === cards - 2 ? "Check yourself" : "Next"}
-        {!last && <ArrowRight aria-hidden="true" />}
+      <Button
+        size="lg"
+        className="rounded-full px-4"
+        title="Next (right arrow)"
+        disabled={writing || last}
+        onClick={onNext}
+      >
+        {position === cards - 2 && !writing ? "Check yourself" : "Next"}
+        {!writing && !last && <ArrowRight aria-hidden="true" />}
       </Button>
     </div>
   );
@@ -422,20 +464,40 @@ export function LessonView({
 
   useEffect(() => {
     if (preview) return;
-    const run = `${projectId}:${topicId}:${attempt}`;
+    const run = JSON.stringify([projectId, topicId, attempt, goal, title, objective, known]);
     if (started.current === run) return;
     started.current = run;
     setState({ kind: "loading" });
     setPosition(0);
 
+    const controller = new AbortController();
     (async () => {
       try {
         const token = await getToken();
         if (!token) throw new Error("Sign in to open this lesson");
-        const lesson =
-          (await storedLesson(token, projectId, topicId)) ??
-          (await draftLesson(token, projectId, topicId, goal, { title, objective, known }));
-        if (started.current === run) setState({ kind: "ready", lesson });
+        if (controller.signal.aborted) return;
+        await draftLessonStream(
+          token,
+          projectId,
+          topicId,
+          goal,
+          { title, objective, known },
+          {
+            onLesson: (lesson) => {
+              if (started.current === run) setState({ kind: "drafting", lesson });
+            },
+            onReset: () => {
+              if (started.current === run) setState({ kind: "loading" });
+            },
+            onDone: (lesson) => {
+              if (started.current === run) setState({ kind: "ready", lesson });
+            },
+            onError: (message) => {
+              if (started.current === run) setState({ kind: "error", message });
+            },
+          },
+          controller.signal,
+        );
       } catch (error) {
         if (started.current === run) {
           setState({
@@ -445,11 +507,28 @@ export function LessonView({
         }
       }
     })();
+
+    // A remount after Strict mode's first pass has to start again, so the guard is released here.
+    return () => {
+      controller.abort();
+      if (started.current === run) started.current = null;
+    };
   }, [getToken, projectId, topicId, goal, title, objective, known, attempt, preview]);
 
-  const back = useCallback(() => setPosition((p) => Math.max(0, p - 1)), []);
-  const cards = useMemo(() => (state.kind === "ready" ? cardsOf(state.lesson) : []), [state]);
+  const writing = state.kind === "drafting";
+  const cards = useMemo(
+    () =>
+      state.kind === "ready" || state.kind === "drafting" ? cardsOf(state.lesson, !writing) : [],
+    [state, writing],
+  );
   const last = cards.length - 1;
+
+  // The newest card is where the learner already is; Back still steps away until the next one lands.
+  useEffect(() => {
+    if (writing) setPosition(Math.max(0, last));
+  }, [writing, last]);
+
+  const back = useCallback(() => setPosition((p) => Math.max(0, p - 1)), []);
   const next = useCallback(() => setPosition((p) => Math.min(p + 1, last)), [last]);
 
   useEffect(() => {
@@ -479,7 +558,7 @@ export function LessonView({
     return () => observer.disconnect();
   }, []);
 
-  if (state.kind === "loading") {
+  if (state.kind === "loading" || (state.kind === "drafting" && cards.length === 0)) {
     return (
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-3 px-4 pt-24">
         <div className="h-4 w-24 animate-pulse rounded bg-muted" />
@@ -508,7 +587,13 @@ export function LessonView({
       {/* ponytail: text stays in the DOM so the lesson reads without the canvas */}
       <ol className="sr-only" aria-label="Lesson text">
         <li>
-          {title}. {lesson.objective} The trap this lesson removes: {lesson.misconception}
+          {[
+            title,
+            lesson.objective,
+            lesson.misconception && `The trap this lesson removes: ${lesson.misconception}`,
+          ]
+            .filter(Boolean)
+            .join(" ")}
         </li>
         {lesson.parts.map((part, index) => (
           <li key={index}>
@@ -523,7 +608,13 @@ export function LessonView({
         className="pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 pb-3"
         style={{ bottom: dockHeight + 8 }}
       >
-        <LessonBar position={Math.min(position, last)} cards={cards.length} onBack={back} onNext={next} />
+        <LessonBar
+          position={Math.min(position, last)}
+          cards={cards.length}
+          writing={writing}
+          onBack={back}
+          onNext={next}
+        />
       </div>
     </div>
   );

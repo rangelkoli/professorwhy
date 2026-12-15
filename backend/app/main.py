@@ -1,12 +1,13 @@
+import json
 import logging
 import os
 import random
 from typing import Annotated, Literal, Self
 
-from agent import lesson_turn, probe_turn, run_agent
+from agent import lesson_turn, lesson_turn_stream, probe_turn, run_agent
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg import Error as PostgresError
 from pydantic import (
     AfterValidator,
@@ -557,6 +558,60 @@ async def draft_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) -
                 raise HTTPException(status_code=404, detail="No such project")
             return Lesson.model_validate(lesson)
     raise HTTPException(status_code=502, detail="Could not draft this lesson")
+
+
+def sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+@app.post("/api/lessons/stream")
+async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) -> StreamingResponse:
+    """The same lesson draft as `/api/lessons`, written out as it arrives."""
+    lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
+    if lesson is None:
+        topics = await db.topic_ids(user_id, req.project_id)
+        if topics is None:
+            raise HTTPException(status_code=404, detail="No such project")
+        if req.topic_id not in topics:
+            raise HTTPException(status_code=404, detail="No such topic")
+
+    async def events():
+        try:
+            if lesson is not None:
+                yield sse("done", Lesson.model_validate(lesson).stored())
+                return
+            for attempt in range(2):
+                if attempt:
+                    # The client drops the cards it drew from the unusable draft.
+                    yield sse("reset", {})
+                pieces = []
+                try:
+                    async for piece in lesson_turn_stream(req.goal, req.topic.model_dump()):
+                        pieces.append(piece)
+                        yield sse("delta", {"text": piece})
+                    drafted = Lesson.model_validate(json.loads("".join(pieces)))
+                except Exception as exc:
+                    log_unusable("Lesson", exc)
+                    continue
+                # The project can still be deleted while the model drafts.
+                stored = await db.write_lesson(
+                    user_id, req.project_id, req.topic_id, drafted.shuffled().stored()
+                )
+                if stored is None:
+                    yield sse("error", {"message": "No such project"})
+                    return
+                yield sse("done", Lesson.model_validate(stored).stored())
+                return
+            yield sse("error", {"message": "Could not draft this lesson"})
+        except Exception as exc:
+            logger.error("Lesson stream failed: %s", type(exc).__name__)
+            yield sse("error", {"message": "Could not draft this lesson"})
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/chat")
