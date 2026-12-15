@@ -278,10 +278,7 @@ export function SceneView({ scene, step, className }: { scene: Scene; step?: num
     };
   }, [placed, reduced]);
 
-  // layout() drops edges whose ends are missing, so the same filter lines each placed edge up with its step.
-  const edgeSteps = (scene.edges ?? [])
-    .filter((e) => placed.boxes[e.from] && placed.boxes[e.to])
-    .map((e) => e.step);
+  const edgeSteps = placed.edges.map((e) => e.step);
   const lastStep = Math.max(0, ...placed.leaves.map((p) => p.step ?? 0), ...edgeSteps.map((s) => s ?? 0));
 
   // With no step from the caller, a stepped figure builds itself up one step at a time, then holds.

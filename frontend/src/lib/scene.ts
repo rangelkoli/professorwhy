@@ -112,6 +112,7 @@ export type PlacedEdge = {
   label?: string;
   labelAt?: Point;
   marker: boolean;
+  step?: number;
 };
 
 export type Pad = { top: number; right: number; bottom: number; left: number };
@@ -392,7 +393,7 @@ function routeEdges(scene: Scene, out: Placed, measure: TextMeasure) {
     if (!a || !b) continue;
 
     const marker = edge.kind !== "line";
-    const base = { from: edge.from, to: edge.to, marker, label: edge.label };
+    const base = { from: edge.from, to: edge.to, marker, label: edge.label, step: edge.step };
 
     if (edge.from === edge.to) {
       const cx = a.x + a.w / 2;
@@ -492,6 +493,23 @@ function routeEdges(scene: Scene, out: Placed, measure: TextMeasure) {
   return { edges: routed, points };
 }
 
+/** The arrows a tree draws for itself, parent to each child, so a model only lists the extra ones. */
+function treeEdges(root: Child, out: Edge[]) {
+  const walk = (n: Child, inherited?: number) => {
+    if (n.t === "tree") {
+      const step = n.step ?? inherited;
+      for (const kid of n.kids ?? []) {
+        const kidNode = kid.t === "tree" ? kid.node : kid;
+        out.push({ from: n.node.id, to: kidNode.id, step: kidNode.step ?? kid.step ?? step });
+        walk(kid, step);
+      }
+      return;
+    }
+    if (!isLeaf(n)) for (const kid of n.kids) walk(kid, n.step ?? inherited);
+  };
+  walk(root);
+}
+
 export function layout(scene: Scene, measure: TextMeasure = estimateText): Placed {
   const cache = new Map<Child, Size>();
   const pad: Pad = { top: PAD, right: PAD, bottom: PAD, left: PAD };
@@ -500,8 +518,17 @@ export function layout(scene: Scene, measure: TextMeasure = estimateText): Place
   out.width = size.w;
   out.height = size.h;
   place(scene.root, 0, 0, out, measure, cache);
-  const { edges, points } = routeEdges(scene, out, measure);
-  out.edges = edges;
+
+  const edges = [...(scene.edges ?? [])];
+  const listed = new Set(edges.map((edge) => `${edge.from}\0${edge.to}`));
+  const drawn: Edge[] = [];
+  treeEdges(scene.root, drawn);
+  for (const edge of drawn) {
+    if (!listed.has(`${edge.from}\0${edge.to}`)) edges.push(edge);
+  }
+
+  const { edges: routed, points } = routeEdges({ ...scene, edges }, out, measure);
+  out.edges = routed;
 
   for (const [px, py] of points) {
     pad.left = Math.max(pad.left, -px);

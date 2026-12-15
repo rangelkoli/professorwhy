@@ -164,6 +164,47 @@ test("a tree centres each node over its children, one level below", () => {
   assert.equal(centre("r")[0], (centre("r1")[0] + centre("r2")[0]) / 2);
 });
 
+test("a tree draws its own parent-to-child arrows", () => {
+  const tree = (id, kids = []) => ({ t: "tree", node: node(id), kids });
+  const placed = run({
+    root: tree("root", [tree("l", [node("l1")]), tree("r", [node("r1")])]),
+  });
+
+  assert.deepEqual(
+    placed.edges.map((edge) => [edge.from, edge.to, edge.marker]),
+    [
+      ["root", "l", true],
+      ["l", "l1", true],
+      ["root", "r", true],
+      ["r", "r1", true],
+    ],
+  );
+});
+
+test("a listed edge replaces the tree's own arrow instead of doubling it", () => {
+  const tree = (id, kids = []) => ({ t: "tree", node: node(id), kids });
+  const placed = run({
+    root: tree("root", [node("l"), node("r")]),
+    edges: [{ from: "root", to: "l", label: "calls" }],
+  });
+
+  assert.equal(placed.edges.length, 2);
+  assert.equal(placed.edges.find((edge) => edge.to === "l").label, "calls");
+});
+
+test("a tree's own arrow is revealed with the child's step", () => {
+  const placed = run({
+    root: {
+      t: "tree",
+      step: 1,
+      node: node("root"),
+      kids: [{ ...node("kid"), step: 3 }],
+    },
+  });
+
+  assert.equal(placed.edges[0].step, 3);
+});
+
 test("an edge down to a left child runs straight, not around the back", () => {
   const placed = run({
     root: {

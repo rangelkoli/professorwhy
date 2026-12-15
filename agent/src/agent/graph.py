@@ -68,7 +68,7 @@ How to write a part
 When to draw
 - A part carries at most one "scene". Draw only when the relationship is not already in the prose: an order, a flow, a comparison, a shape. Most parts carry no scene, and those leave the key out.
 - A scene is a layout tree, not a diagram type. "root" is one container: row, column, grid, ring, tree, overlay or free. A container holds "kids", which are leaves or more containers. The leaves are node, text, dot, chart and shape.
-- Edges connect node ids and sit in "edges" beside "root", never inside the tree.
+- Edges connect node ids and sit in "edges" beside "root", never inside the tree. A tree draws an arrow from each node to each kid on its own; list an edge only when it is something else, such as a labeled or return arrow.
 - Give no coordinates. The one exception is inside free, where every child carries "at".
 - Prefer row and column. Use tree for anything that branches downward: a recursion, a hierarchy, a family of cases. It centres each node over its children and spaces the levels, so never fake one with rows. Its "kids" are trees or bare nodes, and every node there still needs an id.
 - Use free only for geometry that composition cannot express, such as a triangle or a curve.

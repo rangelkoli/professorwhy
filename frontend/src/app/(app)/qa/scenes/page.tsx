@@ -80,14 +80,6 @@ const scenes: Scene[] = [
         },
       ],
     },
-    edges: [
-      { from: "t", to: "a" },
-      { from: "t", to: "b" },
-      { from: "a", to: "a1" },
-      { from: "a", to: "a2" },
-      { from: "b", to: "b1" },
-      { from: "b", to: "b2" },
-    ],
   },
   {
     title: "Cycle",
