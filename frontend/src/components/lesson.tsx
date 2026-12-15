@@ -15,6 +15,7 @@ import {
 } from "@xyflow/react";
 import { ArrowLeft, ArrowRight, Check as CheckIcon, LoaderCircle } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { createPortal } from "react-dom";
 import {
   Component,
   createContext,
@@ -508,16 +509,14 @@ function Board({
     type: "sketch",
   }));
 
-  // Brings the current card, centered, into the space above the chat dock and the lesson bar. The
-  // bar sits one level up (a child of the same wrapper); the dock beside the wrapper in the page.
+  // Brings the current card, centered, into the space above the chat dock, which holds the lesson bar.
   function show(duration: number) {
     const element = container.current;
     if (!element) return;
     const root = element.parentElement;
     const dock = root?.parentElement?.querySelector<HTMLElement>('[data-slot="board-dock"]');
-    const bar = root?.querySelector<HTMLElement>('[data-slot="lesson-bar"]');
     const fits = Math.min(1, (element.clientWidth - 2 * GUTTER) / CARD_WIDTH);
-    const space = element.clientHeight - (dock?.offsetHeight ?? 0) - (bar?.offsetHeight ?? 0) - BAR_CLEARANCE;
+    const space = element.clientHeight - (dock?.offsetHeight ?? 0) - BAR_CLEARANCE;
     const height = heightOf(position);
     // A finished card taller than the room above the dock is shown whole, like a finished answer. While
     // the model writes, the scale stays put so cards don't shrink under the learner mid-stream.
@@ -680,7 +679,7 @@ function LessonBar({
       : where;
 
   return (
-    <div className="pointer-events-auto flex w-full items-center gap-1 rounded-full border border-border bg-card p-1 shadow-xs">
+    <div className="pointer-events-auto flex w-full items-center gap-1 rounded-t-3xl rounded-b-none border border-b-0 border-border bg-card p-1">
       <Button
         variant="ghost"
         size="icon-lg"
@@ -1026,19 +1025,10 @@ export function LessonView({
     return () => window.removeEventListener("keydown", onKey);
   }, [back, next]);
 
-  const root = useRef<HTMLDivElement>(null);
-  const [dockHeight, setDockHeight] = useState(0);
-  const shown = current.kind === "ready" || (current.kind === "drafting" && cards.length > 0);
-  useLayoutEffect(() => {
-    // The chat dock is a sibling of this view in the page; the bar rides just above it.
-    const dock = root.current?.parentElement?.querySelector<HTMLElement>('[data-slot="board-dock"]');
-    if (!dock) return;
-    const report = () => setDockHeight(dock.offsetHeight);
-    report();
-    const observer = new ResizeObserver(report);
-    observer.observe(dock);
-    return () => observer.disconnect();
-  }, [shown]);
+  const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
+  const attachRoot = useCallback((node: HTMLDivElement | null) => {
+    setBarSlot(node?.parentElement?.querySelector<HTMLElement>('[data-slot="composer-bar"]') ?? null);
+  }, []);
 
   if (current.kind === "loading" || (current.kind === "drafting" && cards.length === 0)) {
     return (
@@ -1079,7 +1069,7 @@ export function LessonView({
         onTeachBack: writeTeachBack,
       }}
     >
-      <div ref={root} className="relative h-full min-h-0 w-full">
+      <div ref={attachRoot} className="relative h-full min-h-0 w-full">
         {/* ponytail: text stays in the DOM so the lesson reads without the canvas */}
         <ol className="sr-only" aria-label="Lesson text">
           {sections.map((item, index) => (
@@ -1110,44 +1100,42 @@ export function LessonView({
           position={shownPosition}
           writing={writing || asking}
         />
-        <div
-          data-slot="lesson-bar"
-          className="pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 pb-3"
-          style={{ bottom: dockHeight + 8 }}
-        >
-          <div className="relative flex w-full max-w-[27rem] justify-center">
-            {completeError && (
-              <p
-                role="alert"
-                className="pointer-events-auto absolute bottom-full left-1/2 mb-2 -translate-x-1/2 rounded-full border border-destructive/30 bg-card px-3 py-1 text-xs whitespace-nowrap text-destructive shadow-xs"
-              >
-                {completeError}
-              </p>
-            )}
-            <LessonBar
-              position={shownPosition}
-              parts={section.parts.length}
-              cards={cards.length}
-              writing={writing}
-              sectionWriting={sectionWriting}
-              completed={completed}
-              saving={saving}
-              section={
-                deep && sections.length > 1
-                  ? { index: sectionIndex, count: sections.length }
-                  : undefined
-              }
-              lastSection={lastSection}
-              nextSection={nextSection >= 0}
-              deep={deep}
-              showComplete={!deep || (!writing && lastSection && shownPosition === last)}
-              first={shownPosition === 0 && !(deep && sectionIndex > 0)}
-              onBack={back}
-              onNext={next}
-              onComplete={complete}
-            />
-          </div>
-        </div>
+        {barSlot &&
+          createPortal(
+            <div className="pointer-events-auto flex w-full flex-col">
+              {completeError && (
+                <p
+                  role="alert"
+                  className="mb-2 self-center rounded-full border border-destructive/30 bg-card px-3 py-1 text-xs whitespace-nowrap text-destructive shadow-xs"
+                >
+                  {completeError}
+                </p>
+              )}
+              <LessonBar
+                position={shownPosition}
+                parts={section.parts.length}
+                cards={cards.length}
+                writing={writing}
+                sectionWriting={sectionWriting}
+                completed={completed}
+                saving={saving}
+                section={
+                  deep && sections.length > 1
+                    ? { index: sectionIndex, count: sections.length }
+                    : undefined
+                }
+                lastSection={lastSection}
+                nextSection={nextSection >= 0}
+                deep={deep}
+                showComplete={!deep || (!writing && lastSection && shownPosition === last)}
+                first={shownPosition === 0 && !(deep && sectionIndex > 0)}
+                onBack={back}
+                onNext={next}
+                onComplete={complete}
+              />
+            </div>,
+            barSlot,
+          )}
       </div>
     </StageContext.Provider>
   );

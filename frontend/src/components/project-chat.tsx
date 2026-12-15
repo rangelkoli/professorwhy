@@ -74,11 +74,14 @@ export function ProjectChat({
         <p role="status" className={busy ? "px-3 font-marker text-sm text-muted-foreground" : "sr-only"}>
           {busy ? "Thinking…" : ""}
         </p>
-        <ChatComposer
-          onSubmit={send}
-          busy={busy}
-          placeholder={askingAbout ? "Ask about this part…" : "Ask about any topic"}
-        />
+        <div className="flex flex-col [&:has([data-slot=composer-bar]:not(:empty))_form]:rounded-t-none [&:has([data-slot=composer-bar]:not(:empty))_form]:border-t-0">
+          <div data-slot="composer-bar" className="flex w-full" />
+          <ChatComposer
+            onSubmit={send}
+            busy={busy}
+            placeholder={askingAbout ? "Ask about this part…" : "Ask about any topic"}
+          />
+        </div>
       </div>
     </div>
   );
