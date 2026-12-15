@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { draftLessonStream, readDraft } from "./lessons.ts";
+import { askLessonStream, draftLessonStream, readDraft, suggestions } from "./lessons.ts";
 
 const lesson = {
   objective: "You will be able to trace a name.",
@@ -89,8 +89,10 @@ const topic = { title: "Caching", objective: "Explain a TTL.", known: false };
 function serve(t, chunks) {
   const encoder = new TextEncoder();
   const fetch = globalThis.fetch;
-  globalThis.fetch = async () =>
-    new Response(
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url, body: init?.body ? JSON.parse(init.body) : undefined });
+    return new Response(
       new ReadableStream({
         start(controller) {
           for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
@@ -99,9 +101,11 @@ function serve(t, chunks) {
       }),
       { status: 200 },
     );
+  };
   t.after(() => {
     globalThis.fetch = fetch;
   });
+  return requests;
 }
 
 function draft(handlers) {
@@ -158,4 +162,39 @@ test("an error event reaches the view instead of a lesson", async (t) => {
 
   assert.equal(finished, false);
   assert.equal(message, "Could not draft this lesson");
+});
+
+test("an ask streams its answer and ends on done", async (t) => {
+  const requests = serve(t, [delta("An answer "), delta("is dropped."), "event: done\ndata: {}\n\n"]);
+
+  const seen = [];
+  let finished = false;
+  await askLessonStream(
+    "token",
+    { project_id: "1", topic_id: "step-1", question: "Why?", part: "A TTL." },
+    {
+      onDelta: (text) => seen.push(text),
+      onDone: () => (finished = true),
+      onError: (message) => assert.fail(message),
+    },
+    new AbortController().signal,
+  );
+
+  assert.match(requests[0].url, /\/api\/lessons\/ask$/);
+  assert.deepEqual(requests[0].body, {
+    project_id: "1",
+    topic_id: "step-1",
+    question: "Why?",
+    part: "A TTL.",
+  });
+  assert.deepEqual(seen, ["An answer ", "is dropped."]);
+  assert.equal(finished, true);
+});
+
+test("suggestions come from the lesson, or from its title when it has none", () => {
+  assert.deepEqual(suggestions({ next: ["Why?", "How?"] }, "Vectors"), ["Why?", "How?"]);
+
+  const fallback = suggestions({}, "Vectors");
+  assert.equal(fallback.length, 3);
+  for (const suggestion of fallback) assert.match(suggestion, /Vectors/);
 });

@@ -3,8 +3,7 @@ import { ArrowRight, Check } from "lucide-react";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
-import { ProjectChat } from "@/components/project-chat";
-import { LessonView } from "@/components/lesson";
+import { LessonStage } from "@/components/lesson-stage";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { loadProjects, type Project, type TopicStatus } from "@/lib/projects";
@@ -152,7 +151,7 @@ export default async function ProjectPage({
 
   return (
     <section data-project-canvas className="relative min-h-0 flex-1">
-      <LessonView
+      <LessonStage
         key={`${project.id}:${opened.id}`}
         projectId={project.id}
         topicId={opened.id}
@@ -163,7 +162,6 @@ export default async function ProjectPage({
           known: opened.status === "done",
         }}
       />
-      <ProjectChat />
     </section>
   );
 }

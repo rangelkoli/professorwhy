@@ -4,7 +4,7 @@ import os
 import random
 from typing import Annotated, Literal, Self
 
-from agent import lesson_turn, lesson_turn_stream, probe_turn, run_agent
+from agent import ask_turn_stream, lesson_turn, lesson_turn_stream, probe_turn, run_agent
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -417,6 +417,8 @@ class Lesson(BaseModel):
     misconception: Sentence
     parts: Annotated[list[LessonPart], Field(min_length=4, max_length=8)]
     check: Annotated[list[LessonCheck], Field(min_length=2, max_length=3)]
+    # Lessons stored before the closing suggestions existed have none, so this stays optional.
+    next: Annotated[list[Sentence], Field(min_length=2, max_length=3)] | None = None
 
     def shuffled(self) -> Self:
         return self.model_copy(update={"check": [check.shuffled() for check in self.check]})
@@ -431,6 +433,14 @@ class LessonRequest(BaseModel):
     topic_id: Title
     goal: Sentence
     topic: DraftTopic
+
+
+class AskRequest(BaseModel):
+    project_id: int
+    topic_id: Title
+    question: Question
+    part: Sentence | None = None
+    context: Passage | None = None
 
 
 async def chat_owner(user: dict = Depends(require_auth)) -> str:
@@ -606,6 +616,37 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
         except Exception as exc:
             logger.error("Lesson stream failed: %s", type(exc).__name__)
             yield sse("error", {"message": "Could not draft this lesson"})
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/lessons/ask")
+async def ask_lesson(req: AskRequest, user_id: str = Depends(chat_owner)) -> StreamingResponse:
+    """One question about one part of a lesson, answered as it is written."""
+    topics = await db.topic_ids(user_id, req.project_id)
+    if topics is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    if req.topic_id not in topics:
+        raise HTTPException(status_code=404, detail="No such topic")
+    project = await db.project(user_id, req.project_id)
+    topic = next((t for t in project["topics"] if t.get("id") == req.topic_id), {})
+
+    async def events():
+        try:
+            # ponytail: asks are ephemeral; store them with the lesson when the board keeps a transcript.
+            picked = "\n".join(part for part in (req.part, req.context) if part) or None
+            async for piece in ask_turn_stream(
+                project["goal"] or project["title"], topic.get("title", ""), picked, req.question
+            ):
+                yield sse("delta", {"text": piece})
+            yield sse("done", {})
+        except Exception as exc:
+            logger.error("Ask stream failed: %s", type(exc).__name__)
+            yield sse("error", {"message": "Could not answer that question"})
 
     return StreamingResponse(
         events(),

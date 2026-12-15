@@ -7,6 +7,7 @@ export type Lesson = {
   misconception: string;
   parts: LessonPart[];
   check: LessonCheck[];
+  next?: string[];
 };
 
 export type LessonTopic = { title: string; objective: string; known: boolean };
@@ -17,7 +18,18 @@ export type LessonDraft = {
   misconception?: string;
   parts: LessonPart[];
   check: LessonCheck[];
+  next?: string[];
 };
+
+/** Questions the lesson leaves the learner wanting to ask. Lessons stored before they existed get these. */
+export function suggestions(lesson: { next?: string[] }, title: string): string[] {
+  if (lesson.next?.length) return lesson.next;
+  return [
+    `Explain ${title} again with a different example.`,
+    `What is a common mistake with ${title}?`,
+    `What should I learn after ${title}?`,
+  ];
+}
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -134,6 +146,42 @@ function readEvent(block: string): { event: string; data: string } | null {
   return data.length > 0 ? { event, data: data.join("\n") } : null;
 }
 
+type Event = { event: string; data: string };
+
+/** The events a streaming endpoint sends, one block at a time. Throws unless the caller aborted. */
+async function* streamEvents(
+  token: string,
+  path: string,
+  body: unknown,
+  signal: AbortSignal,
+): AsyncGenerator<Event> {
+  const res = await fetch(`${API_URL}${path}`, {
+    method: "POST",
+    headers: { ...auth(token), "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok || !res.body) throw new Error(`Could not reach the lesson service (${res.status})`);
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      for (let cut = buffer.indexOf("\n\n"); cut !== -1; cut = buffer.indexOf("\n\n")) {
+        const event = readEvent(buffer.slice(0, cut));
+        buffer = buffer.slice(cut + 2);
+        if (event) yield event;
+      }
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
+
 /** Drafts the lesson on one topic, reporting the cards as they are written. */
 export async function draftLessonStream(
   token: string,
@@ -144,62 +192,67 @@ export async function draftLessonStream(
   handlers: Handlers,
   signal: AbortSignal,
 ): Promise<void> {
-  const fail = (error: unknown) => {
+  let written = "";
+  try {
+    const body = { project_id: projectId, topic_id: topicId, goal, topic };
+    for await (const { event, data } of streamEvents(token, "/api/lessons/stream", body, signal)) {
+      if (event === "delta") {
+        written += (JSON.parse(data) as { text: string }).text;
+        handlers.onLesson(readDraft(written));
+      } else if (event === "reset") {
+        written = "";
+        handlers.onReset();
+      } else if (event === "done") {
+        handlers.onDone(JSON.parse(data) as Lesson);
+        return;
+      } else if (event === "error") {
+        handlers.onError((JSON.parse(data) as { message: string }).message);
+        return;
+      }
+    }
+    handlers.onError("The lesson stopped before it was finished");
+  } catch (error) {
     if (!signal.aborted) {
       handlers.onError(error instanceof Error ? error.message : "Request failed");
     }
-  };
-
-  let res: Response;
-  try {
-    res = await fetch(`${API_URL}/api/lessons/stream`, {
-      method: "POST",
-      headers: { ...auth(token), "Content-Type": "application/json", Accept: "text/event-stream" },
-      body: JSON.stringify({ project_id: projectId, topic_id: topicId, goal, topic }),
-      signal,
-    });
-  } catch (error) {
-    fail(error);
-    return;
   }
-  if (!res.ok || !res.body) {
-    handlers.onError(`Could not draft the lesson (${res.status})`);
-    return;
-  }
+}
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let written = "";
+export type AskBody = {
+  project_id: string;
+  topic_id: string;
+  question: string;
+  part?: string;
+  context?: string;
+};
 
+/** Asks one question about a part of the lesson, reporting the answer as it is written. */
+export async function askLessonStream(
+  token: string,
+  body: AskBody,
+  handlers: {
+    onDelta: (text: string) => void;
+    onDone: () => void;
+    onError: (message: string) => void;
+  },
+  signal: AbortSignal,
+): Promise<void> {
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      for (let cut = buffer.indexOf("\n\n"); cut !== -1; cut = buffer.indexOf("\n\n")) {
-        const event = readEvent(buffer.slice(0, cut));
-        buffer = buffer.slice(cut + 2);
-        if (!event) continue;
-        if (event.event === "delta") {
-          written += (JSON.parse(event.data) as { text: string }).text;
-          handlers.onLesson(readDraft(written));
-        } else if (event.event === "reset") {
-          written = "";
-          handlers.onReset();
-        } else if (event.event === "done") {
-          handlers.onDone(JSON.parse(event.data) as Lesson);
-          return;
-        } else if (event.event === "error") {
-          handlers.onError((JSON.parse(event.data) as { message: string }).message);
-          return;
-        }
+    for await (const { event, data } of streamEvents(token, "/api/lessons/ask", body, signal)) {
+      if (event === "delta") {
+        handlers.onDelta((JSON.parse(data) as { text: string }).text);
+      } else if (event === "done") {
+        handlers.onDone();
+        return;
+      } else if (event === "error") {
+        handlers.onError((JSON.parse(data) as { message: string }).message);
+        return;
       }
     }
-    fail(new Error("The lesson stopped before it was finished"));
+    handlers.onError("The answer stopped before it was finished");
   } catch (error) {
-    fail(error);
-  } finally {
-    void reader.cancel().catch(() => {});
+    if (!signal.aborted) {
+      handlers.onError(error instanceof Error ? error.message : "Request failed");
+    }
   }
 }

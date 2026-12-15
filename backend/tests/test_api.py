@@ -353,9 +353,23 @@ def lessons(signed_in, monkeypatch):
             return None
         return stored.setdefault((user_id, project_id, topic_id), lesson)
 
+    async def project(user_id, project_id):
+        if (user_id, project_id) != ("user", 1):
+            return None
+        return {
+            "id": "1",
+            "title": "Linear Algebra",
+            "goal": GOAL,
+            "topics": [
+                {"id": "step-1", "title": "Names to numbers"},
+                {"id": "step-2", "title": "Caching and TTLs"},
+            ],
+        }
+
     monkeypatch.setattr(db, "topic_ids", topic_ids)
     monkeypatch.setattr(db, "read_lesson", read_lesson)
     monkeypatch.setattr(db, "write_lesson", write_lesson)
+    monkeypatch.setattr(db, "project", project)
     return stored
 
 
@@ -382,6 +396,7 @@ def post_lesson(**body):
 def test_lessons_require_auth():
     assert post_lesson().status_code == 401
     assert post_lesson_stream().status_code == 401
+    assert post_ask().status_code == 401
     assert client.get("/api/projects/1/lessons/step-2").status_code == 401
 
 
@@ -442,6 +457,8 @@ def test_placed_node_and_dot_are_stored(lessons, monkeypatch):
         pytest.param(lesson(parts=9), id="nine parts"),
         pytest.param(lesson(checks=1), id="one check"),
         pytest.param(lesson(checks=4), id="four checks"),
+        pytest.param(lesson(next=["only one"]), id="one suggestion"),
+        pytest.param(lesson(next=["a", "b", "c", "d"]), id="four suggestions"),
         pytest.param(lesson(check=[check(answer=4)] * 2), id="answer out of range"),
         pytest.param(lesson(check=[check(options=["a", "a", "b", "c"])] * 2), id="duplicate options"),
         pytest.param(lesson(check=[check(options=["a", "b", "c"])] * 2), id="three options"),
@@ -602,6 +619,108 @@ def test_lesson_stream_errors_after_two_unusable_drafts(lessons, monkeypatch, ca
     assert len(caplog.records) == 2
     assert GOAL not in caplog.text
     assert OBJECTIVE not in caplog.text
+
+
+def test_a_lesson_with_suggestions_round_trips():
+    reply = lesson(next=["What does a stale answer look like?", "How is a TTL chosen?"])
+    assert main.Lesson.model_validate(reply).stored() == reply
+
+
+def test_a_lesson_stored_before_suggestions_still_validates(lessons, monkeypatch):
+    stored = main.Lesson.model_validate(lesson()).stored()
+    assert "next" not in stored
+    lessons[("user", 1, "step-2")] = stored
+    calls = serve_streams(monkeypatch, lesson())
+
+    events = read_events(post_lesson_stream().text)
+    assert events == [("done", stored)]
+    assert post_lesson().json() == stored
+    assert calls == []
+
+
+def post_ask(**body):
+    return client.post(
+        "/api/lessons/ask",
+        json={"project_id": 1, "topic_id": "step-2", "question": "Why does a TTL expire?", **body},
+    )
+
+
+def serve_asks(monkeypatch, *answers):
+    """Replace the tutor call: hand out each answer in small pieces, raise the exceptions."""
+    calls = []
+
+    async def ask_turn_stream(goal, topic_title, part, question):
+        calls.append((goal, topic_title, part, question))
+        result = answers[min(len(calls), len(answers)) - 1]
+        if isinstance(result, Exception):
+            raise result
+        for start in range(0, len(result), 5):
+            yield result[start : start + 5]
+
+    monkeypatch.setattr(main, "ask_turn_stream", ask_turn_stream)
+    return calls
+
+
+def test_ask_checks_ownership_before_streaming(lessons, monkeypatch):
+    calls = serve_asks(monkeypatch, "Because it expired.")
+    assert post_ask(project_id=2).status_code == 404
+    assert post_ask(topic_id="step-3").status_code == 404
+    assert calls == []
+
+
+def test_ask_streams_the_answer(lessons, monkeypatch):
+    answer = "An answer is dropped once its lifetime runs out."
+    calls = serve_asks(monkeypatch, answer)
+
+    res = post_ask(part="An answer arrives with a lifetime attached.", context="A TTL caps staleness.")
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/event-stream")
+    assert res.headers["cache-control"] == "no-store"
+
+    events = read_events(res.text)
+    assert calls == [
+        (
+            GOAL,
+            "Caching and TTLs",
+            "An answer arrives with a lifetime attached.\nA TTL caps staleness.",
+            "Why does a TTL expire?",
+        )
+    ]
+    assert {event for event, _ in events} == {"delta", "done"}
+    assert "".join(data["text"] for event, data in events if event == "delta") == answer
+    assert events[-1] == ("done", {})
+
+
+def test_ask_without_a_picked_part_sends_none(lessons, monkeypatch):
+    calls = serve_asks(monkeypatch, "Start at the top.")
+    assert post_ask().status_code == 200
+    assert calls[0][2] is None
+
+
+def test_ask_stream_reports_a_failure(lessons, monkeypatch, caplog):
+    calls = serve_asks(monkeypatch, RuntimeError(f"{GOAL} {OBJECTIVE}"))
+    events = read_events(post_ask().text)
+
+    assert events == [("error", {"message": "Could not answer that question"})]
+    assert len(calls) == 1
+    assert GOAL not in caplog.text
+    assert OBJECTIVE not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param({"question": " "}, id="blank question"),
+        pytest.param({"question": "q" * 1001}, id="over-long question"),
+        pytest.param({"part": "p" * 501}, id="over-long part"),
+        pytest.param({"context": "c" * 2001}, id="over-long context"),
+        pytest.param({"topic_id": " "}, id="blank topic id"),
+    ],
+)
+def test_ask_rejects_a_malformed_request(lessons, monkeypatch, bad):
+    calls = serve_asks(monkeypatch, "Because.")
+    assert post_ask(**bad).status_code == 422
+    assert calls == []
 
 
 @pytest.fixture

@@ -32,6 +32,7 @@ import { SceneView } from "@/components/scene";
 import { Button } from "@/components/ui/button";
 import {
   draftLessonStream,
+  suggestions,
   type Lesson,
   type LessonDraft,
   type LessonPart,
@@ -44,18 +45,24 @@ type State =
   | { kind: "drafting"; lesson: LessonDraft }
   | { kind: "ready"; lesson: Lesson };
 
-// The lesson as a chain of cards: the header, one per part, then the quiz. `position` is the index the
-// learner has reached; cards past it are not on the board yet, so the quiz is unreachable until the
-// last part is done.
-type Card = { kind: "header" } | { kind: "part"; index: number } | { kind: "check" };
+/** What the learner picked to ask about: the words, and the line they came from. */
+export type Selection = { key: string; part: string; context?: string };
+
+/** One question asked on the board, and the answer as it arrives. */
+export type Ask = { id: number; question: string; answer: string; done: boolean; error?: string };
+
+// The lesson as a chain of cards: the header, one per part, then the quiz, then whatever was asked.
+// `position` is the index the learner has reached; cards past it are not on the board yet.
+type Card = { kind: "header" } | { kind: "part"; index: number } | { kind: "check" } | { kind: "ask"; index: number };
 
 // While the model writes, a card exists as soon as its content has arrived whole; the quiz waits for
 // the validated lesson, because its options are shuffled server-side.
-function cardsOf(lesson: LessonDraft, done: boolean): Card[] {
+function cardsOf(lesson: LessonDraft, done: boolean, asks: number): Card[] {
   const cards: Card[] = [];
   if (lesson.objective || lesson.misconception) cards.push({ kind: "header" });
   lesson.parts.forEach((_, index) => cards.push({ kind: "part", index }));
   if (done) cards.push({ kind: "check" });
+  for (let index = 0; index < asks; index++) cards.push({ kind: "ask", index });
   return cards;
 }
 
@@ -72,12 +79,68 @@ const cardId = (index: number) => `card-${index}`;
 function estimate(card: Card, lesson: LessonDraft) {
   if (card.kind === "header") return 340;
   if (card.kind === "check") return 380 + 240 * lesson.check.length;
+  if (card.kind === "ask") return 240;
   const part = lesson.parts[card.index];
   return 120 + (part.scene ? 300 : 0) + (part.teachBack ? 130 : 0);
 }
 
-function Check({ questions }: { questions: Lesson["check"] }) {
+/** What the cards need to know about asking: the pick, and how to change it or ask about it. */
+type Stage = {
+  selection: Selection | null;
+  onSelect?: (selection: Selection | null) => void;
+  onAsk?: (question: string) => void;
+  asks: Ask[];
+};
+
+const StageContext = createContext<Stage>({ selection: null, asks: [] });
+
+// Drawn in a stretched 100 by 100 box, so it needs no measuring. The loop a marker draws around the
+// words that were picked.
+const LOOP = "M 9 3 C 40 -2, 88 -3, 97 9 C 102 32, 102 78, 95 93 C 72 102, 22 102, 4 94 C -2 74, -3 22, 3 8 C 5 3, 10 1, 17 0";
+
+function MarkerLoop() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none" className="board-loop">
+      <path d={LOOP} />
+    </svg>
+  );
+}
+
+/** Words on the board the learner can pick to ask about. Without an ask handler they are plain text. */
+function Selectable({
+  id,
+  part,
+  context,
+  children,
+}: {
+  id: string;
+  part: string;
+  context?: string;
+  children: ReactNode;
+}) {
+  const { selection, onSelect } = useContext(StageContext);
+  if (!onSelect) return <>{children}</>;
+  const picked = selection?.key === id;
+  return (
+    <button
+      type="button"
+      aria-pressed={picked}
+      onClick={() => {
+        // Selecting words to copy is not picking the part.
+        if (!window.getSelection()?.isCollapsed) return;
+        onSelect(picked ? null : { key: id, part, context });
+      }}
+      className="board-part"
+    >
+      {picked && <MarkerLoop />}
+      {children}
+    </button>
+  );
+}
+
+function Check({ questions, next }: { questions: Lesson["check"]; next: string[] }) {
   const [picked, setPicked] = useState<Record<number, number>>({});
+  const { onAsk } = useContext(StageContext);
 
   return (
     <section aria-labelledby="check-heading">
@@ -113,37 +176,61 @@ function Check({ questions }: { questions: Lesson["check"] }) {
                 })}
               </div>
               {choice !== undefined && (
-                <p className="board-note" aria-live="polite">
-                  <strong className={choice === question.answer ? "marker-green" : "marker-red"}>
-                    {choice === question.answer ? "Right." : "Not quite."}
-                  </strong>{" "}
-                  {question.explanation}
-                </p>
+                <Selectable id={`check-${q}`} part={question.explanation} context={question.question}>
+                  <p className="board-note" aria-live="polite">
+                    <strong className={choice === question.answer ? "marker-green" : "marker-red"}>
+                      {choice === question.answer ? "Right." : "Not quite."}
+                    </strong>{" "}
+                    {question.explanation}
+                  </p>
+                </Selectable>
               )}
             </li>
           );
         })}
       </ol>
+      {onAsk && (
+        <div className="mt-12">
+          <p className="font-semibold">Where to next?</p>
+          <ul className="mt-2 grid justify-items-start gap-1">
+            {next.map((suggestion) => (
+              <li key={suggestion}>
+                <button type="button" className="board-option" onClick={() => onAsk(suggestion)}>
+                  {suggestion}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </section>
   );
 }
 
 function PartBody({ part, index }: { part: LessonPart; index: number }) {
+  const id = `part-${index}`;
   return (
     <div className={`board-row ${part.scene ? "has-drawing" : ""}`}>
       <div className="board-notes">
         <span className="board-number">{String(index + 1).padStart(2, "0")}</span>
-        <p className="text-pretty">{part.prose}</p>
+        <Selectable id={id} part={part.prose}>
+          <p className="text-pretty">{part.prose}</p>
+        </Selectable>
         {part.teachBack && (
-          <label className="mt-5 block">
-            <span className="block text-pretty">{part.teachBack}</span>
+          <div className="mt-5">
+            <Selectable id={`${id}-teach`} part={part.teachBack} context={part.prose}>
+              <span className="block text-pretty">{part.teachBack}</span>
+            </Selectable>
             {/* ponytail: practice only, not saved; persist it when lessons track teach-backs. */}
-            <textarea
-              rows={3}
-              placeholder="Write it in your own words."
-              className="board-input mt-2"
-            />
-          </label>
+            <label className="block">
+              <span className="sr-only">{part.teachBack}</span>
+              <textarea
+                rows={3}
+                placeholder="Write it in your own words."
+                className="board-input mt-2"
+              />
+            </label>
+          </div>
         )}
       </div>
       {part.scene && (
@@ -152,6 +239,20 @@ function PartBody({ part, index }: { part: LessonPart; index: number }) {
         </div>
       )}
     </div>
+  );
+}
+
+function AskCard({ ask }: { ask: Ask }) {
+  return (
+    <article aria-busy={!ask.done}>
+      <h2 className="board-question marker-blue">{ask.question}</h2>
+      {ask.answer ? (
+        <p className="whitespace-pre-wrap text-pretty">{ask.answer}</p>
+      ) : ask.error ? null : (
+        <p className="board-waiting">Thinking…</p>
+      )}
+      {ask.error && <p className="board-note marker-red">{ask.error}</p>}
+    </article>
   );
 }
 
@@ -183,6 +284,7 @@ const Measure = createContext<(id: string, height: number) => void>(() => {});
 
 const LessonCard = memo(function LessonCard({ id, data }: NodeProps<CardNode>) {
   const report = useContext(Measure);
+  const { asks } = useContext(StageContext);
   const ref = useRef<HTMLDivElement>(null);
   const { card, current, title, lesson } = data;
 
@@ -221,8 +323,10 @@ const LessonCard = memo(function LessonCard({ id, data }: NodeProps<CardNode>) {
           </header>
         ) : card.kind === "part" ? (
           <PartBody part={lesson.parts[card.index]} index={card.index} />
+        ) : card.kind === "check" ? (
+          <Check questions={lesson.check} next={suggestions(lesson, title)} />
         ) : (
-          <Check questions={lesson.check} />
+          <AskCard ask={asks[card.index]} />
         )}
       </CardBoundary>
       <Handle type="source" position={Position.Bottom} isConnectable={false} className="opacity-0!" />
@@ -449,20 +553,21 @@ function LessonBoard(props: {
 
 function LessonBar({
   position,
+  parts,
   cards,
   writing,
   onBack,
   onNext,
 }: {
   position: number;
+  parts: number;
   cards: number;
   writing: boolean;
   onBack: () => void;
   onNext: () => void;
 }) {
-  const parts = cards - 2;
   const last = position === cards - 1;
-  const where = writing ? "Writing…" : last ? `All ${parts} parts` : `${position} of ${parts}`;
+  const where = writing ? "Writing…" : position >= parts ? `All ${parts} parts` : `${position} of ${parts}`;
 
   return (
     <div className="pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-border bg-card p-1 shadow-xs">
@@ -487,7 +592,7 @@ function LessonBar({
         disabled={writing || last}
         onClick={onNext}
       >
-        {position === cards - 2 && !writing ? "Check yourself" : "Next"}
+        {position === parts && !writing ? "Check yourself" : "Next"}
         {!writing && !last && <ArrowRight aria-hidden="true" />}
       </Button>
     </div>
@@ -500,12 +605,20 @@ export function LessonView({
   goal,
   topic,
   lesson: preview,
+  selection = null,
+  onSelect,
+  onAsk,
+  asks = [],
 }: {
   projectId: string;
   topicId: string;
   goal: string;
   topic: LessonTopic;
   lesson?: Lesson;
+  selection?: Selection | null;
+  onSelect?: (selection: Selection | null) => void;
+  onAsk?: (question: string) => void;
+  asks?: Ask[];
 }) {
   const { getToken } = useAuth();
   const [state, setState] = useState<State>(
@@ -571,17 +684,20 @@ export function LessonView({
   }, [getToken, projectId, topicId, goal, title, objective, known, attempt, preview]);
 
   const writing = state.kind === "drafting";
+  const asking = asks.length > 0 && !asks[asks.length - 1].done;
   const cards = useMemo(
     () =>
-      state.kind === "ready" || state.kind === "drafting" ? cardsOf(state.lesson, !writing) : [],
-    [state, writing],
+      state.kind === "ready" || state.kind === "drafting"
+        ? cardsOf(state.lesson, !writing, asks.length)
+        : [],
+    [state, writing, asks.length],
   );
   const last = cards.length - 1;
 
   // The newest card is where the learner already is; Back still steps away until the next one lands.
   useEffect(() => {
-    if (writing) setPosition(Math.max(0, last));
-  }, [writing, last]);
+    if (writing || asking) setPosition(Math.max(0, last));
+  }, [writing, asking, asks.length, last]);
 
   const back = useCallback(() => setPosition((p) => Math.max(0, p - 1)), []);
   const next = useCallback(() => setPosition((p) => Math.min(p + 1, last)), [last]);
@@ -638,45 +754,48 @@ export function LessonView({
   const { lesson } = state;
 
   return (
-    <div ref={root} className="relative h-full min-h-0 w-full">
-      {/* ponytail: text stays in the DOM so the lesson reads without the canvas */}
-      <ol className="sr-only" aria-label="Lesson text">
-        <li>
-          {[
-            title,
-            lesson.objective,
-            lesson.misconception && `The trap this lesson removes: ${lesson.misconception}`,
-          ]
-            .filter(Boolean)
-            .join(" ")}
-        </li>
-        {lesson.parts.map((part, index) => (
-          <li key={index}>
-            {part.prose}
-            {part.teachBack ? ` ${part.teachBack}` : ""}
+    <StageContext.Provider value={{ selection, onSelect, onAsk, asks }}>
+      <div ref={root} className="relative h-full min-h-0 w-full">
+        {/* ponytail: text stays in the DOM so the lesson reads without the canvas */}
+        <ol className="sr-only" aria-label="Lesson text">
+          <li>
+            {[
+              title,
+              lesson.objective,
+              lesson.misconception && `The trap this lesson removes: ${lesson.misconception}`,
+            ]
+              .filter(Boolean)
+              .join(" ")}
           </li>
-        ))}
-      </ol>
-      <LessonBoard
-        lesson={lesson}
-        title={title}
-        cards={cards}
-        position={Math.min(position, last)}
-        writing={writing}
-      />
-      <div
-        data-slot="lesson-bar"
-        className="pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 pb-3"
-        style={{ bottom: dockHeight + 8 }}
-      >
-        <LessonBar
+          {lesson.parts.map((part, index) => (
+            <li key={index}>
+              {part.prose}
+              {part.teachBack ? ` ${part.teachBack}` : ""}
+            </li>
+          ))}
+        </ol>
+        <LessonBoard
+          lesson={lesson}
+          title={title}
+          cards={cards}
           position={Math.min(position, last)}
-          cards={cards.length}
-          writing={writing}
-          onBack={back}
-          onNext={next}
+          writing={writing || asking}
         />
+        <div
+          data-slot="lesson-bar"
+          className="pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 pb-3"
+          style={{ bottom: dockHeight + 8 }}
+        >
+          <LessonBar
+            position={Math.min(position, last)}
+            parts={lesson.parts.length}
+            cards={cards.length}
+            writing={writing}
+            onBack={back}
+            onNext={next}
+          />
+        </div>
       </div>
-    </div>
+    </StageContext.Provider>
   );
 }

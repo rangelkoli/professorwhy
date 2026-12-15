@@ -78,8 +78,11 @@ How to write a check question
 - An option is a bare claim with no reason attached: no "because", "since" or "so that" in any of them. The four must look alike in length and tone.
 - "explanation" is two to four sentences the learner sees only after answering. Write "explanation" before "answer".
 
+Where to next
+- "next" is two or three short questions this lesson leaves the learner wanting to ask, each one sentence ending in a question mark. They are read at the end of the lesson as what to ask about it. Ask about this lesson's idea, not the whole course.
+
 Reply shape. JSON only, no other text.
-{"objective": "...", "misconception": "...", "parts": [{"prose": "..."}, {"prose": "...", "scene": {"root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b"}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}]}
+{"objective": "...", "misconception": "...", "parts": [{"prose": "..."}, {"prose": "...", "scene": {"root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b"}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}], "next": ["...", "..."]}
 "answer" is the zero-based index of the correct option.
 
 Scene parts. A key marked ? is optional.
@@ -103,6 +106,13 @@ Leaves
 - "tone" is 1 to 5 or "muted". Give two things the same tone only when they are the same kind of thing. A shape also takes "fill", "alpha" and "weight".
 - Anything in the tree and any edge takes "step", a whole number from 0: the figure builds up in that order.
 - A node or a dot takes one "motion": {"kind": "along", "from": "id", "to": "id", "dur": 2, "loop"?: true} carries it between two nodes over that many seconds, {"kind": "swap", "with": "id", "at": 1} trades its place with another, {"kind": "pulse", "period": 1.5} makes it beat. Move something only when the idea is itself a movement."""
+
+ASK_PROMPT = """You are tutoring one learner who is reading a lesson. You are given the course goal, the lesson's topic, the part of the lesson they picked, and their question. Answer that question about that part.
+
+- Plain prose, two to four sentences. No headings, no lists, no markdown, no code fences unless the question is about code.
+- Stay with the part they picked. Say when the lesson has not covered something rather than inventing detail.
+- Be concrete: an example or a reason, not a restatement of the lesson.
+- If the question is not about the lesson, answer it briefly and bring it back to the topic."""
 
 PROBE_KINDS = {"clarify": "a clarifying question", "quiz": "a quiz question", "conclusion": "the conclusion"}
 PROBE_QUESTION = {
@@ -233,6 +243,20 @@ async def lesson_turn_stream(goal: str, topic: dict):
         yield _text(chunk.content)
 
 
+def _ask_messages(goal: str, topic_title: str, part: str | None, question: str) -> list[tuple[str, str]]:
+    said = f"Course goal: {goal}\nLesson: {topic_title}"
+    if part:
+        said += f"\nThe part they picked: {part}"
+    said += f"\nTheir question: {question}"
+    return [("system", ASK_PROMPT), ("user", said)]
+
+
+async def ask_turn_stream(goal: str, topic_title: str, part: str | None, question: str):
+    """Answer a learner's question about one part of the lesson, one text piece at a time."""
+    async for chunk in _llm().astream(_ask_messages(goal, topic_title, part, question)):
+        yield _text(chunk.content)
+
+
 if __name__ == "__main__":
     # Self-check: no API key needed, exercises the graph wiring.
     g = build_graph()
@@ -252,4 +276,7 @@ if __name__ == "__main__":
     assert "brisk review" not in _lesson_messages("goal", topic)[-1][1]
     assert "brisk review" in _lesson_messages("goal", {**topic, "known": True})[-1][1]
     assert hasattr(lesson_turn_stream("goal", topic), "__anext__")
+    asked = _ask_messages("goal", "Caching", "A TTL is a lifetime.", "Why does it expire?")
+    assert "A TTL is a lifetime." in asked[-1][1] and "Why does it expire?" in asked[-1][1]
+    assert "The part they picked" not in _ask_messages("goal", "Caching", None, "Why?")[-1][1]
     print("ok")

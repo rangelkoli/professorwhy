@@ -217,6 +217,41 @@
   letter-spacing: 0.06em;
 }
 
+/* Words the learner can pick to ask about. Clear of the words, so the loop doesn't touch them. */
+.board-part {
+  position: relative;
+  display: block;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.board-part:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--marker-blue);
+  outline-offset: 3px;
+}
+.board-loop {
+  position: absolute;
+  inset: -14px -22px;
+  width: calc(100% + 44px);
+  height: calc(100% + 28px);
+  overflow: visible;
+  pointer-events: none;
+}
+.board-loop path {
+  fill: none;
+  stroke: var(--marker-blue);
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.board-waiting {
+  color: oklch(from var(--marker-ink) l c h / 0.7);
+}
+
 .board-input {
   width: 100%;
   resize: vertical;
