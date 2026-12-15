@@ -56,7 +56,7 @@ function RosterCard({
           <p className="truncate text-[13.5px] font-semibold text-[#2b2320]">{student.name}</p>
           <p className="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-[#8a7d6b]">
             <span className={`size-1.5 rounded-full ${DOT[state]}`} />
-            {STATE_LABEL[state]}
+            <span className={urgent ? "font-medium text-[#8a5a00]" : undefined}>{STATE_LABEL[state]}</span>
             <span className="text-[#c9bda9]">·</span>
             {student.seat}
           </p>
@@ -72,11 +72,11 @@ function RosterCard({
       <div className="mt-2.5 flex flex-wrap gap-1.5">
         {state === "listening" && (
           <>
-            <Button size="xs" variant="outline" onClick={() => onState("hand")}>
+            <Button size="sm" variant="outline" onClick={() => onState("hand")}>
               <Hand />
               Raise hand
             </Button>
-            <Button size="xs" variant="outline" onClick={() => onState("notes")}>
+            <Button size="sm" variant="outline" onClick={() => onState("notes")}>
               <NotebookPen />
               Take notes
             </Button>
@@ -84,21 +84,21 @@ function RosterCard({
         )}
         {state === "hand" && (
           <>
-            <Button size="xs" onClick={() => onState("speaking")}>
+            <Button size="sm" onClick={() => onState("speaking")}>
               <MessageCircleQuestion />
               Call on
             </Button>
-            <Button size="xs" variant="ghost" onClick={() => onState("listening")}>
+            <Button size="sm" variant="ghost" onClick={() => onState("listening")}>
               Lower hand
             </Button>
           </>
         )}
         {state === "notes" && (
           <>
-            <Button size="xs" variant="ghost" onClick={() => onState("listening")}>
+            <Button size="sm" variant="ghost" onClick={() => onState("listening")}>
               Stop notes
             </Button>
-            <Button size="xs" variant="outline" onClick={() => onState("hand")}>
+            <Button size="sm" variant="outline" onClick={() => onState("hand")}>
               <Hand />
               Raise hand
             </Button>
@@ -106,11 +106,11 @@ function RosterCard({
         )}
         {state === "speaking" && (
           <>
-            <Button size="xs" onClick={onAnswer}>
+            <Button size="sm" onClick={onAnswer}>
               <Check />
               Answer
             </Button>
-            <Button size="xs" variant="ghost" onClick={() => onState("listening")}>
+            <Button size="sm" variant="ghost" onClick={() => onState("listening")}>
               Sit down
             </Button>
           </>
@@ -209,9 +209,32 @@ export function Classroom({
 
       <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[52vh_auto_auto] lg:grid-cols-[304px_minmax(0,1fr)] lg:grid-rows-1">
         <aside className="row-start-3 flex flex-col border-t border-[#e6dcc9] bg-[#fbf7ef] p-4 lg:col-start-1 lg:row-start-1 lg:overflow-y-auto lg:border-t-0 lg:border-r">
-          <div className="flex items-baseline justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="text-[13px] font-semibold text-[#2b2320]">Your class</h2>
-            <span className="text-[11px] text-[#8a7d6b]">{pulse}</span>
+            <span
+              className={`flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                done
+                  ? "bg-emerald-600/10 text-emerald-700"
+                  : hands > 0
+                    ? "bg-amber-500/15 text-amber-800"
+                    : asking
+                      ? "bg-[#7251FA]/10 text-[#5b3fd0]"
+                      : "bg-[#2b2320]/5 text-[#6b5f50]"
+              }`}
+            >
+              <span
+                className={`size-1.5 rounded-full ${
+                  done
+                    ? "bg-emerald-600"
+                    : hands > 0
+                      ? "bg-amber-500"
+                      : asking
+                        ? "bg-[#7251FA]"
+                        : "bg-[#a89b88]"
+                }`}
+              />
+              {pulse}
+            </span>
           </div>
           <p className="mt-1 text-[12px] leading-[1.5] text-[#8a7d6b]">
             They react as you teach. A hand up means a point did not land.
@@ -242,7 +265,7 @@ export function Classroom({
           <Scene students={students} title={topic.title} />
         </div>
 
-        <div className="row-start-2 px-3 pt-3 pb-4 lg:col-start-2 lg:row-start-1 lg:z-20 lg:m-4 lg:w-[min(410px,35%)] lg:self-end lg:justify-self-end lg:px-0 lg:pt-0 lg:pb-3">
+        <div className="row-start-2 px-3 pt-3 pb-4 lg:col-start-2 lg:row-start-1 lg:z-20 lg:m-4 lg:w-[min(420px,44%)] lg:self-end lg:justify-self-end lg:px-0 lg:pt-0 lg:pb-3">
           <Board
             topic={topic}
             points={points}

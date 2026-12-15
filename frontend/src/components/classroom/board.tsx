@@ -45,13 +45,13 @@ export function Board({
   return (
     <div className="relative">
       <div className="rounded-[20px] bg-[#e8ebee] p-[7px] shadow-[0_26px_60px_-22px_rgba(52,36,20,0.55),0_2px_0_rgba(255,255,255,0.6)_inset] ring-1 ring-black/10">
-        <div className="rounded-[14px] bg-[#fdfcf8] px-4 pt-3.5 pb-3 ring-1 ring-[#e6e0d2] ring-inset">
+        <div className="rounded-[14px] bg-[#fdfcf8] px-5 pt-4 pb-3.5 ring-1 ring-[#e6e0d2] ring-inset">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[10px] font-semibold tracking-[0.16em] text-[#8a7d6b] uppercase">
+            <span className="text-[10px] font-semibold tracking-[0.16em] whitespace-nowrap text-[#8a7d6b] uppercase">
               Teach this to the class
             </span>
             <span
-              className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+              className={`flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
                 done
                   ? "bg-emerald-600/10 text-emerald-700"
                   : miss
@@ -59,12 +59,23 @@ export function Board({
                     : "bg-[#2b2320]/6 text-[#6b5f50]"
               }`}
             >
-              <span
-                className={`size-1.5 rounded-full ${
-                  done ? "bg-emerald-600" : miss ? "bg-amber-500" : "bg-[#a89b88]"
-                }`}
-              />
-              {done ? "Landed" : miss ? "Not yet" : `${landed.length}/${points.length} points`}
+              <span className="flex items-center gap-[3px]">
+                {points.map((point) => (
+                  <span
+                    key={point.id}
+                    className={`size-1.5 rounded-full transition-colors ${
+                      landed.includes(point.id)
+                        ? "bg-emerald-600"
+                        : done
+                          ? "bg-emerald-600"
+                          : miss
+                            ? "bg-amber-500/70"
+                            : "bg-[#c9bda9]"
+                    }`}
+                  />
+                ))}
+              </span>
+              {done ? "Landed" : miss ? "Not yet" : `${landed.length}/${points.length}`}
             </span>
           </div>
 
@@ -95,8 +106,8 @@ export function Board({
             })}
           </ul>
 
-          <form onSubmit={submit} className="mt-3">
-            <div className="rounded-xl border border-[#ded5c5] bg-white/70 px-2.5 py-2 transition-colors focus-within:border-[#b9ab93]">
+          <form onSubmit={submit} className="mt-3.5">
+            <div className="rounded-xl border border-[#ded5c5] bg-white/70 px-3 py-2.5 transition-colors focus-within:border-[#b9ab93] focus-within:bg-white">
               <textarea
                 ref={input}
                 value={text}
@@ -113,9 +124,9 @@ export function Board({
                 aria-label="Your explanation"
                 className="block w-full resize-none bg-transparent text-[13px] leading-[1.5] text-[#2b2320] outline-none placeholder:text-[#a89b88]"
               />
-              <div className="mt-1.5 flex items-center justify-between gap-2">
+              <div className="mt-2 flex items-center justify-between gap-2">
                 <span className="text-[10.5px] text-[#a89b88]">Enter to teach</span>
-                <Button type="submit" size="xs" disabled={done || !text.trim()} className="rounded-md disabled:opacity-40">
+                <Button type="submit" size="sm" disabled={done || !text.trim()} className="rounded-md disabled:opacity-40">
                   Teach
                   <ArrowUp />
                 </Button>
@@ -123,10 +134,10 @@ export function Board({
             </div>
           </form>
 
-          <div className="mt-2 flex min-h-[16px] items-center justify-between gap-2">
+          <div className="mt-2.5 flex min-h-[18px] items-center justify-between gap-2">
             <p
               aria-live="polite"
-              className={`text-[11px] leading-4 ${
+              className={`text-[11.5px] leading-4 ${
                 done ? "font-medium text-emerald-700" : miss ? "text-amber-700" : "text-[#a89b88]"
               }`}
             >
@@ -139,7 +150,7 @@ export function Board({
             <button
               type="button"
               onClick={onReset}
-              className="flex shrink-0 items-center gap-1 rounded text-[10.5px] text-[#a89b88] hover:text-[#6b5f50]"
+              className="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-[#a89b88] hover:bg-[#2b2320]/5 hover:text-[#6b5f50]"
             >
               <RotateCcw className="size-3" />
               Reset
