@@ -4,9 +4,9 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
 import { ProjectChat } from "@/components/project-chat";
+import { LessonView } from "@/components/lesson";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Whiteboard } from "@/components/whiteboard";
 import { loadProjects, type Project, type TopicStatus } from "@/lib/projects";
 
 // ponytail: auth() needs the request, so this route can't prerender
@@ -147,15 +147,24 @@ export default async function ProjectPage({
     return <ProjectDashboard project={project} />;
   }
 
+  const opened = project.topics.find((item) => item.id === active);
+  if (!opened) notFound();
+
   return (
-    <section data-project-canvas className="relative min-h-0 flex-1" aria-labelledby="project-title">
-      <h1
-        id="project-title"
-        className="pointer-events-none absolute top-4 left-4 z-10 max-w-[calc(100%-2rem)] truncate rounded-lg border bg-background px-3 py-2 text-sm font-semibold shadow-xs"
-      >
-        {project.title}
-      </h1>
-      <Whiteboard key={`${project.id}:${active}`} steps={project.topics} active={active} />
+    <section data-project-canvas className="relative min-h-0 flex-1">
+      <div className="h-full overflow-y-auto">
+        <LessonView
+          key={`${project.id}:${opened.id}`}
+          projectId={project.id}
+          topicId={opened.id}
+          goal={project.goal || project.title}
+          topic={{
+            title: opened.title,
+            objective: opened.body || opened.title,
+            known: opened.status === "done",
+          }}
+        />
+      </div>
       <ProjectChat />
     </section>
   );

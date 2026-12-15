@@ -89,6 +89,10 @@ async def migrate():
             ADD COLUMN IF NOT EXISTS diagnostic jsonb NOT NULL DEFAULT '{}'::jsonb
             """)
         await conn.execute("""
+            ALTER TABLE projects
+            ADD COLUMN IF NOT EXISTS lessons jsonb NOT NULL DEFAULT '{}'::jsonb
+            """)
+        await conn.execute("""
             CREATE INDEX IF NOT EXISTS projects_user_id_id_idx
             ON projects (user_id, id)
             """)
@@ -110,11 +114,11 @@ async def history(user_id: str) -> list[dict]:
 async def projects(user_id: str) -> list[dict]:
     async with database() as conn:
         rows = await conn.execute(
-            "SELECT id, title, roadmap FROM projects WHERE user_id = %s ORDER BY id",
+            "SELECT id, title, goal, roadmap FROM projects WHERE user_id = %s ORDER BY id",
             (user_id,),
         )
         return [
-            {"id": str(row[0]), "title": row[1], "topics": row[2]}
+            {"id": str(row[0]), "title": row[1], "goal": row[2], "topics": row[3]}
             for row in await rows.fetchall()
         ]
 
@@ -138,11 +142,63 @@ async def add_project(
 async def project(user_id: str, project_id: int) -> dict:
     async with database() as conn:
         rows = await conn.execute(
-            "SELECT id, title, roadmap FROM projects WHERE user_id = %s AND id = %s",
+            "SELECT id, title, goal, roadmap FROM projects WHERE user_id = %s AND id = %s",
             (user_id, project_id),
         )
         row = await rows.fetchone()
-        return {"id": str(row[0]), "title": row[1], "topics": row[2]}
+        return {"id": str(row[0]), "title": row[1], "goal": row[2], "topics": row[3]}
+
+
+async def topic_ids(user_id: str, project_id: int) -> list[str] | None:
+    """The ids of the project's roadmap topics, or None when the user has no such project."""
+    async with database() as conn:
+        rows = await conn.execute(
+            "SELECT roadmap FROM projects WHERE user_id = %s AND id = %s",
+            (user_id, project_id),
+        )
+        row = await rows.fetchone()
+        return row and [topic.get("id") for topic in row[0]]
+
+
+async def read_lesson(user_id: str, project_id: int, topic_id: str) -> dict | None:
+    async with database() as conn:
+        rows = await conn.execute(
+            "SELECT lessons -> %s::text FROM projects WHERE user_id = %s AND id = %s",
+            (topic_id, user_id, project_id),
+        )
+        row = await rows.fetchone()
+        return row and row[0]
+
+
+async def write_lesson(
+    user_id: str, project_id: int, topic_id: str, lesson: dict, overwrite: bool = False
+) -> dict | None:
+    """The lesson now stored for the topic, which is an earlier one unless overwrite is set.
+
+    None when the user has no such project.
+    """
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            UPDATE projects
+            SET lessons = CASE
+                WHEN %(overwrite)s OR NOT lessons ? %(topic)s::text
+                THEN jsonb_set(lessons, ARRAY[%(topic)s::text], %(lesson)s)
+                ELSE lessons
+            END
+            WHERE user_id = %(user)s AND id = %(project)s
+            RETURNING lessons -> %(topic)s::text
+            """,
+            {
+                "overwrite": overwrite,
+                "topic": topic_id,
+                "lesson": Jsonb(lesson),
+                "user": user_id,
+                "project": project_id,
+            },
+        )
+        row = await rows.fetchone()
+        return row and row[0]
 
 
 def messages_from_turns(turns) -> list[dict]:
