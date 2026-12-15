@@ -1,7 +1,9 @@
 from .graph import (
+    GENERAL_CHAT_PROMPT,
     ask_turn_stream,
     build_graph,
     expand_roadmap,
+    general_chat_stream,
     graph_turn,
     lesson_turn,
     lesson_turn_stream,
@@ -12,9 +14,11 @@ from .graph import (
 )
 
 __all__ = [
+    "GENERAL_CHAT_PROMPT",
     "ask_turn_stream",
     "build_graph",
     "expand_roadmap",
+    "general_chat_stream",
     "graph_turn",
     "lesson_turn",
     "lesson_turn_stream",
