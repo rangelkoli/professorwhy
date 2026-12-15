@@ -1,12 +1,14 @@
 import { auth } from "@clerk/nextjs/server";
-import { ArrowRight, Check } from "lucide-react";
+import { ArrowRight, Check, Users } from "lucide-react";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
+import { Avatar } from "@/components/classroom/avatar";
 import { ProjectChat } from "@/components/project-chat";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Whiteboard } from "@/components/whiteboard";
+import { classLooks } from "@/lib/classroom";
 import { loadProjects, type Project, type TopicStatus } from "@/lib/projects";
 
 // ponytail: auth() needs the request, so this route can't prerender
@@ -94,6 +96,35 @@ function ProjectDashboard({ project }: { project: Project }) {
         </CardContent>
       </Card>
 
+      {next && (
+        <Card className="mt-4">
+          <CardHeader>
+            <CardTitle>Teach it to a class</CardTitle>
+            <CardDescription>
+              Run “{next.title}” in front of three students. They raise a hand when a point does not land.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex -space-x-2">
+                {classLooks.map((look, index) => (
+                  <span key={index} className="rounded-full ring-2 ring-card">
+                    <Avatar look={look} />
+                  </span>
+                ))}
+              </div>
+              <span className="text-xs text-muted-foreground">Maya, Theo, Priya</span>
+            </div>
+            <Button variant="outline" asChild>
+              <Link href={`/dashboard/projects/${project.id}/classroom?topic=${next.id}`}>
+                Open classroom
+                <ArrowRight />
+              </Link>
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
       {completed.length > 0 && (
         <Card className="mt-4">
           <CardHeader>
@@ -155,6 +186,17 @@ export default async function ProjectPage({
       >
         {project.title}
       </h1>
+      <Button
+        asChild
+        size="sm"
+        variant="outline"
+        className="absolute top-4 right-4 z-10 bg-background/90 backdrop-blur-sm"
+      >
+        <Link href={`/dashboard/projects/${project.id}/classroom?topic=${active}`}>
+          <Users />
+          Teach to a class
+        </Link>
+      </Button>
       <Whiteboard key={`${project.id}:${active}`} steps={project.topics} active={active} />
       <ProjectChat />
     </section>
