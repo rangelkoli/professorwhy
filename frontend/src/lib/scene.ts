@@ -7,9 +7,13 @@ export type Tone = 1 | 2 | 3 | 4 | 5 | "muted";
 export type Point = readonly [number, number];
 
 export type Motion =
-  | { kind: "along"; from: string; to: string; dur: number; loop?: boolean }
-  | { kind: "swap"; with: string; at: number }
-  | { kind: "pulse"; period: number };
+  | { kind: "along"; from: string; to: string; dur: number; at?: number; loop?: boolean }
+  | { kind: "swap"; with: string; at: number; dur?: number }
+  | { kind: "pulse"; period: number; at?: number; dur?: number }
+  | { kind: "draw"; at?: number; dur?: number; loop?: boolean }
+  | { kind: "grow"; at?: number; dur?: number; loop?: boolean };
+
+export type MotionField = Motion | Motion[];
 
 type Timed = { step?: number };
 
@@ -19,19 +23,20 @@ export type NodeLeaf = Timed & {
   label: string;
   shape?: "box" | "pill" | "circle";
   tone?: Tone;
-  motion?: Motion;
+  motion?: MotionField;
   at?: Point;
 };
 
 export type TextLeaf = Timed & { t: "text"; text: string; at?: Point; small?: boolean };
 
-export type DotLeaf = Timed & { t: "dot"; id: string; tone?: Tone; motion?: Motion; at?: Point };
+export type DotLeaf = Timed & { t: "dot"; id: string; tone?: Tone; motion?: MotionField; at?: Point };
 
 export type ChartLeaf = Timed & {
   t: "chart";
   w: number;
   h: number;
   at?: Point;
+  motion?: MotionField;
   data: { label: string; value: number }[];
 };
 
@@ -78,6 +83,7 @@ export type Edge = Timed & {
   label?: string;
   kind?: "arrow" | "line";
   curve?: boolean;
+  motion?: MotionField;
 };
 
 export type Scene = { title?: string; root: Container; edges?: Edge[] };
@@ -86,6 +92,37 @@ export type TextMeasure = (text: string, size: number) => number;
 
 /** Width of a 12px sans label when no canvas is available, for tests and server-side checks. */
 export const estimateText: TextMeasure = (text, size) => text.length * size * 0.55;
+
+export const STEP_SECONDS = 0.7;
+export const MOTION_DUR = { along: 2, swap: 0.42, draw: 1.2, grow: 0.8 } as const;
+
+export const motionsOf = (field?: MotionField): Motion[] =>
+  field === undefined ? [] : Array.isArray(field) ? field : [field];
+
+export const motionDur = (m: Motion): number => {
+  if (m.kind === "pulse") return m.dur ?? 0;
+  return m.dur ?? MOTION_DUR[m.kind];
+};
+
+/** Rank of each distinct step value in ascending order, so steps 0/1 or 3/4 reveal one after another. */
+export const stepRanks = (steps: (number | undefined)[]): Map<number, number> => {
+  const distinct = [...new Set(steps.filter((s): s is number => s !== undefined))].sort((a, b) => a - b);
+  return new Map(distinct.map((s, rank) => [s, rank]));
+};
+
+/** Seconds from the start of the scene until the step at `rank` is revealed. Unstepped elements start at 0. */
+export const revealTime = (rank: number): number => Math.max(0, rank) * STEP_SECONDS;
+
+export const motionStart = (rank: number, m: Motion): number => revealTime(rank) + (m.at ?? 0);
+
+/** Seconds until a motion reaches its held state, or Infinity when it repeats or beats forever. */
+export const motionEnd = (rank: number, m: Motion): number => {
+  const start = motionStart(rank, m);
+  if (m.kind === "pulse") return m.dur === undefined ? Infinity : start + m.dur;
+  if (m.kind === "swap") return start + motionDur(m);
+  if (m.loop) return Infinity;
+  return start + motionDur(m);
+};
 
 const FONT = 12;
 const SMALL = 10;
@@ -113,6 +150,7 @@ export type PlacedEdge = {
   labelAt?: Point;
   marker: boolean;
   step?: number;
+  motion?: MotionField;
 };
 
 export type Pad = { top: number; right: number; bottom: number; left: number };
@@ -393,7 +431,14 @@ function routeEdges(scene: Scene, out: Placed, measure: TextMeasure) {
     if (!a || !b) continue;
 
     const marker = edge.kind !== "line";
-    const base = { from: edge.from, to: edge.to, marker, label: edge.label, step: edge.step };
+    const base = {
+      from: edge.from,
+      to: edge.to,
+      marker,
+      label: edge.label,
+      step: edge.step,
+      ...(edge.motion !== undefined ? { motion: edge.motion } : {}),
+    };
 
     if (edge.from === edge.to) {
       const cx = a.x + a.w / 2;

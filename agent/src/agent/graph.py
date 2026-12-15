@@ -76,6 +76,40 @@ How to expand
 Reply shape. JSON only, no other text.
 {"roadmap": [{"title": "...", "objective": "You will be able to ...", "known": false, "requires": [], "from": 0}]}"""
 
+SCENE_PARTS = """Scene parts. A key marked ? is optional.
+{"title": "...", "root": container, "edges"?: [{"from": "id", "to": "id", "label"?: "...", "kind"?: "arrow" or "line", "curve"?: true, "motion"?: motion or [motion, ...]}]}
+Containers
+{"t": "row" or "column" or "overlay", "gap"?: 22, "kids": [...]}
+{"t": "grid", "cols"?: 2, "gap"?: 14, "kids": [...]}
+{"t": "ring", "r"?: 92, "kids": [...]}
+{"t": "tree", "node": {"t": "node", "id": "...", "label": "..."}, "kids"?: [tree or node, ...], "gap"?: 26, "level"?: 40}
+{"t": "free", "w": 320, "h": 200, "kids": [...]}
+Leaves
+{"t": "node", "id": "...", "label": "...", "shape"?: "box" or "pill" or "circle", "tone"?: 1, "at"?: [x, y], "motion"?: motion or [motion, ...]}
+{"t": "text", "text": "...", "small"?: true, "at"?: [x, y]}
+{"t": "dot", "id": "...", "tone"?: 1, "at"?: [x, y], "motion"?: motion or [motion, ...]}
+{"t": "chart", "w": 220, "h": 120, "data": [{"label": "...", "value": 3}], "at"?: [x, y], "motion"?: motion or [motion, ...]}
+{"t": "shape", "shape": "line", "at": [x, y], "to": [x, y], "arrow"?: true}
+{"t": "shape", "shape": "rect", "at": [x, y], "w": 80, "h": 40, "rx"?: 6}
+{"t": "shape", "shape": "circle", "at": [x, y], "r": 30, "dash"?: true}
+{"t": "shape", "shape": "ellipse", "at": [x, y], "rx": 40, "ry": 20}
+{"t": "shape", "shape": "polygon", "points": [[x, y], [x, y], [x, y]]}
+{"t": "shape", "shape": "path", "d": "M 0 0 L 10 10"}
+- "tone" is 1 to 5 or "muted". Give two things the same tone only when they are the same kind of thing. A shape also takes "fill", "alpha" and "weight".
+- Anything in the tree and any edge takes "step", a whole number from 0: the figure builds up in that order.
+- A node, dot, chart or edge takes "motion": a list of motions, or one motion object.
+Motion. A key marked ? is optional.
+- On a node or dot:
+{"kind": "along", "from": "id", "to": "id", "dur": 2, "at": 0, "loop"?: false}
+{"kind": "swap", "with": "id", "dur": 0.42, "at": 1}
+{"kind": "pulse", "period": 1.5, "at": 0}
+- On an edge:
+{"kind": "draw", "dur": 1.2, "at": 0, "loop"?: false}
+- On a chart:
+{"kind": "grow", "dur": 0.8, "at": 0, "loop"?: false}
+- "at" is seconds after the element's step reveal, default 0. "dur" is seconds the motion takes. "loop" defaults to false and plays once; set it true only for a genuinely cyclic process. Move something only when the idea is itself a movement.
+- Every motion must name ids that exist in the scene: "along" and edges name node or dot ids, and "swap" names another node or dot id. Use each motion kind only on the element listed above."""
+
 LESSON_PROMPT = """You write one short lesson for one topic of a learner's course. You are given their goal, the topic and what the lesson should leave them able to do. Reply with exactly one JSON object.
 
 How to plan the lesson
@@ -87,13 +121,15 @@ How to write a part
 - Exactly one part has a "teachBack", and it is the last one. It asks the learner to explain the idea in their own words. No other part has the key.
 
 When to draw
-- A part carries at most one "scene". Draw only when the relationship is not already in the prose: an order, a flow, a comparison, a shape. Most parts carry no scene, and those leave the key out.
+- Every part except the teachBack part carries one "scene" with a "title". The teachBack part has no scene. A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, a shape or a movement.
 - A scene is a layout tree, not a diagram type. "root" is one container: row, column, grid, ring, tree, overlay or free. A container holds "kids", which are leaves or more containers. The leaves are node, text, dot, chart and shape.
 - Edges connect node ids and sit in "edges" beside "root", never inside the tree. A tree draws an arrow from each node to each kid on its own; list an edge only when it is something else, such as a labeled or return arrow.
 - Give no coordinates. The one exception is inside free, where every child carries "at".
 - Prefer row and column. Use tree for anything that branches downward: a recursion, a hierarchy, a family of cases. It centres each node over its children and spaces the levels, so never fake one with rows. Its "kids" are trees or bare nodes, and every node there still needs an id.
 - Use free only for geometry that composition cannot express, such as a triangle or a curve.
 - Keep a scene under 12 leaves and 16 edges.
+- Every scene animates. Build an idea up with "step" when its pieces appear one after another: give elements step 0, 1, 2 in the order the prose introduces them, using at least two step values. Add "motion" when the idea is itself a movement or a change over time. Use "draw" on an edge to show a connection being made, "grow" on a chart to show bars rising, "along" to carry a thing between nodes, "swap" to exchange two things, and "pulse" to draw the eye to one thing. A scene with no motion and only one step value is not animated.
+- Time each motion after its element's step reveal. "at" is seconds after that reveal, default 0; "dur" is seconds the motion takes. Keep "at" between 0 and 2 and "dur" between 0.4 and 2 so the motion lands while the learner reads the part. "loop" defaults to false and plays once; set it true only for a genuinely cyclic process.
 
 How to write a check question
 - Write two or three. Each has four options. Each wrong option is what a learner holding one specific misconception would say.
@@ -113,31 +149,9 @@ Building on earlier topics
 - The limits above still hold: four to eight parts, each at most 25 words.
 
 Reply shape. JSON only, no other text.
-{"objective": "...", "misconception": "...", "parts": [{"prose": "..."}, {"prose": "...", "scene": {"root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b"}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}], "next": ["...", "..."]}
+{"objective": "...", "misconception": "...", "parts": [{"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "...", "step": 0}, {"t": "node", "id": "b", "label": "...", "step": 1}]}}}, {"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "dot", "id": "p", "motion": [{"kind": "along", "from": "a", "to": "b", "dur": 2, "at": 0, "loop": false}]}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b", "motion": [{"kind": "draw", "dur": 1.2, "at": 0, "loop": false}]}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}], "next": ["...", "..."]}
 "answer" is the zero-based index of the correct option.
-
-Scene parts. A key marked ? is optional.
-{"title"?: "...", "root": container, "edges"?: [{"from": "id", "to": "id", "label"?: "...", "kind"?: "arrow" or "line", "curve"?: true}]}
-Containers
-{"t": "row" or "column" or "overlay", "gap"?: 22, "kids": [...]}
-{"t": "grid", "cols"?: 2, "gap"?: 14, "kids": [...]}
-{"t": "ring", "r"?: 92, "kids": [...]}
-{"t": "tree", "node": {"t": "node", "id": "...", "label": "..."}, "kids"?: [tree or node, ...], "gap"?: 26, "level"?: 40}
-{"t": "free", "w": 320, "h": 200, "kids": [...]}
-Leaves
-{"t": "node", "id": "...", "label": "...", "shape"?: "box" or "pill" or "circle", "tone"?: 1, "at"?: [x, y]}
-{"t": "text", "text": "...", "small"?: true, "at"?: [x, y]}
-{"t": "dot", "id": "...", "tone"?: 1, "at"?: [x, y]}
-{"t": "chart", "w": 220, "h": 120, "data": [{"label": "...", "value": 3}], "at"?: [x, y]}
-{"t": "shape", "shape": "line", "at": [x, y], "to": [x, y], "arrow"?: true}
-{"t": "shape", "shape": "rect", "at": [x, y], "w": 80, "h": 40, "rx"?: 6}
-{"t": "shape", "shape": "circle", "at": [x, y], "r": 30, "dash"?: true}
-{"t": "shape", "shape": "ellipse", "at": [x, y], "rx": 40, "ry": 20}
-{"t": "shape", "shape": "polygon", "points": [[x, y], [x, y], [x, y]]}
-{"t": "shape", "shape": "path", "d": "M 0 0 L 10 10"}
-- "tone" is 1 to 5 or "muted". Give two things the same tone only when they are the same kind of thing. A shape also takes "fill", "alpha" and "weight".
-- Anything in the tree and any edge takes "step", a whole number from 0: the figure builds up in that order.
-- A node or a dot takes one "motion": {"kind": "along", "from": "id", "to": "id", "dur": 2, "loop"?: true} carries it between two nodes over that many seconds, {"kind": "swap", "with": "id", "at": 1} trades its place with another, {"kind": "pulse", "period": 1.5} makes it beat. Move something only when the idea is itself a movement."""
+""" + "\n\n" + SCENE_PARTS
 
 DEEP_LESSON_PROMPT = """You write one in-depth lesson for one topic of a learner's course. You are given their goal, the topic and what the lesson should leave them able to do. Reply with exactly one JSON object.
 
@@ -152,13 +166,15 @@ How to write a part
 - Exactly one part in each sublesson has a "teachBack", and it is the last one. It asks the learner to explain the idea in their own words. No other part has the key.
 
 When to draw
-- A part carries at most one "scene". Draw only when the relationship is not already in the prose: an order, a flow, a comparison, a shape. Most parts carry no scene, and those leave the key out.
+- Every part except the teachBack part carries one "scene" with a "title". The teachBack part has no scene. A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, a shape or a movement.
 - A scene is a layout tree, not a diagram type. "root" is one container: row, column, grid, ring, tree, overlay or free. A container holds "kids", which are leaves or more containers. The leaves are node, text, dot, chart and shape.
 - Edges connect node ids and sit in "edges" beside "root", never inside the tree. A tree draws an arrow from each node to each kid on its own; list an edge only when it is something else, such as a labeled or return arrow.
 - Give no coordinates. The one exception is inside free, where every child carries "at".
 - Prefer row and column. Use tree for anything that branches downward: a recursion, a hierarchy, a family of cases. It centres each node over its children and spaces the levels, so never fake one with rows. Its "kids" are trees or bare nodes, and every node there still needs an id.
 - Use free only for geometry that composition cannot express, such as a triangle or a curve.
 - Keep a scene under 12 leaves and 16 edges.
+- Every scene animates. Build an idea up with "step" when its pieces appear one after another: give elements step 0, 1, 2 in the order the prose introduces them, using at least two step values. Add "motion" when the idea is itself a movement or a change over time. Use "draw" on an edge to show a connection being made, "grow" on a chart to show bars rising, "along" to carry a thing between nodes, "swap" to exchange two things, and "pulse" to draw the eye to one thing. A scene with no motion and only one step value is not animated.
+- Time each motion after its element's step reveal. "at" is seconds after that reveal, default 0; "dur" is seconds the motion takes. Keep "at" between 0 and 2 and "dur" between 0.4 and 2 so the motion lands while the learner reads the part. "loop" defaults to false and plays once; set it true only for a genuinely cyclic process.
 
 How to write a check question
 - Each sublesson has two or three checks. Each has four options. Each wrong option is what a learner holding one specific misconception would say.
@@ -178,31 +194,26 @@ Building on earlier topics
 - The limits above still hold: four to eight parts per sublesson, each at most 25 words.
 
 Reply shape. JSON only, no other text.
-{"objective": "...", "misconception": "...", "sublessons": [{"title": "...", "objective": "...", "misconception": "...", "parts": [{"prose": "..."}, {"prose": "...", "scene": {"root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b"}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}]}], "next": ["...", "..."]}
+{"objective": "...", "misconception": "...", "sublessons": [{"title": "...", "objective": "...", "misconception": "...", "parts": [{"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "...", "step": 0}, {"t": "node", "id": "b", "label": "...", "step": 1}]}}}, {"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "dot", "id": "p", "motion": [{"kind": "along", "from": "a", "to": "b", "dur": 2, "at": 0, "loop": false}]}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b", "motion": [{"kind": "draw", "dur": 1.2, "at": 0, "loop": false}]}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}]}], "next": ["...", "..."]}
 "answer" is the zero-based index of the correct option.
+""" + "\n\n" + SCENE_PARTS
 
-Scene parts. A key marked ? is optional.
-{"title"?: "...", "root": container, "edges"?: [{"from": "id", "to": "id", "label"?: "...", "kind"?: "arrow" or "line", "curve"?: true}]}
-Containers
-{"t": "row" or "column" or "overlay", "gap"?: 22, "kids": [...]}
-{"t": "grid", "cols"?: 2, "gap"?: 14, "kids": [...]}
-{"t": "ring", "r"?: 92, "kids": [...]}
-{"t": "tree", "node": {"t": "node", "id": "...", "label": "..."}, "kids"?: [tree or node, ...], "gap"?: 26, "level"?: 40}
-{"t": "free", "w": 320, "h": 200, "kids": [...]}
-Leaves
-{"t": "node", "id": "...", "label": "...", "shape"?: "box" or "pill" or "circle", "tone"?: 1, "at"?: [x, y]}
-{"t": "text", "text": "...", "small"?: true, "at"?: [x, y]}
-{"t": "dot", "id": "...", "tone"?: 1, "at"?: [x, y]}
-{"t": "chart", "w": 220, "h": 120, "data": [{"label": "...", "value": 3}], "at"?: [x, y]}
-{"t": "shape", "shape": "line", "at": [x, y], "to": [x, y], "arrow"?: true}
-{"t": "shape", "shape": "rect", "at": [x, y], "w": 80, "h": 40, "rx"?: 6}
-{"t": "shape", "shape": "circle", "at": [x, y], "r": 30, "dash"?: true}
-{"t": "shape", "shape": "ellipse", "at": [x, y], "rx": 40, "ry": 20}
-{"t": "shape", "shape": "polygon", "points": [[x, y], [x, y], [x, y]]}
-{"t": "shape", "shape": "path", "d": "M 0 0 L 10 10"}
-- "tone" is 1 to 5 or "muted". Give two things the same tone only when they are the same kind of thing. A shape also takes "fill", "alpha" and "weight".
-- Anything in the tree and any edge takes "step", a whole number from 0: the figure builds up in that order.
-- A node or a dot takes one "motion": {"kind": "along", "from": "id", "to": "id", "dur": 2, "loop"?: true} carries it between two nodes over that many seconds, {"kind": "swap", "with": "id", "at": 1} trades its place with another, {"kind": "pulse", "period": 1.5} makes it beat. Move something only when the idea is itself a movement."""
+SCENE_PROMPT = """You write one animated scene for each part of a lesson. You are given the course goal, the topic title and the parts, each with its prose and zero-based index. Reply with exactly one JSON object.
+
+How to write each scene
+- Write exactly one scene per part, with the part's "index". A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, a shape or a movement.
+- A scene is a layout tree, not a diagram type. "root" is one container: row, column, grid, ring, tree, overlay or free. A container holds "kids", which are leaves or more containers. The leaves are node, text, dot, chart and shape.
+- Edges connect node ids and sit in "edges" beside "root", never inside the tree. A tree draws an arrow from each node to each kid on its own; list an edge only when it is something else, such as a labeled or return arrow.
+- Give no coordinates. The one exception is inside free, where every child carries "at".
+- Prefer row and column. Use tree for anything that branches downward: a recursion, a hierarchy, a family of cases. It centres each node over its children and spaces the levels, so never fake one with rows. Its "kids" are trees or bare nodes, and every node there still needs an id.
+- Use free only for geometry that composition cannot express, such as a triangle or a curve.
+- Keep a scene under 12 leaves and 16 edges.
+- Every scene animates: build the idea up across at least two "step" values, or add a "motion" when the idea is itself a movement or a change over time. Use "draw" on an edge to show a connection being made, "grow" on a chart to show bars rising, "along" to carry a thing between nodes, "swap" to exchange two things, and "pulse" to draw the eye to one thing.
+- Time each motion after its element's step reveal: "at" is seconds after that reveal, "dur" is seconds the motion takes, and "loop" defaults to false and plays once. Set it true only for a genuinely cyclic process.
+
+Reply shape. JSON only, no other text.
+{"scenes": [{"index": 0, "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "...", "step": 0}, {"t": "node", "id": "b", "label": "...", "step": 1}]}}}, {"index": 1, "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "dot", "id": "p", "motion": [{"kind": "along", "from": "a", "to": "b", "dur": 2, "at": 0, "loop": false}]}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b", "motion": [{"kind": "draw", "dur": 1.2, "at": 0, "loop": false}]}]}}]}
+""" + "\n\n" + SCENE_PARTS
 
 ASK_PROMPT = """You are tutoring one learner who is reading a lesson. You are given the course goal, the lesson's topic, the part of the lesson they picked, and their question. Answer that question about that part.
 
@@ -269,6 +280,7 @@ def _llm() -> ChatOpenAI:
         model=MODEL,
         base_url=BASE_URL,
         api_key=SecretStr(os.getenv("FIREWORKS_API_KEY") or "not-set"),
+        max_tokens=8192,
     )
 
 
@@ -411,6 +423,16 @@ async def lesson_turn_stream(
     llm = _llm().bind(response_format={"type": "json_object"})
     async for chunk in llm.astream(_lesson_messages(goal, topic, prior, depth)):
         yield _text(chunk.content)
+
+
+async def scenes_turn(goal: str, topic_title: str, parts: list[dict]) -> dict:
+    """Ask for one animated scene per part. parts is [{"index": int, "prose": str}].
+    Returns {"scenes": [{"index": int, "scene": {...}}, ...]} unvalidated."""
+    lines = [f"Course goal: {goal}", f"Topic: {topic_title}", "Parts:"]
+    lines.extend(f"[{part['index']}] {part['prose']}" for part in parts)
+    llm = _llm().bind(response_format={"type": "json_object"})
+    reply = await llm.ainvoke([("system", SCENE_PROMPT), ("user", "\n".join(lines))])
+    return json.loads(_text(reply.content))
 
 
 def _ask_messages(goal: str, topic_title: str, part: str | None, question: str) -> list[tuple[str, str]]:

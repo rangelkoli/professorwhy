@@ -394,8 +394,12 @@ STEP_1_PRIOR = [
 
 
 def scene(leaves=2, edges=1):
-    nodes = [{"t": "node", "id": f"n{i}", "label": f"Node {i}"} for i in range(leaves)]
+    nodes = [
+        {"t": "node", "id": f"n{i}", "label": f"Node {i}", "motion": {"kind": "pulse", "period": 1.0}}
+        for i in range(leaves)
+    ]
     return {
+        "title": "A cached answer",
         "root": {"t": "row", "kids": [nodes[0], {"t": "column", "kids": nodes[1:]}]},
         "edges": [{"from": "n0", "to": "n1"}] * edges,
     }
@@ -415,7 +419,7 @@ def lesson(parts=4, checks=2, **overrides):
         "misconception": "A resolver keeps an answer for as long as it is running.",
         "parts": [
             {"prose": "An answer arrives with a lifetime attached.", "scene": scene()},
-            *[{"prose": f"Idea {i}."} for i in range(parts - 2)],
+            *[{"prose": f"Idea {i}.", "scene": scene()} for i in range(parts - 2)],
             {"prose": "When the lifetime ends the answer is dropped.", "teachBack": "Explain a TTL in your own words."},
         ],
         "check": [check(question=f"Question {i}?") for i in range(checks)],
@@ -441,9 +445,14 @@ EVERY_KIND = {
             ]},
             {"t": "ring", "r": 60.0, "kids": [
                 {"t": "node", "id": "c", "label": "Cache", "motion": {"kind": "pulse", "period": 1.0}},
+                {"t": "dot", "id": "d", "motion": [
+                    {"kind": "pulse", "period": 1.0, "at": 0.5, "dur": 1.0},
+                    {"kind": "along", "from": "c", "to": "d", "dur": 0.5, "at": 1.0},
+                ]},
             ]},
             {"t": "overlay", "kids": [{"t": "text", "text": "TTL", "at": [10.0, 20.0], "small": True}]},
-            {"t": "chart", "w": 120.0, "h": 80.0, "at": [60.0, 40.0], "data": [{"label": "hits", "value": 3.0}]},
+            {"t": "chart", "w": 120.0, "h": 80.0, "at": [60.0, 40.0], "data": [{"label": "hits", "value": 3.0}],
+             "motion": {"kind": "grow", "at": 0.0, "dur": 2.0}},
             {"t": "shape", "shape": "line", "at": [0.0, 0.0], "to": [10.0, 10.0], "arrow": True, "weight": 2.0},
             {"t": "shape", "shape": "rect", "at": [0.0, 0.0], "w": 10.0, "h": 5.0, "rx": 2.0, "fill": True},
             {"t": "shape", "shape": "circle", "at": [5.0, 5.0], "r": 3.0, "dash": True, "alpha": 0.5},
@@ -452,14 +461,15 @@ EVERY_KIND = {
             {"t": "shape", "shape": "path", "d": "M 0 0 L 10 10", "step": 2},
         ],
     },
-    "edges": [{"from": "a", "to": "c", "label": "asks", "kind": "line", "curve": True, "step": 1}],
+    "edges": [{"from": "a", "to": "c", "label": "asks", "kind": "line", "curve": True, "step": 1,
+               "motion": {"kind": "draw", "dur": 1.5, "at": 0.25}}],
 }
 
 TREE = {
     "title": "A recursion",
     "root": {
         "t": "tree",
-        "node": {"t": "node", "id": "n", "label": "T(n)"},
+        "node": {"t": "node", "id": "n", "label": "T(n)", "motion": {"kind": "pulse", "period": 1.0}},
         "kids": [
             {
                 "t": "tree",
@@ -473,14 +483,40 @@ TREE = {
 }
 
 PLACED = {
+    "title": "Placed nodes",
     "root": {
         "t": "free", "w": 320, "h": 200,
         "kids": [
-            {"t": "node", "id": "a", "label": "Resolver", "at": [40.0, 100.0]},
+            {"t": "node", "id": "a", "label": "Resolver", "at": [40.0, 100.0],
+             "motion": {"kind": "pulse", "period": 1.0}},
             {"t": "dot", "id": "b", "at": [280.0, 100.0]},
         ],
     },
 }
+
+MULTI_STEP = {
+    "title": "Builds in two steps",
+    "root": {"t": "row", "kids": [
+        {"t": "node", "id": "a", "label": "A", "step": 0},
+        {"t": "node", "id": "b", "label": "B", "step": 1},
+    ]},
+}
+
+
+def without_scene():
+    reply = lesson()
+    reply["parts"][0].pop("scene")
+    return reply
+
+
+def untitled():
+    return drawn({key: value for key, value in scene().items() if key != "title"})
+
+
+def static_scene():
+    return drawn({"title": "Still", "root": {"t": "row", "step": 0, "kids": [
+        {"t": "node", "id": "a", "label": "A", "step": 0},
+    ]}})
 
 
 @pytest.mark.parametrize(
@@ -492,6 +528,7 @@ PLACED = {
         pytest.param(drawn(EVERY_KIND), id="every container, leaf, shape and motion"),
         pytest.param(drawn(PLACED), id="node and dot placed in free"),
         pytest.param(drawn(TREE), id="a tree of nodes"),
+        pytest.param(drawn(MULTI_STEP), id="a scene that builds in two steps"),
     ],
 )
 def test_lesson_round_trips_as_the_frontend_reads_it(reply):
@@ -817,7 +854,14 @@ def test_placed_node_and_dot_are_stored(lessons, monkeypatch):
         pytest.param(drawn(root({"t": "text", "text": "x", "at": [0, float("nan")]})), id="coordinate is not a number"),
         pytest.param(drawn(root({"t": "node", "id": "a", "label": "A", "tone": 6})), id="tone 6"),
         pytest.param(drawn(root({"t": "dot", "id": "a", "motion": {"kind": "along", "to": "b", "dur": 1}})), id="motion from nowhere"),
+        pytest.param(drawn(root({"t": "dot", "id": "a", "motion": {"kind": "draw", "at": -1}})), id="motion before zero"),
+        pytest.param(drawn(root({"t": "node", "id": "a", "label": "A", "motion": {"kind": "grow", "dur": 1}})), id="grow on a node"),
+        pytest.param(drawn({**scene(), "edges": [{"from": "n0", "to": "n1", "motion": {"kind": "along", "from": "n0", "to": "n1", "dur": 1}}]}), id="along on an edge"),
+        pytest.param(drawn(root({"t": "dot", "id": "a", "motion": {"kind": "along", "from": "a", "to": "missing", "dur": 1}})), id="along to a missing node"),
         pytest.param(drawn({**scene(), "edges": [{"to": "n1"}]}), id="edge from nowhere"),
+        pytest.param(without_scene(), id="teaching part without a scene"),
+        pytest.param(untitled(), id="scene without a title"),
+        pytest.param(static_scene(), id="scene with no motion and one step"),
         pytest.param(lesson(objective=" "), id="blank string"),
         pytest.param([GOAL, OBJECTIVE], id="not an object"),
         pytest.param(RuntimeError(f"{GOAL} {OBJECTIVE}"), id="call raises"),
@@ -997,6 +1041,44 @@ def test_a_lesson_stored_before_suggestions_still_validates(lessons, monkeypatch
     events = read_events(post_lesson_stream().text)
     assert events == [("done", stored)]
     assert post_lesson().json() == stored
+    assert calls == []
+
+
+def test_a_teach_back_part_needs_no_scene():
+    parsed = main.usable_lesson(lesson(), "standard")
+    assert parsed.parts[-1].teachBack is not None
+    assert parsed.parts[-1].scene is None
+
+
+def test_a_scene_that_builds_in_two_steps_needs_no_motion():
+    reply = drawn(MULTI_STEP)
+    assert main.usable_lesson(reply, "standard").stored() == reply
+
+
+def test_a_motion_list_is_kept_when_stored():
+    reply = drawn(EVERY_KIND)
+    stored = main.usable_lesson(reply, "standard").stored()
+    assert stored == reply
+    dot = stored["parts"][0]["scene"]["root"]["kids"][1]["kids"][1]
+    assert [motion["kind"] for motion in dot["motion"]] == ["pulse", "along"]
+
+
+def test_a_lesson_stored_before_animated_scenes_still_validates(lessons, monkeypatch):
+    stored = {
+        "objective": OBJECTIVE,
+        "misconception": "A resolver keeps an answer for as long as it is running.",
+        "parts": [
+            {"prose": "An answer arrives with a lifetime attached."},
+            *[{"prose": f"Idea {i}."} for i in range(2)],
+            {"prose": "When the lifetime ends the answer is dropped.", "teachBack": "Explain a TTL in your own words."},
+        ],
+        "check": lesson()["check"],
+    }
+    lessons[("user", 1, "step-2")] = stored
+    calls = serve_streams(monkeypatch, lesson())
+    assert client.get("/api/projects/1/lessons/step-2").json() == stored
+    assert post_lesson().json() == stored
+    assert read_events(post_lesson_stream().text) == [("done", stored)]
     assert calls == []
 
 

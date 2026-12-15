@@ -268,7 +268,7 @@ function Check({ questions, next }: { questions: LessonSection["check"]; next: s
   );
 }
 
-function PartBody({ part, index }: { part: LessonPart; index: number }) {
+function PartBody({ part, index, current }: { part: LessonPart; index: number; current: boolean }) {
   const { section, teachBack, onTeachBack } = useContext(StageContext);
   const id = `part-${section}-${index}`;
   return (
@@ -299,7 +299,7 @@ function PartBody({ part, index }: { part: LessonPart; index: number }) {
       </div>
       {part.scene && (
         <div className="board-drawing">
-          <SceneView scene={part.scene} className="block max-w-none" />
+          <SceneView scene={part.scene} active={current} className="block max-w-none" />
         </div>
       )}
     </div>
@@ -386,7 +386,7 @@ const LessonCard = memo(function LessonCard({ id, data }: NodeProps<CardNode>) {
             )}
           </header>
         ) : card.kind === "part" ? (
-          <PartBody part={lesson.parts[card.index]} index={card.index} />
+          <PartBody part={lesson.parts[card.index]} index={card.index} current={current} />
         ) : card.kind === "check" ? (
           <Check questions={lesson.check} next={suggestions(lesson, title)} />
         ) : (

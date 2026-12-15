@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { between, layout } from "./scene.ts";
+import {
+  between,
+  layout,
+  motionDur,
+  motionEnd,
+  motionStart,
+  motionsOf,
+  revealTime,
+  STEP_SECONDS,
+  stepRanks,
+} from "./scene.ts";
 
 const measure = (text) => text.length * 10;
 const run = (scene) => layout(scene, measure);
@@ -398,4 +408,64 @@ test("a tiny figure still gets at least a 120 by 80 canvas, centred", () => {
   assert.equal(placed.height + pad.top + pad.bottom, 80);
   assert.equal(pad.left, pad.right);
   assert.equal(pad.top, pad.bottom);
+});
+
+test("motionsOf normalizes a single motion, a list, and nothing", () => {
+  const pulse = { kind: "pulse", period: 1 };
+  const grow = { kind: "grow" };
+
+  assert.deepEqual(motionsOf(undefined), []);
+  assert.deepEqual(motionsOf(pulse), [pulse]);
+  assert.deepEqual(motionsOf([pulse, grow]), [pulse, grow]);
+});
+
+test("motionDur applies defaults per kind and keeps explicit durations", () => {
+  assert.equal(motionDur({ kind: "along", from: "a", to: "b", dur: 3 }), 3);
+  assert.equal(motionDur({ kind: "swap", with: "b", at: 0 }), 0.42);
+  assert.equal(motionDur({ kind: "swap", with: "b", at: 0, dur: 0.2 }), 0.2);
+  assert.equal(motionDur({ kind: "draw" }), 1.2);
+  assert.equal(motionDur({ kind: "grow", dur: 0.5 }), 0.5);
+  assert.equal(motionDur({ kind: "pulse", period: 1 }), 0);
+  assert.equal(motionDur({ kind: "pulse", period: 1, dur: 2 }), 2);
+});
+
+test("stepRanks orders distinct steps so 0/1 and gapped steps both build up", () => {
+  assert.deepEqual([...stepRanks([undefined, 1, 0, 1, 3, 4])], [[0, 0], [1, 1], [3, 2], [4, 3]]);
+  assert.equal(revealTime(stepRanks([0, 1]).get(1)), STEP_SECONDS);
+  assert.equal(revealTime(0), 0);
+  assert.equal(revealTime(2), 2 * STEP_SECONDS);
+});
+
+test("motionStart adds at to the step reveal time", () => {
+  const draw = { kind: "draw", at: 0.25 };
+  const swap = { kind: "swap", with: "b", at: 0.5 };
+
+  assert.equal(motionStart(0, draw), 0.25);
+  assert.equal(motionStart(2, draw), 2 * STEP_SECONDS + 0.25);
+  assert.equal(motionStart(0, swap), 0.5);
+});
+
+test("motionEnd holds one-shot motions and reports Infinity for repeats and continuous beats", () => {
+  assert.equal(motionEnd(0, { kind: "along", from: "a", to: "b", dur: 1.5 }), 1.5);
+  assert.equal(motionEnd(0, { kind: "along", from: "a", to: "b", dur: 1.5, loop: true }), Infinity);
+  assert.equal(motionEnd(1, { kind: "swap", with: "b", at: 0.3 }), STEP_SECONDS + 0.3 + 0.42);
+  assert.equal(motionEnd(0, { kind: "draw", at: 0.2 }), 0.2 + 1.2);
+  assert.equal(motionEnd(0, { kind: "grow", dur: 0.5 }), 0.5);
+  assert.equal(motionEnd(0, { kind: "grow", loop: true }), Infinity);
+  assert.equal(motionEnd(0, { kind: "pulse", period: 1 }), Infinity);
+  assert.equal(motionEnd(0, { kind: "pulse", period: 1, dur: 2, at: 0.5 }), 2.5);
+});
+
+test("layout carries an edge's motion into the placed edge", () => {
+  const motion = { kind: "draw", at: 0.1, dur: 1 };
+  const placed = run({
+    root: { t: "row", gap: 40, kids: [node("a", "A"), node("b", "B")] },
+    edges: [
+      { from: "a", to: "b", motion },
+      { from: "b", to: "a" },
+    ],
+  });
+
+  assert.deepEqual(placed.edges[0].motion, motion);
+  assert.equal(placed.edges[1].motion, undefined);
 });

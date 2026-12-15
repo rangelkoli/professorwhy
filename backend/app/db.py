@@ -245,6 +245,19 @@ async def course(user_id: str, project_id: int) -> dict | None:
         return {"topics": row[0], "graphs": row[1], "taught": row[2], "depth": row[3]}
 
 
+async def all_lessons() -> list[tuple[str, int, str, dict]]:
+    """Every stored lesson as (user_id, project_id, topic_id, lesson)."""
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            SELECT projects.user_id, projects.id, lessons.key, lessons.value
+            FROM projects, jsonb_each(projects.lessons) AS lessons(key, value)
+            ORDER BY projects.id, lessons.key
+            """
+        )
+        return [tuple(row) for row in await rows.fetchall()]
+
+
 async def read_lesson(user_id: str, project_id: int, topic_id: str) -> dict | None:
     async with database() as conn:
         rows = await conn.execute(
@@ -335,30 +348,50 @@ def messages_from_turns(turns) -> list[dict]:
 
 async def start_turn(user_id: str, prompt: str, attachments: list[dict]) -> tuple[int, list[dict]]:
     async with database() as conn:
-        inserted = await conn.execute(
-            "INSERT INTO chat_turns (user_id, prompt, attachments) VALUES (%s, %s, %s) RETURNING id",
-            (user_id, prompt, Jsonb(attachments)),
-        )
-        turn_id, = await inserted.fetchone()
-        completed = await conn.execute(
+        rows = await conn.execute(
             """
-            SELECT prompt, reply, attachments FROM chat_turns
-            WHERE user_id = %s AND id < %s AND reply IS NOT NULL ORDER BY id
+            WITH inserted AS (
+                INSERT INTO chat_turns (user_id, prompt, attachments)
+                VALUES (%s, %s, %s)
+                RETURNING id
+            )
+            SELECT inserted.id, turns.prompt, turns.reply, turns.attachments
+            FROM inserted
+            LEFT JOIN chat_turns AS turns
+              ON turns.user_id = %s AND turns.id < inserted.id AND turns.reply IS NOT NULL
+            ORDER BY turns.id
             """,
-            (user_id, turn_id),
+            (user_id, prompt, Jsonb(attachments), user_id),
         )
-        messages = messages_from_turns(await completed.fetchall())
+        records = await rows.fetchall()
+    turn_id = records[0][0]
+    messages = messages_from_turns(
+        [record[1:] for record in records if record[1] is not None]
+    )
     messages.append({"role": "user", "content": prompt, "attachments": attachments})
     return turn_id, messages
 
 
 async def finish_turn(user_id: str, turn_id: int, reply: str) -> list[dict]:
     async with database() as conn:
-        await conn.execute(
-            "UPDATE chat_turns SET reply = %s WHERE user_id = %s AND id = %s",
-            (reply, user_id, turn_id),
+        rows = await conn.execute(
+            """
+            WITH updated AS (
+                UPDATE chat_turns SET reply = %s
+                WHERE user_id = %s AND id = %s
+                RETURNING id, prompt, reply, attachments
+            )
+            SELECT prompt, reply, attachments FROM (
+                SELECT id, prompt, reply, attachments FROM updated
+                UNION ALL
+                SELECT id, prompt, reply, attachments FROM chat_turns
+                WHERE user_id = %s AND id <> %s
+            ) AS turns
+            ORDER BY id
+            """,
+            (reply, user_id, turn_id, user_id, turn_id),
         )
-        return await read_history(conn, user_id)
+        return messages_from_turns(await rows.fetchall())
 
 
 if __name__ == "__main__":

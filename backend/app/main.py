@@ -361,26 +361,53 @@ Point = tuple[Num, Num]
 Tone = Literal[1, 2, 3, 4, 5, "muted"]
 
 
+Time = Annotated[Num, Field(ge=0, le=30)]
+
+
 class Along(BaseModel):
     kind: Literal["along"]
     from_: Annotated[Title, Field(alias="from")]
     to: Title
-    dur: Num
+    dur: Time
+    at: Time | None = None
     loop: bool | None = None
 
 
 class Swap(BaseModel):
     kind: Literal["swap"]
     with_: Annotated[Title, Field(alias="with")]
-    at: Num
+    at: Time
+    dur: Time | None = None
 
 
 class Pulse(BaseModel):
     kind: Literal["pulse"]
     period: Num
+    at: Time | None = None
+    dur: Time | None = None
 
 
-Motion = Annotated[Along | Swap | Pulse, Field(discriminator="kind")]
+class Draw(BaseModel):
+    kind: Literal["draw"]
+    at: Time | None = None
+    dur: Time | None = None
+    loop: bool | None = None
+
+
+class Grow(BaseModel):
+    kind: Literal["grow"]
+    at: Time | None = None
+    dur: Time | None = None
+    loop: bool | None = None
+
+
+Motion = Annotated[Along | Swap | Pulse | Draw | Grow, Field(discriminator="kind")]
+MotionField = Motion | list[Motion]
+NodeMotion = Annotated[Along | Swap | Pulse, Field(discriminator="kind")]
+NodeMotionField = NodeMotion | list[NodeMotion]
+EdgeMotion = Annotated[Draw | Pulse, Field(discriminator="kind")]
+EdgeMotionField = EdgeMotion | list[EdgeMotion]
+ChartMotionField = Grow | list[Grow]
 
 
 class Timed(BaseModel):
@@ -394,7 +421,7 @@ class NodeLeaf(Timed):
     at: Point | None = None
     shape: Literal["box", "pill", "circle"] | None = None
     tone: Tone | None = None
-    motion: Motion | None = None
+    motion: NodeMotionField | None = None
 
 
 class TextLeaf(Timed):
@@ -409,7 +436,7 @@ class DotLeaf(Timed):
     id: Title
     at: Point | None = None
     tone: Tone | None = None
-    motion: Motion | None = None
+    motion: NodeMotionField | None = None
 
 
 class Bar(BaseModel):
@@ -423,6 +450,7 @@ class ChartLeaf(Timed):
     h: Num
     at: Point | None = None
     data: list[Bar]
+    motion: ChartMotionField | None = None
 
 
 class Shape(Timed):
@@ -524,6 +552,7 @@ class SceneEdge(Timed):
     label: Title | None = None
     kind: Literal["arrow", "line"] | None = None
     curve: bool | None = None
+    motion: EdgeMotionField | None = None
 
 
 class Scene(BaseModel):
@@ -834,10 +863,65 @@ def matches_depth(lesson: Lesson, depth: str) -> bool:
     return lesson.deep == (depth == "in_depth")
 
 
+def _motion_list(field) -> list:
+    if field is None:
+        return []
+    return field if isinstance(field, list) else [field]
+
+
+def require_animated(lesson: Lesson) -> None:
+    for part in lesson.flat_parts():
+        if part.teachBack is not None:
+            continue
+        scene = part.scene
+        if scene is None:
+            raise ValueError("a teaching part needs a scene")
+        if scene.title is None:
+            raise ValueError("a scene needs a title")
+        steps: set[int] = set()
+        animated = False
+        ids: set[str] = set()
+        node_motions: list = []
+        pending: list = [scene.root]
+        while pending:
+            child = pending.pop()
+            if child.step is not None:
+                steps.add(child.step)
+            if isinstance(child, Tree):
+                pending.append(child.node)
+                pending.extend(child.kids or [])
+            elif isinstance(child, Flow | Grid | Ring | Free):
+                pending.extend(child.kids)
+            elif isinstance(child, NodeLeaf | DotLeaf):
+                ids.add(child.id)
+                node_motions.extend(_motion_list(child.motion))
+                if child.motion:
+                    animated = True
+            elif isinstance(child, ChartLeaf) and child.motion:
+                animated = True
+        for motion in node_motions:
+            if motion.kind == "along" and (
+                motion.from_ not in ids or motion.to not in ids
+            ):
+                raise ValueError("along must name two nodes in the scene")
+            if motion.kind == "swap" and motion.with_ not in ids:
+                raise ValueError("swap must name a node in the scene")
+        for edge in scene.edges or []:
+            if edge.step is not None:
+                steps.add(edge.step)
+            if edge.motion:
+                animated = True
+            if edge.from_ not in ids or edge.to not in ids:
+                raise ValueError("an edge must connect two nodes in the scene")
+        if not (animated or len(steps) >= 2):
+            raise ValueError("a scene must be animated")
+
+
 def usable_lesson(reply, depth: str) -> Lesson:
     lesson = Lesson.model_validate(reply)
     if not matches_depth(lesson, depth):
         raise ValueError("lesson shape does not match project depth")
+    require_animated(lesson)
     return lesson
 
 
@@ -867,8 +951,6 @@ def usable_logo(reply: str) -> str | None:
 @app.post("/api/projects/{project_id}/logo")
 async def draw_logo(project_id: int, user_id: str = Depends(chat_owner)) -> Logo:
     """The project's logo, drawn once and then kept. A later call returns the stored one."""
-    if await db.topic_ids(user_id, project_id) is None:
-        raise HTTPException(status_code=404, detail="No such project")
     project = await db.project(user_id, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="No such project")

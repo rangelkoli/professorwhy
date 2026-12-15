@@ -8,6 +8,7 @@ from .graph import (
     logo_turn,
     probe_turn,
     run_agent,
+    scenes_turn,
 )
 
 __all__ = [
@@ -20,4 +21,5 @@ __all__ = [
     "logo_turn",
     "probe_turn",
     "run_agent",
+    "scenes_turn",
 ]

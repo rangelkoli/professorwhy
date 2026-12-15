@@ -2,7 +2,7 @@
 
 import { useAuth } from "@clerk/nextjs";
 import { FileText } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ChatComposer, type Attachment } from "@/components/chat-composer";
 import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
@@ -26,6 +26,43 @@ const DEFAULT_SUGGESTIONS = [
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Request failed";
 }
+
+const MessageList = memo(function MessageList({ messages }: { messages: Message[] }) {
+  return (
+    <>
+      {messages.map((m, i) => (
+        <div
+          key={i}
+          className={
+            m.role === "user"
+              ? "ml-auto w-fit max-w-[85%] rounded-2xl bg-primary px-4 py-2.5 font-marker text-sm wrap-anywhere whitespace-pre-wrap text-primary-foreground"
+              : "max-w-[85%] rounded-2xl border border-border/70 bg-muted/35 px-4 py-2.5 font-marker text-sm wrap-anywhere whitespace-pre-wrap"
+          }
+        >
+          <span className="sr-only">
+            {m.role === "user" ? "You said: " : "professorwhy said: "}
+          </span>
+          {m.attachments && m.attachments.length > 0 && (
+            <ul
+              className={`${m.content ? "mb-1.5" : ""} flex flex-wrap gap-1.5 whitespace-normal`}
+            >
+              {m.attachments.map((file) => (
+                <li
+                  key={file.name}
+                  className="flex max-w-52 items-center gap-1 rounded-md bg-primary-foreground/15 px-1.5 py-0.5 text-xs"
+                >
+                  <FileText className="size-3 shrink-0" />
+                  <span className="truncate">{file.name}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {m.content}
+        </div>
+      ))}
+    </>
+  );
+});
 
 export function Chat({
   header,
@@ -173,36 +210,7 @@ export function Chat({
               aria-label="Conversation"
               className={hasMessages ? "space-y-4 pb-4" : undefined}
             >
-              {messages?.map((m, i) => (
-                <div
-                  key={i}
-                  className={
-                    m.role === "user"
-                      ? "ml-auto w-fit max-w-[85%] rounded-2xl bg-primary px-4 py-2.5 font-marker text-sm wrap-anywhere whitespace-pre-wrap text-primary-foreground"
-                      : "max-w-[85%] rounded-2xl border border-border/70 bg-muted/35 px-4 py-2.5 font-marker text-sm wrap-anywhere whitespace-pre-wrap"
-                  }
-                >
-                  <span className="sr-only">
-                    {m.role === "user" ? "You said: " : "professorwhy said: "}
-                  </span>
-                  {m.attachments && m.attachments.length > 0 && (
-                    <ul
-                      className={`${m.content ? "mb-1.5" : ""} flex flex-wrap gap-1.5 whitespace-normal`}
-                    >
-                      {m.attachments.map((file) => (
-                        <li
-                          key={file.name}
-                          className="flex max-w-52 items-center gap-1 rounded-md bg-primary-foreground/15 px-1.5 py-0.5 text-xs"
-                        >
-                          <FileText className="size-3 shrink-0" />
-                          <span className="truncate">{file.name}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {m.content}
-                </div>
-              ))}
+              {messages && <MessageList messages={messages} />}
             </div>
 
             <p
