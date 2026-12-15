@@ -559,6 +559,63 @@ class TopicGraph(BaseModel):
         return self.model_dump(mode="json", by_alias=True)
 
 
+PRIOR_GRAPHS = 6
+
+
+def prior_knowledge(course: dict, topic_id: str) -> list[dict]:
+    topics = chained([Topic.model_validate(topic) for topic in course["topics"]])
+    by_id = {topic.id: topic for topic in topics}
+    if topic_id not in by_id:
+        return []
+    seen = set()
+    pending = list(by_id[topic_id].requires or [])
+    while pending:
+        ref = pending.pop()
+        if ref == topic_id or ref in seen or ref not in by_id:
+            continue
+        seen.add(ref)
+        pending.extend(by_id[ref].requires or [])
+    closure = [topic for topic in topics if topic.id in seen]
+    # ponytail: only the last PRIOR_GRAPHS topics carry a graph; raise the cap when token budgets allow
+    first_graph = len(closure) - PRIOR_GRAPHS
+    taught = set(course["taught"])
+    out = []
+    for index, topic in enumerate(closure):
+        state = "taught" if topic.id in taught else "known" if topic.status == "done" else "untaught"
+        graph = None
+        stored = course["graphs"].get(topic.id)
+        if index >= first_graph and stored is not None:
+            try:
+                validated = TopicGraph.model_validate(stored)
+            except ValidationError:
+                pass
+            else:
+                graph = {
+                    "ideas": [
+                        {
+                            "id": idea.id,
+                            "kind": idea.kind,
+                            "label": idea.label,
+                            "summary": idea.summary if len(idea.summary) <= 200 else idea.summary[:199].rstrip() + "…",
+                        }
+                        for idea in validated.ideas
+                    ],
+                    "links": [
+                        {"from": link.from_, "to": link.to, "relation": link.relation}
+                        for link in validated.links
+                    ],
+                }
+        out.append(
+            {
+                "title": topic.title,
+                "objective": (topic.body or topic.title)[:300],
+                "state": state,
+                "graph": graph,
+            }
+        )
+    return out
+
+
 class LessonRequest(BaseModel):
     project_id: int
     topic_id: Title
@@ -789,14 +846,17 @@ async def draft_lesson(
     if lesson is not None:
         background_tasks.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
         return Lesson.model_validate(lesson)
-    topics = await db.topic_ids(user_id, req.project_id)
-    if topics is None:
+    course = await db.course(user_id, req.project_id)
+    if course is None:
         raise HTTPException(status_code=404, detail="No such project")
-    if req.topic_id not in topics:
+    if req.topic_id not in [topic["id"] for topic in course["topics"]]:
         raise HTTPException(status_code=404, detail="No such topic")
+    prior = prior_knowledge(course, req.topic_id)
     for _ in range(2):
         try:
-            drafted = Lesson.model_validate(await lesson_turn(req.goal, req.topic.model_dump(exclude_none=True)))
+            drafted = Lesson.model_validate(
+                await lesson_turn(req.goal, req.topic.model_dump(exclude_none=True), prior)
+            )
         except Exception as exc:
             log_unusable("Lesson", exc)
         else:
@@ -819,12 +879,14 @@ def sse(event: str, data: dict) -> str:
 async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) -> StreamingResponse:
     """The same lesson draft as `/api/lessons`, written out as it arrives."""
     lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
+    prior = []
     if lesson is None:
-        topics = await db.topic_ids(user_id, req.project_id)
-        if topics is None:
+        course = await db.course(user_id, req.project_id)
+        if course is None:
             raise HTTPException(status_code=404, detail="No such project")
-        if req.topic_id not in topics:
+        if req.topic_id not in [topic["id"] for topic in course["topics"]]:
             raise HTTPException(status_code=404, detail="No such topic")
+        prior = prior_knowledge(course, req.topic_id)
 
     async def events():
         try:
@@ -837,7 +899,9 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
                     yield sse("reset", {})
                 pieces = []
                 try:
-                    async for piece in lesson_turn_stream(req.goal, req.topic.model_dump(exclude_none=True)):
+                    async for piece in lesson_turn_stream(
+                        req.goal, req.topic.model_dump(exclude_none=True), prior
+                    ):
                         pieces.append(piece)
                         yield sse("delta", {"text": piece})
                     drafted = Lesson.model_validate(json.loads("".join(pieces)))

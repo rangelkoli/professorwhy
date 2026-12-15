@@ -187,6 +187,21 @@ async def topic_ids(user_id: str, project_id: int) -> list[str] | None:
         return row and [topic.get("id") for topic in row[0]]
 
 
+async def course(user_id: str, project_id: int) -> dict | None:
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            SELECT roadmap, graphs, ARRAY(SELECT jsonb_object_keys(lessons))
+            FROM projects WHERE user_id = %s AND id = %s
+            """,
+            (user_id, project_id),
+        )
+        row = await rows.fetchone()
+        if row is None:
+            return None
+        return {"topics": row[0], "graphs": row[1], "taught": row[2]}
+
+
 async def read_lesson(user_id: str, project_id: int, topic_id: str) -> dict | None:
     async with database() as conn:
         rows = await conn.execute(
