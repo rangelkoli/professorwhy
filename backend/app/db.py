@@ -39,6 +39,20 @@ async def migrate():
             CREATE INDEX IF NOT EXISTS chat_turns_user_id_id_idx
             ON chat_turns (user_id, id)
             """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS projects (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id text NOT NULL,
+                title text NOT NULL,
+                goal text NOT NULL DEFAULT '',
+                roadmap jsonb NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+            """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS projects_user_id_id_idx
+            ON projects (user_id, id)
+            """)
 
 
 async def read_history(conn: AsyncConnection, user_id: str) -> list[dict]:
@@ -52,6 +66,34 @@ async def read_history(conn: AsyncConnection, user_id: str) -> list[dict]:
 async def history(user_id: str) -> list[dict]:
     async with database() as conn:
         return await read_history(conn, user_id)
+
+
+async def projects(user_id: str) -> list[dict]:
+    async with database() as conn:
+        rows = await conn.execute(
+            "SELECT id, title, roadmap FROM projects WHERE user_id = %s ORDER BY id",
+            (user_id,),
+        )
+        return [
+            {"id": str(row[0]), "title": row[1], "topics": row[2]}
+            for row in await rows.fetchall()
+        ]
+
+
+async def add_project(user_id: str, title: str, goal: str, roadmap: list[dict]) -> bool:
+    """Insert a project unless this user already has one with the same title."""
+    async with database() as conn:
+        existing = await conn.execute(
+            "SELECT 1 FROM projects WHERE user_id = %s AND title = %s",
+            (user_id, title),
+        )
+        if await existing.fetchone():
+            return False
+        await conn.execute(
+            "INSERT INTO projects (user_id, title, goal, roadmap) VALUES (%s, %s, %s, %s)",
+            (user_id, title, goal, Jsonb(roadmap)),
+        )
+        return True
 
 
 def messages_from_turns(turns) -> list[dict]:

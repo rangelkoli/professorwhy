@@ -19,9 +19,7 @@ export async function AppShell({ children }: { children: ReactNode }) {
           <SidebarTrigger />
           <span className="text-sm font-medium">professorwhy</span>
         </header>
-        <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col p-6">
-          {children}
-        </div>
+        <div className="flex w-full flex-1 flex-col p-6">{children}</div>
       </SidebarInset>
     </SidebarProvider>
   );

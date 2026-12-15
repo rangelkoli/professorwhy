@@ -43,6 +43,23 @@ class ChatHistory(BaseModel):
     messages: list[Message]
 
 
+class Topic(BaseModel):
+    id: str
+    title: str
+    body: str = ""
+    status: Literal["done", "current", "todo"] = "todo"
+
+
+class Project(BaseModel):
+    id: str
+    title: str
+    topics: list[Topic]
+
+
+class ProjectList(BaseModel):
+    projects: list[Project]
+
+
 async def chat_owner(user: dict = Depends(require_auth)) -> str:
     user_id = user.get("sub")
     if not isinstance(user_id, str) or not user_id:
@@ -78,6 +95,12 @@ def with_attachments(messages: list[dict], prompt: str, attachments: list[Attach
         *[{"role": m["role"], "content": m["content"]} for m in messages[:-1]],
         {"role": "user", "content": content},
     ]
+
+
+@app.get("/api/projects")
+async def get_projects(response: Response, user_id: str = Depends(chat_owner)) -> ProjectList:
+    response.headers["Cache-Control"] = "no-store"
+    return ProjectList.model_validate({"projects": await db.projects(user_id)})
 
 
 @app.post("/api/chat")

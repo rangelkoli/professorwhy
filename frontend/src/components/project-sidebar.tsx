@@ -1,6 +1,6 @@
 "use client";
 
-import { UserButton } from "@clerk/nextjs";
+import { UserButton, useAuth } from "@clerk/nextjs";
 import {
   BookOpen,
   Check,
@@ -13,7 +13,8 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
-import { useId, useState } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
+import { useEffect, useId, useState } from "react";
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
@@ -46,27 +47,7 @@ type Project = {
   topics: Topic[];
 };
 
-const projects: Project[] = [
-  {
-    id: "dns",
-    title: "Understand DNS",
-    topics: [
-      { id: "lookup", title: "How lookup works", status: "done" },
-      { id: "caching", title: "Caching and reuse", status: "current" },
-      { id: "expiry", title: "Expiry and change", status: "todo" },
-    ],
-  },
-  {
-    id: "fractions",
-    title: "Fractions, properly",
-    topics: [
-      { id: "parts", title: "Parts of a whole", status: "todo" },
-      { id: "equivalent", title: "Equivalent fractions", status: "todo" },
-      { id: "compare", title: "Comparing fractions", status: "todo" },
-      { id: "operations", title: "Adding and subtracting", status: "todo" },
-    ],
-  },
-];
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 function TopicMark({ status }: { status: Topic["status"] }) {
   if (status === "done") {
@@ -97,7 +78,33 @@ export function ProjectSidebar() {
   const sidebarId = useId();
   const isCollapsed = !isMobile && state === "collapsed";
   const toggleLabel = isMobile ? "Close sidebar" : isCollapsed ? "Expand sidebar" : "Collapse sidebar";
-  const [activeTopic, setActiveTopic] = useState("caching");
+  const [projects, setProjects] = useState<Project[] | null>(null);
+  const { getToken } = useAuth();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const token = await getToken();
+        if (!token) return;
+        const res = await fetch(`${API_URL}/api/projects`, {
+          cache: "no-store",
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) throw new Error(`Could not load projects (${res.status})`);
+        const data: { projects: Project[] } = await res.json();
+        if (!cancelled) setProjects(data.projects);
+      } catch {
+        if (!cancelled) setProjects([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [getToken]);
+
   return (
     <Sidebar id={sidebarId} collapsible="icon">
       <SidebarHeader>
@@ -129,15 +136,18 @@ export function ProjectSidebar() {
           </SidebarMenuItem>
           <SidebarMenuItem>
             <SidebarMenuButton
+              asChild
               variant="outline"
               aria-label="New project"
               tooltip="New project"
               className="font-medium"
             >
-              <Plus />
-              <span className="group-data-[collapsible=icon]:hidden">
-                New project
-              </span>
+              <Link href="/dashboard/new">
+                <Plus />
+                <span className="group-data-[collapsible=icon]:hidden">
+                  New project
+                </span>
+              </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
@@ -148,7 +158,7 @@ export function ProjectSidebar() {
           <SidebarGroupLabel>Projects</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {projects.map((project) => {
+              {projects?.map((project, projectIndex) => {
                 const done = project.topics.filter(
                   (topic) => topic.status === "done",
                 ).length;
@@ -157,7 +167,7 @@ export function ProjectSidebar() {
                   <Collapsible
                     key={project.id}
                     asChild
-                    defaultOpen={project.id === "dns"}
+                    defaultOpen={projectIndex === 0}
                     className="group/project"
                   >
                     <SidebarMenuItem>
@@ -188,12 +198,15 @@ export function ProjectSidebar() {
                             <SidebarMenuSubItem key={topic.id}>
                               <SidebarMenuSubButton
                                 asChild
-                                isActive={activeTopic === topic.id}
+                                isActive={
+                                  pathname === `/dashboard/projects/${project.id}` &&
+                                  searchParams.get("topic") === topic.id
+                                }
                                 className="w-full pr-1.5"
                               >
-                                <button
-                                  type="button"
-                                  onClick={() => setActiveTopic(topic.id)}
+                                <Link
+                                  href={`/dashboard/projects/${project.id}?topic=${topic.id}`}
+                                  aria-label={`Open ${topic.title} on the whiteboard`}
                                 >
                                   <TopicMark status={topic.status} />
                                   <span className="min-w-0 flex-1 truncate">
@@ -202,7 +215,7 @@ export function ProjectSidebar() {
                                   <span className="shrink-0 font-mono text-[11px] text-sidebar-foreground/45">
                                     {String(index + 1).padStart(2, "0")}
                                   </span>
-                                </button>
+                                </Link>
                               </SidebarMenuSubButton>
                             </SidebarMenuSubItem>
                           ))}
