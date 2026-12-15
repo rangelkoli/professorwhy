@@ -3,6 +3,7 @@
 Extend by adding tools to TOOLS and editing SYSTEM_PROMPT.
 """
 
+import inspect
 import json
 import os
 from functools import lru_cache
@@ -59,6 +60,21 @@ Reply shapes. JSON only, no other text.
 {"kind": "quiz", "strand": "...", "question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}
 {"kind": "conclusion", "title": "short name for the subject, at most 6 words, no mention of a quiz", "summary": "two or three sentences to the learner on where they stand and where the course will start", "strands": [{"strand": "...", "assessment": "..."}], "roadmap": [{"title": "...", "objective": "...", "known": false, "requires": []}, {"title": "...", "objective": "...", "known": false, "requires": [0]}]}
 "answer" is the zero-based index of the correct option."""
+
+ROADMAP_PROMPT = """You expand a learner's course roadmap into fine-grained lessons. You are given their goal and the roadmap so far. Reply with exactly one JSON object: {"roadmap": [...]}.
+
+How to expand
+- Expand every roadmap topic into single-topic lessons: one lesson teaches one concept. For example, Data Structures & Algorithms becomes separate lessons for Array, Sliding Window, Binary Search, and so on.
+- There is no cap on the number of lessons. Cover everything the learner needs to reach the goal, with no filler and no repeats.
+- Keep the lessons in study order. Each lesson has "title", "objective", "known", "requires" and "from".
+- "objective" is one sentence starting "You will be able to".
+- "from" is the zero-based index of the base roadmap topic the lesson expands. Every lesson must include it.
+- "known" carries over from the topic it was expanded from: if a topic marked "known": true is expanded, all its lessons have "known": true. An unknown topic produces unknown lessons. At least one lesson must have "known": false.
+- "requires" lists the zero-based positions of the earlier lessons it directly builds on, and never a later lesson. A lesson with no prerequisites has [].
+- Lessons from the same topic chain in order: each lesson requires the previous lesson from the same topic. The first lesson of a topic requires the first lesson of each prerequisite topic. A topic with no prerequisite topics starts with [].
+
+Reply shape. JSON only, no other text.
+{"roadmap": [{"title": "...", "objective": "You will be able to ...", "known": false, "requires": [], "from": 0}]}"""
 
 LESSON_PROMPT = """You write one short lesson for one topic of a learner's course. You are given their goal, the topic and what the lesson should leave them able to do. Reply with exactly one JSON object.
 
@@ -123,6 +139,71 @@ Leaves
 - Anything in the tree and any edge takes "step", a whole number from 0: the figure builds up in that order.
 - A node or a dot takes one "motion": {"kind": "along", "from": "id", "to": "id", "dur": 2, "loop"?: true} carries it between two nodes over that many seconds, {"kind": "swap", "with": "id", "at": 1} trades its place with another, {"kind": "pulse", "period": 1.5} makes it beat. Move something only when the idea is itself a movement."""
 
+DEEP_LESSON_PROMPT = """You write one in-depth lesson for one topic of a learner's course. You are given their goal, the topic and what the lesson should leave them able to do. Reply with exactly one JSON object.
+
+How to plan the lesson
+- "objective" is one sentence starting "You will be able to" that summarizes the whole topic.
+- "misconception" is the single wrong picture the whole topic dismantles.
+- "sublessons" are two to five lessons, each teaching ONE idea, in order. Together they cover the topic.
+- Each sublesson has a "title", an "objective" starting "You will be able to", and a "misconception": the single wrong picture that sublesson dismantles. Build its parts so the learner meets that picture and sees it fail.
+
+How to write a part
+- Each sublesson has four to eight parts. Each "prose" is at most 25 words and carries one idea. No introduction, no heading, and never repeat the topic or sublesson title.
+- Exactly one part in each sublesson has a "teachBack", and it is the last one. It asks the learner to explain the idea in their own words. No other part has the key.
+
+When to draw
+- A part carries at most one "scene". Draw only when the relationship is not already in the prose: an order, a flow, a comparison, a shape. Most parts carry no scene, and those leave the key out.
+- A scene is a layout tree, not a diagram type. "root" is one container: row, column, grid, ring, tree, overlay or free. A container holds "kids", which are leaves or more containers. The leaves are node, text, dot, chart and shape.
+- Edges connect node ids and sit in "edges" beside "root", never inside the tree. A tree draws an arrow from each node to each kid on its own; list an edge only when it is something else, such as a labeled or return arrow.
+- Give no coordinates. The one exception is inside free, where every child carries "at".
+- Prefer row and column. Use tree for anything that branches downward: a recursion, a hierarchy, a family of cases. It centres each node over its children and spaces the levels, so never fake one with rows. Its "kids" are trees or bare nodes, and every node there still needs an id.
+- Use free only for geometry that composition cannot express, such as a triangle or a curve.
+- Keep a scene under 12 leaves and 16 edges.
+
+How to write a check question
+- Each sublesson has two or three checks. Each has four options. Each wrong option is what a learner holding one specific misconception would say.
+- An option is a bare claim with no reason attached: no "because", "since" or "so that" in any of them. The four must look alike in length and tone.
+- "explanation" is two to four sentences the learner sees only after answering. Write "explanation" before "answer".
+
+Where to next
+- "next" is two or three short questions this lesson leaves the learner wanting to ask, each one sentence ending in a question mark. They are read at the end of the lesson as what to ask about it. Ask about this topic's ideas, not the whole course.
+
+Building on earlier topics
+- You may be given earlier topics this one builds on, with the ideas their lessons taught and how those ideas connect. Treat them as what the learner already holds.
+- Do not teach them again. Use an earlier idea as given, in one clause at most where a part needs it, and spend the parts on what is new here.
+- Call a reused idea by the label you were given. Do not rename it or bring in a synonym for it.
+- A topic marked not yet studied is one the learner meets later. Lean on it only as far as its objective says.
+- Never point at the course itself: no "as you learned", "recall", "earlier lesson" or "last time". Just use the idea.
+- A wrong picture an earlier lesson already replaced is not this lesson's misconception.
+- The limits above still hold: four to eight parts per sublesson, each at most 25 words.
+
+Reply shape. JSON only, no other text.
+{"objective": "...", "misconception": "...", "sublessons": [{"title": "...", "objective": "...", "misconception": "...", "parts": [{"prose": "..."}, {"prose": "...", "scene": {"root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b"}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}]}], "next": ["...", "..."]}
+"answer" is the zero-based index of the correct option.
+
+Scene parts. A key marked ? is optional.
+{"title"?: "...", "root": container, "edges"?: [{"from": "id", "to": "id", "label"?: "...", "kind"?: "arrow" or "line", "curve"?: true}]}
+Containers
+{"t": "row" or "column" or "overlay", "gap"?: 22, "kids": [...]}
+{"t": "grid", "cols"?: 2, "gap"?: 14, "kids": [...]}
+{"t": "ring", "r"?: 92, "kids": [...]}
+{"t": "tree", "node": {"t": "node", "id": "...", "label": "..."}, "kids"?: [tree or node, ...], "gap"?: 26, "level"?: 40}
+{"t": "free", "w": 320, "h": 200, "kids": [...]}
+Leaves
+{"t": "node", "id": "...", "label": "...", "shape"?: "box" or "pill" or "circle", "tone"?: 1, "at"?: [x, y]}
+{"t": "text", "text": "...", "small"?: true, "at"?: [x, y]}
+{"t": "dot", "id": "...", "tone"?: 1, "at"?: [x, y]}
+{"t": "chart", "w": 220, "h": 120, "data": [{"label": "...", "value": 3}], "at"?: [x, y]}
+{"t": "shape", "shape": "line", "at": [x, y], "to": [x, y], "arrow"?: true}
+{"t": "shape", "shape": "rect", "at": [x, y], "w": 80, "h": 40, "rx"?: 6}
+{"t": "shape", "shape": "circle", "at": [x, y], "r": 30, "dash"?: true}
+{"t": "shape", "shape": "ellipse", "at": [x, y], "rx": 40, "ry": 20}
+{"t": "shape", "shape": "polygon", "points": [[x, y], [x, y], [x, y]]}
+{"t": "shape", "shape": "path", "d": "M 0 0 L 10 10"}
+- "tone" is 1 to 5 or "muted". Give two things the same tone only when they are the same kind of thing. A shape also takes "fill", "alpha" and "weight".
+- Anything in the tree and any edge takes "step", a whole number from 0: the figure builds up in that order.
+- A node or a dot takes one "motion": {"kind": "along", "from": "id", "to": "id", "dur": 2, "loop"?: true} carries it between two nodes over that many seconds, {"kind": "swap", "with": "id", "at": 1} trades its place with another, {"kind": "pulse", "period": 1.5} makes it beat. Move something only when the idea is itself a movement."""
+
 ASK_PROMPT = """You are tutoring one learner who is reading a lesson. You are given the course goal, the lesson's topic, the part of the lesson they picked, and their question. Answer that question about that part.
 
 - Plain prose, two to four sentences. No headings, no lists, no markdown, no code fences unless the question is about code.
@@ -142,12 +223,12 @@ Reply shape. SVG only, no other text.
 
 GRAPH_PROMPT = """You map the ideas one lesson teaches. You are given the lesson's topic, objective, the wrong picture it replaces, and its numbered parts. Reply with exactly one JSON object.
 
-- "ideas" are 3 to 14 nodes. A "concept" is a named thing the lesson uses. A "claim" is one statement the lesson asserts, written as a full short sentence in "summary". Exactly one "misconception" node holds the wrong picture, if the lesson names one.
+- "ideas" are 3 to 14 nodes, or up to 30 for a lesson with sublessons. A "concept" is a named thing the lesson uses. A "claim" is one statement the lesson asserts, written as a full short sentence in "summary". Exactly one "misconception" node holds the wrong picture, if the lesson names one.
 - "label" is at most 5 words. "summary" is one sentence in plain words.
-- "parts" lists the zero-based numbers of the parts that state or show the idea. Every idea comes from the lesson; add nothing it does not say.
+- "parts" lists the zero-based numbers of the parts that state or show the idea. For a lesson with sublessons, ideas may come from all sublessons, and part numbers are continuous across the whole lesson. Every idea comes from the lesson; add nothing it does not say.
 - "id" is short lowercase kebab-case, unique.
 - "links" connect ideas. "leads to" is a reasoning step: the from-idea is a reason the to-idea holds. Use "requires", "is a", "part of", "example of" for structure, and "contrasts with" from the claim that replaces the misconception to the misconception.
-- Prefer a few reasoning chains over linking everything to everything. At most 24 links.
+- Prefer a few reasoning chains over linking everything to everything. At most 24 links, or 48 for a lesson with sublessons.
 
 Reply shape. JSON only.
 {"ideas": [{"id": "ttl", "kind": "concept", "label": "...", "summary": "...", "parts": [2]}], "links": [{"from": "ttl", "to": "stale", "relation": "leads to"}]}"""
@@ -289,8 +370,20 @@ def _prior_lines(prior: list[dict]) -> list[str]:
     return lines
 
 
+def _roadmap_messages(goal: str, roadmap: list[dict]) -> list[tuple[str, str]]:
+    said = f"Learner's goal: {goal}\nRoadmap:\n{json.dumps(roadmap, indent=2)}"
+    return [("system", ROADMAP_PROMPT), ("user", said)]
+
+
+async def expand_roadmap(goal: str, roadmap: list[dict]) -> dict:
+    """Expand each roadmap topic into single-topic lessons. Unvalidated: the caller checks the shape."""
+    llm = _llm().bind(response_format={"type": "json_object"})
+    reply = await llm.ainvoke(_roadmap_messages(goal, roadmap))
+    return json.loads(_text(reply.content))
+
+
 def _lesson_messages(
-    goal: str, topic: dict, prior: list[dict] | None = None
+    goal: str, topic: dict, prior: list[dict] | None = None, depth: str = "standard"
 ) -> list[tuple[str, str]]:
     said = f"Learner's goal: {goal}\nTopic: {topic['title']}\nAfter this lesson: {topic['objective']}"
     if topic["known"]:
@@ -298,20 +391,25 @@ def _lesson_messages(
     lines = _prior_lines(prior or [])
     if lines:
         said += "\n" + "\n".join(lines)
-    return [("system", LESSON_PROMPT), ("user", said)]
+    prompt = DEEP_LESSON_PROMPT if depth == "in_depth" else LESSON_PROMPT
+    return [("system", prompt), ("user", said)]
 
 
-async def lesson_turn(goal: str, topic: dict, prior: list[dict] | None = None) -> dict:
+async def lesson_turn(
+    goal: str, topic: dict, prior: list[dict] | None = None, depth: str = "standard"
+) -> dict:
     """Ask for the lesson on one roadmap topic. Unvalidated: the caller checks the shape."""
     llm = _llm().bind(response_format={"type": "json_object"})
-    reply = await llm.ainvoke(_lesson_messages(goal, topic, prior))
+    reply = await llm.ainvoke(_lesson_messages(goal, topic, prior, depth))
     return json.loads(_text(reply.content))
 
 
-async def lesson_turn_stream(goal: str, topic: dict, prior: list[dict] | None = None):
+async def lesson_turn_stream(
+    goal: str, topic: dict, prior: list[dict] | None = None, depth: str = "standard"
+):
     """The same lesson draft as it is written, one text piece at a time. Unvalidated."""
     llm = _llm().bind(response_format={"type": "json_object"})
-    async for chunk in llm.astream(_lesson_messages(goal, topic, prior)):
+    async for chunk in llm.astream(_lesson_messages(goal, topic, prior, depth)):
         yield _text(chunk.content)
 
 
@@ -328,9 +426,21 @@ def _graph_messages(title: str, lesson: dict) -> list[tuple[str, str]]:
         f"Topic: {title}",
         f"Lesson objective: {lesson['objective']}",
         f"The wrong picture it replaces: {lesson['misconception']}",
-        "Parts:",
-        *[f"[{index}] {part['prose']}" for index, part in enumerate(lesson["parts"])],
     ]
+    if lesson.get("sublessons"):
+        lines.append("Sublessons:")
+        number = 0
+        for index, sublesson in enumerate(lesson["sublessons"], start=1):
+            lines.append(f"Sublesson {index}: {sublesson['title']}")
+            lines.append(f"Sublesson objective: {sublesson['objective']}")
+            lines.append(f"Sublesson wrong picture: {sublesson['misconception']}")
+            for part in sublesson["parts"]:
+                lines.append(f"[{number}] {part['prose']}")
+                number += 1
+        lines.append("Parts are numbered continuously across the whole lesson.")
+    else:
+        lines.append("Parts:")
+        lines.extend(f"[{index}] {part['prose']}" for index, part in enumerate(lesson["parts"]))
     return [("system", GRAPH_PROMPT), ("user", "\n".join(lines))]
 
 
@@ -417,4 +527,29 @@ if __name__ == "__main__":
     assert sent[0] == ("system", GRAPH_PROMPT)
     assert "The wrong picture it replaces: A resolver keeps answers forever." in sent[-1][1]
     assert "[0] First." in sent[-1][1] and "[1] Second." in sent[-1][1]
+    assert _lesson_messages("goal", topic, depth="in_depth")[0] == ("system", DEEP_LESSON_PROMPT)
+    assert _lesson_messages("goal", topic)[0] == ("system", LESSON_PROMPT)
+    deep = {
+        "objective": "Explain TTLs.",
+        "misconception": "Answers never expire.",
+        "sublessons": [
+            {
+                "title": "TTL",
+                "objective": "Read a TTL.",
+                "misconception": "A TTL is a size.",
+                "parts": [{"prose": "First."}, {"prose": "Second."}],
+            },
+            {
+                "title": "Expiry",
+                "objective": "Drop expired answers.",
+                "misconception": "Expired answers stay.",
+                "parts": [{"prose": "Third."}, {"prose": "Fourth."}],
+            },
+        ],
+    }
+    deep_sent = _graph_messages("Caching", deep)[-1][1]
+    for text in ("Sublesson 1: TTL", "Sublesson objective: Read a TTL.", "Sublesson wrong picture: A TTL is a size.", "[0] First.", "[1] Second.", "Sublesson 2: Expiry", "[2] Third.", "[3] Fourth.", "numbered continuously"):
+        assert text in deep_sent
+    assert inspect.iscoroutinefunction(expand_roadmap)
+    assert inspect.isasyncgenfunction(lesson_turn_stream)
     print("ok")

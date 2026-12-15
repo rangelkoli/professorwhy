@@ -3,18 +3,21 @@
 import { useAuth } from "@clerk/nextjs";
 import { ArrowDown, ArrowUp, Check, LoaderCircle, Plus, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
 import {
   blockedReason,
+  rowsFrom,
   runs,
   topicsFrom,
   type Answer,
   type Clarify,
   type Conclusion,
   type Confidence,
+  type Depth,
   type Quiz,
   type Reply,
+  type RoadmapTopic,
   type Row,
   type Turn,
 } from "@/lib/probe";
@@ -36,6 +39,49 @@ const PRIMARY = `rounded-full bg-primary px-4 py-2 text-sm font-medium text-prim
 const NUMBER =
   "flex size-6 shrink-0 items-center justify-center rounded-full border border-border text-xs tabular-nums text-muted-foreground";
 const FIELD = `mt-2 w-full rounded-2xl border border-border bg-card px-3 py-2 text-sm transition-colors placeholder:text-muted-foreground/70 focus-visible:border-foreground/25 ${RING}`;
+
+function DepthToggle({
+  value,
+  onChange,
+  disabled = false,
+}: {
+  value: Depth;
+  onChange: (depth: Depth) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Lesson depth"
+      className="inline-flex shrink-0 rounded-full border border-border bg-muted/40 p-0.5 text-xs"
+    >
+      {(
+        [
+          ["standard", "Standard"],
+          ["in_depth", "In depth"],
+        ] as const
+      ).map(([option, label]) => {
+        const on = value === option;
+        return (
+          <button
+            key={option}
+            type="button"
+            aria-pressed={on}
+            disabled={disabled}
+            onClick={() => onChange(option)}
+            className={`rounded-full px-3 py-1 font-medium transition-colors disabled:opacity-60 ${RING} ${
+              on
+                ? "bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 type Probing = {
   kind: "probe";
@@ -121,6 +167,7 @@ function headingFor(phase: Phase): [eyebrow: string, title: string] {
 export function NewProject() {
   const { getToken } = useAuth();
   const [goal, setGoal] = useState("");
+  const [depth, setDepth] = useState<Depth>("standard");
   const [phase, setPhase] = useState<Phase>({ kind: "goal" });
   const [confidence, setConfidence] = useState<Confidence | null>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -226,9 +273,12 @@ export function NewProject() {
                 className="field-sizing-content max-h-[30dvh] min-h-14 w-full resize-none bg-transparent px-3 pt-2 pb-1 font-marker text-base leading-6 outline-none [scrollbar-width:thin] placeholder:text-muted-foreground/70 md:text-sm"
               />
               <div className="flex items-center justify-between gap-2 px-0.5 pb-0.5">
-                <span className="pl-2 text-xs text-muted-foreground/70">
-                  Enter to continue
-                </span>
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 pl-2">
+                  <DepthToggle value={depth} onChange={setDepth} />
+                  <span className="hidden text-xs text-muted-foreground/70 sm:inline">
+                    Enter to continue
+                  </span>
+                </div>
                 <button
                   type="submit"
                   aria-label="Continue"
@@ -239,6 +289,12 @@ export function NewProject() {
                 </button>
               </div>
             </form>
+
+            <p className="mt-2 px-1 text-xs text-muted-foreground">
+              {depth === "in_depth"
+                ? "Splits your roadmap into single-topic lessons, each with a deeper lesson."
+                : "One lesson per roadmap topic."}
+            </p>
 
             <div className="mt-4 flex flex-wrap gap-2">
               {SUGGESTIONS.map((suggestion) => (
@@ -278,6 +334,8 @@ export function NewProject() {
             goal={goal.trim()}
             turns={phase.turns}
             conclusion={phase.conclusion}
+            depth={depth}
+            onDepthChange={setDepth}
             onStartOver={startOver}
           />
         )}
@@ -585,28 +643,84 @@ function Review({
   goal,
   turns,
   conclusion,
+  depth,
+  onDepthChange,
   onStartOver,
 }: {
   goal: string;
   turns: Turn[];
   conclusion: Conclusion;
+  depth: Depth;
+  onDepthChange: (depth: Depth) => void;
   onStartOver: () => void;
 }) {
   const router = useRouter();
   const { getToken } = useAuth();
-  const [rows, setRows] = useState<Row[]>(() =>
-    conclusion.roadmap.map((topic, index) => ({
-      id: `step-${index + 1}`,
-      title: topic.title,
-      body: topic.objective,
-      known: topic.known,
-      requires: topic.requires.map((ref) => `step-${ref + 1}`),
-    })),
-  );
+  const [rows, setRows] = useState<Row[]>(() => rowsFrom(conclusion.roadmap));
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [expanded, setExpanded] = useState<RoadmapTopic[] | null>(null);
+  const [expanding, setExpanding] = useState(false);
+  const [expandError, setExpandError] = useState(false);
+  const expandedRef = useRef<RoadmapTopic[] | null>(null);
+  const expandingRef = useRef(false);
+  const mounted = useRef(true);
   const nextId = useRef(conclusion.roadmap.length + 1);
   const focusAfter = useRef<string | null>(null);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const expand = useCallback(async () => {
+    if (expandedRef.current) {
+      nextId.current = expandedRef.current.length + 1;
+      setRows(rowsFrom(expandedRef.current));
+      return;
+    }
+    if (expandingRef.current) return;
+    expandingRef.current = true;
+    setExpanding(true);
+    setExpandError(false);
+    try {
+      const token = await getToken();
+      const data = await post<{ roadmap: RoadmapTopic[] }>(token, "/api/roadmap/expand", {
+        goal,
+        roadmap: conclusion.roadmap,
+      });
+      expandedRef.current = data.roadmap;
+      if (mounted.current) {
+        setExpanded(data.roadmap);
+        nextId.current = data.roadmap.length + 1;
+        setRows(rowsFrom(data.roadmap));
+      }
+    } catch {
+      if (mounted.current) setExpandError(true);
+    } finally {
+      expandingRef.current = false;
+      if (mounted.current) setExpanding(false);
+    }
+  }, [getToken, goal, conclusion.roadmap]);
+
+  useEffect(() => {
+    if (depth === "in_depth" && !expandedRef.current) void expand();
+  }, [depth, expand]);
+
+  function changeDepth(next: Depth) {
+    if (next === depth || expanding || saving) return;
+    setExpandError(false);
+    onDepthChange(next);
+    if (next === "standard") {
+      nextId.current = conclusion.roadmap.length + 1;
+      setRows(rowsFrom(conclusion.roadmap));
+    } else if (expandedRef.current) {
+      nextId.current = expandedRef.current.length + 1;
+      setRows(rowsFrom(expandedRef.current));
+    }
+  }
 
   useEffect(() => {
     if (!focusAfter.current) return;
@@ -654,6 +768,7 @@ function Review({
       const project = await post<{ id: string }>(await getToken(), "/api/projects", {
         title: conclusion.title,
         goal,
+        depth,
         roadmap: topicsFrom(rows),
         diagnostic: { summary: conclusion.summary, strands: conclusion.strands, turns },
       });
@@ -666,6 +781,8 @@ function Review({
   }
 
   const blocked = blockedReason(rows);
+  const waiting = depth === "in_depth" && expanded === null;
+  const startBlocked = blocked !== null || saving || expanding || waiting;
 
   return (
     <>
@@ -690,10 +807,32 @@ function Review({
         ))}
       </dl>
 
-      <h2 className="mt-8 text-sm font-medium">Your roadmap</h2>
+      <div className="mt-8 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-medium">Your roadmap</h2>
+        <DepthToggle value={depth} onChange={changeDepth} disabled={expanding || saving} />
+      </div>
       <p className="mt-2 text-pretty text-sm text-muted-foreground">
-        This is the path, in order. Rename, reorder, remove, or add topics.
+        {depth === "in_depth"
+          ? "Each topic is one focused lesson. Rename, reorder, remove, or add topics."
+          : "This is the path, in order. Rename, reorder, remove, or add topics."}
       </p>
+      <p className="mt-1 text-xs text-muted-foreground">Changing depth replaces edits to this list.</p>
+      {waiting && !expandError ? (
+        <p role="status" className="mt-4 flex items-center gap-2 text-sm text-muted-foreground">
+          <LoaderCircle aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
+          Expanding your roadmap into single-topic lessons…
+        </p>
+      ) : waiting && expandError ? (
+        <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+          <p role="alert" className="text-destructive">
+            Could not expand the roadmap.
+          </p>
+          <button type="button" onClick={() => void expand()} className={TEXT_BUTTON}>
+            Try again
+          </button>
+        </div>
+      ) : (
+        <>
       <ol className="mt-4">
         {rows.map((row, index) => {
           const name = row.title.trim() || `topic ${index + 1}`;
@@ -827,6 +966,8 @@ function Review({
           Add topic
         </button>
       </div>
+        </>
+      )}
 
       <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
         <button type="button" onClick={onStartOver} className={`text-sm ${TEXT_BUTTON}`}>
@@ -834,7 +975,7 @@ function Review({
         </button>
         <button
           type="button"
-          disabled={blocked !== null || saving}
+          disabled={startBlocked}
           aria-describedby={blocked ? "start-hint" : undefined}
           onClick={() => void save()}
           className={PRIMARY}

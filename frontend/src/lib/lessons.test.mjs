@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { askLessonStream, draftLessonStream, readDraft, suggestions } from "./lessons.ts";
+import {
+  askLessonStream,
+  draftLessonStream,
+  draftSectionIndex,
+  readDraft,
+  sectionsOf,
+  suggestions,
+} from "./lessons.ts";
 
 const lesson = {
   objective: "You will be able to trace a name.",
@@ -79,6 +86,106 @@ test("any split point reads the same values the whole text does", () => {
     for (const check of draft.check) assert.equal(typeof check.question, "string");
   }
   assert.deepEqual(readDraft(text), lesson);
+});
+
+const deep = {
+  objective: "Trace a name end to end.",
+  misconception: "That one server knows the whole answer.",
+  sublessons: [
+    {
+      title: "The browser asks",
+      objective: "Name the first hop.",
+      misconception: "The browser already knows the address.",
+      parts: [
+        { prose: "Typing a name gives the browser nothing it can connect to." },
+        { prose: "The resolver asks the root.", teachBack: "Say what the root returns." },
+      ],
+      check: [
+        {
+          question: "Who does the browser ask first?",
+          options: ["Resolver", "Root", "TLD", "Site"],
+          explanation: "The resolver.",
+          answer: 0,
+        },
+      ],
+    },
+    {
+      title: "Caching the answer",
+      objective: "Explain a TTL.",
+      misconception: "That the answer stays forever.",
+      parts: [{ prose: "The answer comes back with a time to live." }],
+      check: [],
+    },
+  ],
+};
+const deepText = JSON.stringify(deep);
+
+test("a deep lesson reads its sublessons", () => {
+  const draft = readDraft(deepText);
+  assert.equal(draft.objective, deep.objective);
+  assert.equal(draft.misconception, deep.misconception);
+  assert.deepEqual(draft.sublessons, deep.sublessons);
+});
+
+test("an unfinished sublesson streams its finished fields and parts", () => {
+  const firstPartEnd = deepText.indexOf('connect to."') + 'connect to."'.length;
+  const cut = deepText.indexOf("}", firstPartEnd) + 1;
+  const draft = readDraft(deepText.slice(0, cut));
+
+  assert.equal(draft.sublessons.length, 1);
+  assert.equal(draft.sublessons[0].title, deep.sublessons[0].title);
+  assert.equal(draft.sublessons[0].objective, deep.sublessons[0].objective);
+  assert.equal(draft.sublessons[0].parts.length, 1);
+  assert.equal(draft.sublessons[0].parts[0].prose, deep.sublessons[0].parts[0].prose);
+  assert.deepEqual(draft.sublessons[0].check, []);
+});
+
+test("the next sublesson appears as soon as its object starts", () => {
+  const titleEnd = deepText.indexOf('"Caching the answer"') + '"Caching the answer"'.length;
+  const draft = readDraft(deepText.slice(0, titleEnd));
+
+  assert.equal(draft.sublessons.length, 2);
+  assert.deepEqual(draft.sublessons[0], deep.sublessons[0]);
+  assert.equal(draft.sublessons[1].title, deep.sublessons[1].title);
+  assert.deepEqual(draft.sublessons[1].parts, []);
+});
+
+test("a half-written newest sublesson keeps the previous sublesson active", () => {
+  const titleEnd = deepText.indexOf('"Caching the answer"') + '"Caching the answer"'.length;
+  const sections = sectionsOf(readDraft(deepText.slice(0, titleEnd)));
+
+  assert.equal(sections.length, 2);
+  assert.equal(sections[1].title, "Caching the answer");
+  assert.deepEqual(sections[1].parts, []);
+  assert.equal(sections[1].objective, "");
+  assert.equal(sections[1].misconception, "");
+  assert.equal(draftSectionIndex(sections), 0);
+});
+
+test("an empty sublessons array yields no sections instead of a standard lesson", () => {
+  const draft = readDraft('{"objective":"Top","parts":[{"prose":"x"}],"sublessons":[');
+
+  assert.deepEqual(draft.sublessons, []);
+  assert.deepEqual(sectionsOf(draft), []);
+});
+
+test("any split point of a deep lesson never loses sublessons or parts", () => {
+  let seenSublessons = 0;
+  let seenParts = 0;
+  for (let cut = 0; cut <= deepText.length; cut++) {
+    const draft = readDraft(deepText.slice(0, cut));
+    const sublessons = draft.sublessons ?? [];
+    assert.ok(sublessons.length >= seenSublessons, `sublessons went backwards at ${cut}`);
+    seenSublessons = sublessons.length;
+    const parts = (sublessons[0]?.parts ?? []).length;
+    assert.ok(parts >= seenParts, `parts went backwards at ${cut}`);
+    seenParts = parts;
+    for (const sub of sublessons) {
+      for (const part of sub.parts ?? []) assert.equal(typeof part.prose, "string");
+      for (const check of sub.check ?? []) assert.equal(typeof check.question, "string");
+    }
+  }
+  assert.deepEqual(readDraft(deepText).sublessons, deep.sublessons);
 });
 
 const delta = (written) => `event: delta\ndata: ${JSON.stringify({ text: written })}\n\n`;

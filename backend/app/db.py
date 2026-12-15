@@ -101,6 +101,10 @@ async def migrate():
             ADD COLUMN IF NOT EXISTS logo text
             """)
         await conn.execute("""
+            ALTER TABLE projects
+            ADD COLUMN IF NOT EXISTS depth text NOT NULL DEFAULT 'standard'
+            """)
+        await conn.execute("""
             CREATE INDEX IF NOT EXISTS projects_user_id_id_idx
             ON projects (user_id, id)
             """)
@@ -122,26 +126,38 @@ async def history(user_id: str) -> list[dict]:
 async def projects(user_id: str) -> list[dict]:
     async with database() as conn:
         rows = await conn.execute(
-            "SELECT id, title, goal, roadmap, logo FROM projects WHERE user_id = %s ORDER BY id",
+            "SELECT id, title, goal, roadmap, logo, depth FROM projects WHERE user_id = %s ORDER BY id",
             (user_id,),
         )
         return [
-            {"id": str(row[0]), "title": row[1], "goal": row[2], "topics": row[3], "logo": row[4]}
+            {
+                "id": str(row[0]),
+                "title": row[1],
+                "goal": row[2],
+                "topics": row[3],
+                "logo": row[4],
+                "depth": row[5],
+            }
             for row in await rows.fetchall()
         ]
 
 
 async def add_project(
-    user_id: str, title: str, goal: str, roadmap: list[dict], diagnostic: dict
+    user_id: str,
+    title: str,
+    goal: str,
+    roadmap: list[dict],
+    diagnostic: dict,
+    depth: str = "standard",
 ) -> int:
     """Always inserts: a user can hold several projects with the same title."""
     async with database() as conn:
         inserted = await conn.execute(
             """
-            INSERT INTO projects (user_id, title, goal, roadmap, diagnostic)
-            VALUES (%s, %s, %s, %s, %s) RETURNING id
+            INSERT INTO projects (user_id, title, goal, roadmap, diagnostic, depth)
+            VALUES (%s, %s, %s, %s, %s, %s) RETURNING id
             """,
-            (user_id, title, goal, Jsonb(roadmap), Jsonb(diagnostic)),
+            (user_id, title, goal, Jsonb(roadmap), Jsonb(diagnostic), depth),
         )
         project_id, = await inserted.fetchone()
         return project_id
@@ -150,7 +166,7 @@ async def add_project(
 async def project(user_id: str, project_id: int) -> dict | None:
     async with database() as conn:
         rows = await conn.execute(
-            "SELECT id, title, goal, roadmap, logo FROM projects WHERE user_id = %s AND id = %s",
+            "SELECT id, title, goal, roadmap, logo, depth FROM projects WHERE user_id = %s AND id = %s",
             (user_id, project_id),
         )
         row = await rows.fetchone()
@@ -162,6 +178,7 @@ async def project(user_id: str, project_id: int) -> dict | None:
             "goal": row[2],
             "topics": row[3],
             "logo": row[4],
+            "depth": row[5],
         }
 
 
@@ -187,11 +204,37 @@ async def topic_ids(user_id: str, project_id: int) -> list[str] | None:
         return row and [topic.get("id") for topic in row[0]]
 
 
+async def complete_topic(user_id: str, project_id: int, topic_id: str) -> list[dict] | None:
+    """The roadmap after marking the topic done, or None when the project or topic is missing."""
+    async with database() as conn, conn.transaction():
+        rows = await conn.execute(
+            "SELECT roadmap FROM projects WHERE user_id = %s AND id = %s FOR UPDATE",
+            (user_id, project_id),
+        )
+        row = await rows.fetchone()
+        if row is None:
+            return None
+        roadmap = [dict(topic) for topic in row[0]]
+        target = next((topic for topic in roadmap if topic.get("id") == topic_id), None)
+        if target is None:
+            return None
+        target["status"] = "done"
+        if not any(topic.get("status") == "current" for topic in roadmap):
+            upcoming = next((topic for topic in roadmap if topic.get("status") != "done"), None)
+            if upcoming is not None:
+                upcoming["status"] = "current"
+        await conn.execute(
+            "UPDATE projects SET roadmap = %s WHERE user_id = %s AND id = %s",
+            (Jsonb(roadmap), user_id, project_id),
+        )
+        return roadmap
+
+
 async def course(user_id: str, project_id: int) -> dict | None:
     async with database() as conn:
         rows = await conn.execute(
             """
-            SELECT roadmap, graphs, ARRAY(SELECT jsonb_object_keys(lessons))
+            SELECT roadmap, graphs, ARRAY(SELECT jsonb_object_keys(lessons)), depth
             FROM projects WHERE user_id = %s AND id = %s
             """,
             (user_id, project_id),
@@ -199,7 +242,7 @@ async def course(user_id: str, project_id: int) -> dict | None:
         row = await rows.fetchone()
         if row is None:
             return None
-        return {"topics": row[0], "graphs": row[1], "taught": row[2]}
+        return {"topics": row[0], "graphs": row[1], "taught": row[2], "depth": row[3]}
 
 
 async def read_lesson(user_id: str, project_id: int, topic_id: str) -> dict | None:

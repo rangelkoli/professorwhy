@@ -170,7 +170,7 @@ export function graphFrom(value: unknown): TopicGraph {
   if (!isRecord(value) || !Array.isArray(value.ideas) || !Array.isArray(value.links)) {
     throw new Error("Invalid graph");
   }
-  if (value.ideas.length < 3 || value.ideas.length > 14 || value.links.length > 24) {
+  if (value.ideas.length < 3 || value.ideas.length > 30 || value.links.length > 48) {
     throw new Error("Invalid graph size");
   }
   const ideas = value.ideas.map((idea) => {

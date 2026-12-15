@@ -2,7 +2,26 @@ import type { Scene } from "@/lib/scene";
 
 export type LessonPart = { prose: string; scene?: Scene; teachBack?: string };
 export type LessonCheck = { question: string; options: string[]; explanation: string; answer: number };
+export type Sublesson = {
+  title: string;
+  objective: string;
+  misconception: string;
+  parts: LessonPart[];
+  check: LessonCheck[];
+};
 export type Lesson = {
+  objective: string;
+  misconception: string;
+  parts?: LessonPart[];
+  check?: LessonCheck[];
+  sublessons?: Sublesson[];
+  next?: string[];
+};
+
+export type LessonTopic = { title: string; objective: string; known: boolean };
+
+export type LessonSection = {
+  title?: string;
   objective: string;
   misconception: string;
   parts: LessonPart[];
@@ -10,16 +29,61 @@ export type Lesson = {
   next?: string[];
 };
 
-export type LessonTopic = { title: string; objective: string; known: boolean };
+export type DraftSublesson = {
+  title?: string;
+  objective?: string;
+  misconception?: string;
+  parts?: LessonPart[];
+  check?: LessonCheck[];
+};
 
 /** The lesson as far as it has been written: only values the model has finished. */
 export type LessonDraft = {
   objective?: string;
   misconception?: string;
-  parts: LessonPart[];
-  check: LessonCheck[];
+  parts?: LessonPart[];
+  check?: LessonCheck[];
+  sublessons?: DraftSublesson[];
   next?: string[];
 };
+
+export function isDeep(lesson: { sublessons?: unknown[] }): boolean {
+  return Boolean(lesson.sublessons?.length);
+}
+
+/** A standard lesson is one section; a deep lesson is one section per sublesson. */
+export function sectionsOf(lesson: Lesson | LessonDraft): LessonSection[] {
+  if (Array.isArray(lesson.sublessons)) {
+    return lesson.sublessons.map((sub) => ({
+      title: sub.title,
+      objective: sub.objective ?? "",
+      misconception: sub.misconception ?? "",
+      parts: sub.parts ?? [],
+      check: sub.check ?? [],
+      next: lesson.next,
+    }));
+  }
+  return [
+    {
+      objective: lesson.objective ?? "",
+      misconception: lesson.misconception ?? "",
+      parts: lesson.parts ?? [],
+      check: lesson.check ?? [],
+      next: lesson.next,
+    },
+  ];
+}
+
+export function hasCards(section: LessonSection): boolean {
+  return Boolean(section.objective || section.misconception) || section.parts.length > 0;
+}
+
+export function draftSectionIndex(sections: LessonSection[]): number {
+  for (let index = sections.length - 1; index >= 0; index--) {
+    if (hasCards(sections[index])) return index;
+  }
+  return 0;
+}
 
 /** Questions the lesson leaves the learner wanting to ask. Lessons stored before they existed get these. */
 export function suggestions(lesson: { next?: string[] }, title: string): string[] {
@@ -91,6 +155,49 @@ function elements<T>(text: string, start: number, end: number): T[] {
   return items;
 }
 
+function readSublesson(text: string, start: number, end: number): DraftSublesson {
+  const sub: DraftSublesson = { parts: [], check: [] };
+  let i = skipSpace(text, start + 1);
+  while (i < end && text[i] === '"') {
+    const keyEnd = valueEnd(text, i);
+    if (keyEnd < 0) break;
+    const key = parsed<string>(text, i, keyEnd);
+    i = skipSpace(text, keyEnd);
+    if (text[i] !== ":" || key === undefined) break;
+    i = skipSpace(text, i + 1);
+    const itemEnd = valueEnd(text, i);
+    if (key === "parts" || key === "check") {
+      if (text[i] === "[") {
+        const items = elements(text, i, itemEnd < 0 ? end : itemEnd);
+        if (key === "parts") sub.parts = items as LessonPart[];
+        else sub.check = items as LessonCheck[];
+      }
+    } else if (itemEnd >= 0 && (key === "title" || key === "objective" || key === "misconception")) {
+      const value = parsed<string>(text, i, itemEnd);
+      if (typeof value === "string") sub[key] = value;
+    }
+    if (itemEnd < 0) break;
+    i = skipSpace(text, itemEnd);
+    if (text[i] !== ",") break;
+    i = skipSpace(text, i + 1);
+  }
+  return sub;
+}
+
+/** Finished sublessons plus the one still being written, with its finished parts and checks. */
+function sublessonsIn(text: string, start: number, end: number): DraftSublesson[] {
+  const items: DraftSublesson[] = [];
+  for (let i = skipSpace(text, start + 1); i < end && text[i] === "{"; ) {
+    const itemEnd = valueEnd(text, i);
+    items.push(readSublesson(text, i, itemEnd < 0 ? end : Math.min(itemEnd, end)));
+    if (itemEnd < 0) break;
+    i = skipSpace(text, itemEnd);
+    if (text[i] !== ",") break;
+    i = skipSpace(text, i + 1);
+  }
+  return items;
+}
+
 /**
  * Reads a lesson out of the text written so far. Only finished values count: a string once its quote
  * closes, a part or check once its closing brace arrives. Safe to call at any split point.
@@ -114,6 +221,10 @@ export function readDraft(text: string): LessonDraft {
         const items = elements(text, i, end < 0 ? text.length : end);
         if (key === "parts") draft.parts = items as LessonPart[];
         else draft.check = items as LessonCheck[];
+      }
+    } else if (key === "sublessons") {
+      if (text[i] === "[") {
+        draft.sublessons = sublessonsIn(text, i, end < 0 ? text.length : end);
       }
     } else if (end >= 0 && (key === "objective" || key === "misconception")) {
       const value = parsed<string>(text, i, end);
@@ -216,6 +327,14 @@ export async function draftLessonStream(
       handlers.onError(error instanceof Error ? error.message : "Request failed");
     }
   }
+}
+
+export async function completeTopic(token: string, projectId: string, topicId: string): Promise<void> {
+  const res = await fetch(
+    `${API_URL}/api/projects/${projectId}/topics/${encodeURIComponent(topicId)}/complete`,
+    { method: "POST", headers: auth(token) },
+  );
+  if (!res.ok) throw new Error(`Could not complete this topic (${res.status})`);
 }
 
 export type AskBody = {

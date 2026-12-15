@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -8,6 +9,7 @@ from xml.etree import ElementTree
 
 from agent import (
     ask_turn_stream,
+    expand_roadmap,
     graph_turn,
     lesson_turn,
     lesson_turn_stream,
@@ -29,7 +31,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from starlette.background import BackgroundTask
 
 from app import db
 from app.auth import require_auth
@@ -95,12 +96,16 @@ def chained(topics: list[Topic], strict: bool = False) -> list[Topic]:
     return out
 
 
+Depth = Literal["standard", "in_depth"]
+
+
 class Project(BaseModel):
     id: str
     title: str
     goal: str = ""
     topics: list[Topic]
     logo: str | None = None
+    depth: Depth = "standard"
 
     @field_validator("topics")
     @classmethod
@@ -195,16 +200,76 @@ class Conclusion(BaseModel):
     @field_validator("roadmap")
     @classmethod
     def linked(cls, roadmap: list[DraftTopic]) -> list[DraftTopic]:
-        for index, topic in enumerate(roadmap):
-            if topic.requires is not None and all(0 <= ref < index for ref in topic.requires):
-                topic.requires = sorted(set(topic.requires))
-            else:
-                topic.requires = [index - 1] if index else []
-        return roadmap
+        return link_roadmap(roadmap)
 
     def untested(self) -> "Conclusion":
         roadmap = [topic.model_copy(update={"known": False}) for topic in self.roadmap]
         return self.model_copy(update={"roadmap": roadmap})
+
+
+def link_roadmap(roadmap: list[DraftTopic]) -> list[DraftTopic]:
+    for index, topic in enumerate(roadmap):
+        if topic.requires is not None and all(0 <= ref < index for ref in topic.requires):
+            topic.requires = sorted(set(topic.requires))
+        else:
+            topic.requires = [index - 1] if index else []
+    return roadmap
+
+
+def leaves_something_to_learn(roadmap: list[DraftTopic]) -> list[DraftTopic]:
+    if all(topic.known for topic in roadmap):
+        raise ValueError("at least one topic must not be known")
+    return roadmap
+
+
+class RoadmapRequest(BaseModel):
+    goal: Sentence
+    roadmap: Annotated[list[DraftTopic], Field(min_length=1, max_length=50)]
+
+
+class ExpandedTopic(DraftTopic):
+    from_: Annotated[int, Field(alias="from")]
+
+    @field_validator("from_", mode="before")
+    @classmethod
+    def integer_from(cls, value):
+        if type(value) is not int:
+            raise ValueError("from must be an integer")
+        return value
+
+
+class DraftExpansion(BaseModel):
+    roadmap: Annotated[list[ExpandedTopic], Field(min_length=1, max_length=500)]
+
+
+class ExpandedRoadmap(BaseModel):
+    roadmap: Annotated[list[DraftTopic], Field(min_length=1, max_length=500)]
+
+    @field_validator("roadmap")
+    @classmethod
+    def leaves_something_to_learn(cls, roadmap: list[DraftTopic]) -> list[DraftTopic]:
+        return leaves_something_to_learn(roadmap)
+
+    @field_validator("roadmap")
+    @classmethod
+    def linked(cls, roadmap: list[DraftTopic]) -> list[DraftTopic]:
+        return link_roadmap(roadmap)
+
+
+def expand_known(expansion: DraftExpansion, base: list[DraftTopic]) -> ExpandedRoadmap:
+    if {topic.from_ for topic in expansion.roadmap} != set(range(len(base))):
+        raise ValueError("expansion must cover every base topic")
+    roadmap = []
+    for topic in expansion.roadmap:
+        roadmap.append(
+            DraftTopic(
+                title=topic.title,
+                objective=topic.objective,
+                known=base[topic.from_].known,
+                requires=topic.requires,
+            )
+        )
+    return ExpandedRoadmap(roadmap=roadmap)
 
 
 Reply = Annotated[Clarify | Quiz | Conclusion, Field(discriminator="kind")]
@@ -278,8 +343,9 @@ class Diagnostic(BaseModel):
 class ProjectCreate(BaseModel):
     title: Title
     goal: Sentence = ""
-    roadmap: Annotated[list[Topic], Field(min_length=1, max_length=50)]
+    roadmap: Annotated[list[Topic], Field(min_length=1, max_length=500)]
     diagnostic: Diagnostic | None = None
+    depth: Depth = "standard"
 
     @field_validator("roadmap")
     @classmethod
@@ -492,15 +558,52 @@ class LessonPart(BaseModel):
 LessonCheck = MultipleChoice
 
 
-class Lesson(BaseModel):
+class Sublesson(BaseModel):
+    title: Title
     objective: Sentence
     misconception: Sentence
     parts: Annotated[list[LessonPart], Field(min_length=4, max_length=8)]
     check: Annotated[list[LessonCheck], Field(min_length=2, max_length=3)]
+
+
+class Lesson(BaseModel):
+    objective: Sentence
+    misconception: Sentence
+    parts: Annotated[list[LessonPart], Field(min_length=4, max_length=8)] | None = None
+    check: Annotated[list[LessonCheck], Field(min_length=2, max_length=3)] | None = None
+    sublessons: Annotated[list[Sublesson], Field(min_length=2, max_length=5)] | None = None
     # Lessons stored before the closing suggestions existed have none, so this stays optional.
     next: Annotated[list[Sentence], Field(min_length=2, max_length=3)] | None = None
 
+    @model_validator(mode="after")
+    def one_shape(self) -> Self:
+        standard = self.parts is not None and self.check is not None and self.sublessons is None
+        deep = self.parts is None and self.check is None and self.sublessons is not None
+        if not (standard or deep):
+            raise ValueError("a lesson has either parts and check, or sublessons")
+        return self
+
+    @property
+    def deep(self) -> bool:
+        return self.sublessons is not None
+
+    def flat_parts(self) -> list[LessonPart]:
+        if self.sublessons is not None:
+            return [part for sublesson in self.sublessons for part in sublesson.parts]
+        return self.parts or []
+
     def shuffled(self) -> Self:
+        if self.sublessons is not None:
+            return self.model_copy(
+                update={
+                    "sublessons": [
+                        sublesson.model_copy(
+                            update={"check": [check.shuffled() for check in sublesson.check]}
+                        )
+                        for sublesson in self.sublessons
+                    ]
+                }
+            )
         return self.model_copy(update={"check": [check.shuffled() for check in self.check]})
 
     def stored(self) -> dict:
@@ -511,7 +614,8 @@ class Lesson(BaseModel):
 NodeId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Relation = Literal["leads to", "requires", "is a", "part of", "example of", "contrasts with"]
-MAX_IDEAS, MAX_LINKS = 14, 24
+STANDARD_IDEAS, STANDARD_LINKS = 14, 24
+MAX_IDEAS, MAX_LINKS = 30, 48
 
 
 class Idea(BaseModel):
@@ -519,7 +623,7 @@ class Idea(BaseModel):
     kind: Literal["concept", "claim", "misconception"]
     label: Label
     summary: Sentence
-    parts: Annotated[list[Annotated[int, Field(ge=0)]], Field(max_length=8)] = []
+    parts: Annotated[list[Annotated[int, Field(ge=0)]], Field(max_length=30)] = []
 
 
 class Link(BaseModel):
@@ -550,7 +654,12 @@ class TopicGraph(BaseModel):
             seen.add((link.from_, link.to))
         return self
 
-    def fits(self, parts: int) -> Self:
+    def fits(self, parts: int, deep: bool = False) -> Self:
+        max_ideas, max_links = (MAX_IDEAS, MAX_LINKS) if deep else (STANDARD_IDEAS, STANDARD_LINKS)
+        if len(self.ideas) > max_ideas:
+            raise ValueError(f"at most {max_ideas} ideas")
+        if len(self.links) > max_links:
+            raise ValueError(f"at most {max_links} links")
         if any(index >= parts for idea in self.ideas for index in idea.parts):
             raise ValueError("idea references a missing part")
         return self
@@ -676,14 +785,32 @@ async def get_projects(response: Response, user_id: str = Depends(chat_owner)) -
 
 
 @app.post("/api/projects")
-async def create_project(req: ProjectCreate, user_id: str = Depends(chat_owner)) -> Project:
+async def create_project(
+    req: ProjectCreate, background_tasks: BackgroundTasks, user_id: str = Depends(chat_owner)
+) -> Project:
     project_id = await db.add_project(
         user_id,
         req.title,
         req.goal,
         [t.model_dump() for t in req.roadmap],
         req.diagnostic.model_dump() if req.diagnostic else {},
+        req.depth,
     )
+    project = await db.project(user_id, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    start = next((i for i, topic in enumerate(req.roadmap) if topic.status != "done"), 0)
+    schedule_prefetch(background_tasks, user_id, project_id, start)
+    return Project.model_validate(project)
+
+
+@app.post("/api/projects/{project_id}/topics/{topic_id}/complete")
+async def complete_topic(project_id: int, topic_id: str, user_id: str = Depends(chat_owner)) -> Project:
+    roadmap = await db.complete_topic(user_id, project_id, topic_id)
+    if roadmap is None:
+        if await db.topic_ids(user_id, project_id) is None:
+            raise HTTPException(status_code=404, detail="No such project")
+        raise HTTPException(status_code=404, detail="No such topic")
     project = await db.project(user_id, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="No such project")
@@ -701,6 +828,17 @@ def log_unusable(what: str, exc: Exception) -> None:
         )
     else:
         logger.warning("%s reply failed: %s", what, type(exc).__name__)
+
+
+def matches_depth(lesson: Lesson, depth: str) -> bool:
+    return lesson.deep == (depth == "in_depth")
+
+
+def usable_lesson(reply, depth: str) -> Lesson:
+    lesson = Lesson.model_validate(reply)
+    if not matches_depth(lesson, depth):
+        raise ValueError("lesson shape does not match project depth")
+    return lesson
 
 
 LOGO_CAP = 20_000
@@ -773,14 +911,38 @@ async def probe(req: ProbeRequest, user_id: str = Depends(chat_owner)) -> Reply:
     raise HTTPException(status_code=502, detail="Could not draft a diagnostic")
 
 
+@app.post("/api/roadmap/expand")
+async def expand_roadmap_route(req: RoadmapRequest, user_id: str = Depends(chat_owner)) -> ExpandedRoadmap:
+    roadmap = [topic.model_dump(exclude_none=True) for topic in req.roadmap]
+    for _ in range(2):
+        try:
+            expanded = expand_known(
+                DraftExpansion.model_validate(await expand_roadmap(req.goal, roadmap)),
+                req.roadmap,
+            )
+        except Exception as exc:
+            log_unusable("Roadmap", exc)
+        else:
+            return expanded
+    raise HTTPException(status_code=502, detail="Could not expand this roadmap")
+
+
 @app.get("/api/projects/{project_id}/lessons/{topic_id}", response_model_exclude_none=True)
 async def get_lesson(
-    project_id: int, topic_id: str, response: Response, user_id: str = Depends(chat_owner)
+    project_id: int,
+    topic_id: str,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    user_id: str = Depends(chat_owner),
 ) -> Lesson:
     lesson = await db.read_lesson(user_id, project_id, topic_id)
     if lesson is None:
         raise HTTPException(status_code=404, detail="No lesson for this topic")
+    index = topic_index(await db.course(user_id, project_id), topic_id)
     response.headers["Cache-Control"] = "no-store"
+    background_tasks.add_task(quiet_graph, user_id, project_id, topic_id)
+    if index is not None:
+        schedule_prefetch(background_tasks, user_id, project_id, index + 1, PREFETCH_AHEAD)
     return Lesson.model_validate(lesson)
 
 
@@ -804,7 +966,7 @@ async def ensure_graph(user_id: str, project_id: int, topic_id: str) -> TopicGra
         try:
             graph = TopicGraph.model_validate(
                 await graph_turn(title, lesson.stored())
-            ).fits(len(lesson.parts))
+            ).fits(len(lesson.flat_parts()), lesson.deep)
         except Exception as exc:
             log_unusable("Graph", exc)
             continue
@@ -838,6 +1000,155 @@ async def get_graph(
     return graph
 
 
+PREFETCH_AHEAD = 2
+_prefetch_pending: dict[tuple[str, int], set[int]] = {}
+_inflight: dict[tuple[str, int, str], tuple[asyncio.AbstractEventLoop, asyncio.Future]] = {}
+
+
+def _active_inflight(key: tuple[str, int, str]) -> asyncio.Future | None:
+    entry = _inflight.get(key)
+    if entry is None:
+        return None
+    loop, future = entry
+    if loop is not asyncio.get_running_loop():
+        _inflight.pop(key, None)
+        return None
+    if future.done():
+        _inflight.pop(key, None)
+        return None
+    return future
+
+
+def _claim_inflight(key: tuple[str, int, str]) -> tuple[asyncio.Future, bool]:
+    future = _active_inflight(key)
+    if future is not None:
+        return future, False
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+    _inflight[key] = (loop, future)
+    return future, True
+
+
+def _settle_inflight(key: tuple[str, int, str], future: asyncio.Future, result=None) -> None:
+    entry = _inflight.get(key)
+    if entry is not None and entry[1] is future:
+        _inflight.pop(key, None)
+    if not future.done():
+        future.set_result(result)
+
+
+async def _await_inflight(future: asyncio.Future) -> None:
+    try:
+        await asyncio.shield(future)
+    except Exception:
+        pass
+
+
+STREAM_KEEPALIVE = 10
+
+
+async def _await_inflight_keepalive(future: asyncio.Future):
+    while not future.done():
+        _, pending = await asyncio.wait({future}, timeout=STREAM_KEEPALIVE)
+        if pending:
+            yield ": keepalive\n\n"
+    try:
+        future.result()
+    except (Exception, asyncio.CancelledError):
+        pass
+
+
+def schedule_prefetch(
+    tasks: BackgroundTasks, user_id: str, project_id: int, start: int, count: int = PREFETCH_AHEAD + 1
+) -> None:
+    tasks.add_task(prefetch, user_id, project_id, start, count)
+
+
+def lesson_topic(topic: dict) -> dict:
+    return {
+        "title": topic["title"],
+        "objective": topic.get("body") or topic["title"],
+        "known": topic.get("status") == "done",
+    }
+
+
+def topic_index(course: dict | None, topic_id: str) -> int | None:
+    if course is None:
+        return None
+    ids = [topic["id"] for topic in course["topics"]]
+    return ids.index(topic_id) if topic_id in ids else None
+
+
+async def prefetch_topic(user_id: str, project_id: int, index: int) -> None:
+    course = await db.course(user_id, project_id)
+    if course is None or index >= len(course["topics"]):
+        return
+    topic = course["topics"][index]
+    topic_id = topic["id"]
+    if await db.read_lesson(user_id, project_id, topic_id) is not None:
+        await quiet_graph(user_id, project_id, topic_id)
+        return
+    key = (user_id, project_id, topic_id)
+    future, owner = _claim_inflight(key)
+    if not owner:
+        await _await_inflight(future)
+        if await db.read_lesson(user_id, project_id, topic_id) is not None:
+            await quiet_graph(user_id, project_id, topic_id)
+        return
+    try:
+        project = await db.project(user_id, project_id)
+        if project is None:
+            return
+        prior = prior_knowledge(course, topic_id)
+        depth = course.get("depth", "standard")
+        for _ in range(2):
+            try:
+                drafted = usable_lesson(
+                    await lesson_turn(
+                        project["goal"] or project["title"],
+                        lesson_topic(topic),
+                        prior,
+                        depth,
+                    ),
+                    depth,
+                )
+            except Exception as exc:
+                log_unusable("Lesson", exc)
+                continue
+            break
+        else:
+            return
+        stored = await db.write_lesson(user_id, project_id, topic_id, drafted.shuffled().stored())
+        if stored is None:
+            return
+        _settle_inflight(key, future, stored)
+        await quiet_graph(user_id, project_id, topic_id)
+    finally:
+        _settle_inflight(key, future)
+
+
+async def prefetch(
+    user_id: str, project_id: int, start: int, count: int = PREFETCH_AHEAD + 1
+) -> None:
+    key = (user_id, project_id)
+    indices = set(range(start, start + count))
+    pending = _prefetch_pending.get(key)
+    if pending is not None:
+        pending.update(indices)
+        return
+    pending = _prefetch_pending[key] = indices
+    try:
+        while pending:
+            index = min(pending)
+            pending.discard(index)
+            try:
+                await prefetch_topic(user_id, project_id, index)
+            except Exception as exc:
+                logger.warning("Prefetch failed: %s", type(exc).__name__)
+    finally:
+        _prefetch_pending.pop(key, None)
+
+
 @app.post("/api/lessons", response_model_exclude_none=True)
 async def draft_lesson(
     req: LessonRequest, background_tasks: BackgroundTasks, user_id: str = Depends(chat_owner)
@@ -845,30 +1156,56 @@ async def draft_lesson(
     lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
     if lesson is not None:
         background_tasks.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
+        index = topic_index(await db.course(user_id, req.project_id), req.topic_id)
+        if index is not None:
+            schedule_prefetch(background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD)
         return Lesson.model_validate(lesson)
     course = await db.course(user_id, req.project_id)
     if course is None:
         raise HTTPException(status_code=404, detail="No such project")
-    if req.topic_id not in [topic["id"] for topic in course["topics"]]:
+    index = topic_index(course, req.topic_id)
+    if index is None:
         raise HTTPException(status_code=404, detail="No such topic")
     prior = prior_knowledge(course, req.topic_id)
-    for _ in range(2):
-        try:
-            drafted = Lesson.model_validate(
-                await lesson_turn(req.goal, req.topic.model_dump(exclude_none=True), prior)
-            )
-        except Exception as exc:
-            log_unusable("Lesson", exc)
-        else:
-            # The project can still be deleted while the model drafts.
-            lesson = await db.write_lesson(
-                user_id, req.project_id, req.topic_id, drafted.shuffled().stored()
-            )
-            if lesson is None:
-                raise HTTPException(status_code=404, detail="No such project")
+    depth = course.get("depth", "standard")
+    key = (user_id, req.project_id, req.topic_id)
+    while True:
+        future, owner = _claim_inflight(key)
+        if owner:
+            break
+        await _await_inflight(future)
+        lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
+        if lesson is not None:
             background_tasks.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
+            schedule_prefetch(background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD)
             return Lesson.model_validate(lesson)
-    raise HTTPException(status_code=502, detail="Could not draft this lesson")
+    try:
+        for _ in range(2):
+            try:
+                drafted = usable_lesson(
+                    await lesson_turn(
+                        req.goal, req.topic.model_dump(exclude_none=True), prior, depth
+                    ),
+                    depth,
+                )
+            except Exception as exc:
+                log_unusable("Lesson", exc)
+            else:
+                # The project can still be deleted while the model drafts.
+                lesson = await db.write_lesson(
+                    user_id, req.project_id, req.topic_id, drafted.shuffled().stored()
+                )
+                if lesson is None:
+                    raise HTTPException(status_code=404, detail="No such project")
+                _settle_inflight(key, future, lesson)
+                background_tasks.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
+                schedule_prefetch(
+                    background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD
+                )
+                return Lesson.model_validate(lesson)
+        raise HTTPException(status_code=502, detail="Could not draft this lesson")
+    finally:
+        _settle_inflight(key, future)
 
 
 def sse(event: str, data: dict) -> str:
@@ -879,54 +1216,77 @@ def sse(event: str, data: dict) -> str:
 async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) -> StreamingResponse:
     """The same lesson draft as `/api/lessons`, written out as it arrives."""
     lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
+    course = await db.course(user_id, req.project_id)
     prior = []
+    depth = "standard"
     if lesson is None:
-        course = await db.course(user_id, req.project_id)
         if course is None:
             raise HTTPException(status_code=404, detail="No such project")
         if req.topic_id not in [topic["id"] for topic in course["topics"]]:
             raise HTTPException(status_code=404, detail="No such topic")
         prior = prior_knowledge(course, req.topic_id)
+        depth = course.get("depth", "standard")
+    index = topic_index(course, req.topic_id)
 
     async def events():
+        nonlocal lesson
         try:
             if lesson is not None:
                 yield sse("done", Lesson.model_validate(lesson).stored())
                 return
-            for attempt in range(2):
-                if attempt:
-                    # The client drops the cards it drew from the unusable draft.
-                    yield sse("reset", {})
-                pieces = []
-                try:
-                    async for piece in lesson_turn_stream(
-                        req.goal, req.topic.model_dump(exclude_none=True), prior
-                    ):
-                        pieces.append(piece)
-                        yield sse("delta", {"text": piece})
-                    drafted = Lesson.model_validate(json.loads("".join(pieces)))
-                except Exception as exc:
-                    log_unusable("Lesson", exc)
-                    continue
-                # The project can still be deleted while the model drafts.
-                stored = await db.write_lesson(
-                    user_id, req.project_id, req.topic_id, drafted.shuffled().stored()
-                )
-                if stored is None:
-                    yield sse("error", {"message": "No such project"})
+            key = (user_id, req.project_id, req.topic_id)
+            while True:
+                future, owner = _claim_inflight(key)
+                if owner:
+                    break
+                async for beat in _await_inflight_keepalive(future):
+                    yield beat
+                lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
+                if lesson is not None:
+                    yield sse("done", Lesson.model_validate(lesson).stored())
                     return
-                yield sse("done", Lesson.model_validate(stored).stored())
-                return
-            yield sse("error", {"message": "Could not draft this lesson"})
+            try:
+                for attempt in range(2):
+                    if attempt:
+                        # The client drops the cards it drew from the unusable draft.
+                        yield sse("reset", {})
+                    pieces = []
+                    try:
+                        async for piece in lesson_turn_stream(
+                            req.goal, req.topic.model_dump(exclude_none=True), prior, depth
+                        ):
+                            pieces.append(piece)
+                            yield sse("delta", {"text": piece})
+                        drafted = usable_lesson(json.loads("".join(pieces)), depth)
+                    except Exception as exc:
+                        log_unusable("Lesson", exc)
+                        continue
+                    # The project can still be deleted while the model drafts.
+                    stored = await db.write_lesson(
+                        user_id, req.project_id, req.topic_id, drafted.shuffled().stored()
+                    )
+                    if stored is None:
+                        yield sse("error", {"message": "No such project"})
+                        return
+                    _settle_inflight(key, future, stored)
+                    yield sse("done", Lesson.model_validate(stored).stored())
+                    return
+                yield sse("error", {"message": "Could not draft this lesson"})
+            finally:
+                _settle_inflight(key, future)
         except Exception as exc:
             logger.error("Lesson stream failed: %s", type(exc).__name__)
             yield sse("error", {"message": "Could not draft this lesson"})
 
+    background = BackgroundTasks()
+    background.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
+    if index is not None:
+        schedule_prefetch(background, user_id, req.project_id, index + 1, PREFETCH_AHEAD)
     return StreamingResponse(
         events(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
-        background=BackgroundTask(quiet_graph, user_id, req.project_id, req.topic_id),
+        background=background,
     )
 
 

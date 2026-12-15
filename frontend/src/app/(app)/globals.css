@@ -479,11 +479,6 @@
     clip-path: inset(-10px -20px -10px -20px);
   }
 }
-@keyframes board-appear {
-  from {
-    opacity: 0;
-  }
-}
 @keyframes board-stroke {
   from {
     stroke-dashoffset: 1;
@@ -496,13 +491,28 @@
   .board-choice-mark path {
     animation: board-stroke 280ms ease-out both;
   }
-  .whiteboard {
-    animation: board-appear 240ms ease-out;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .board-card {
     transition: none;
+  }
+}
+
+/* Switching lessons crossfades the old and new board. The root stays still so the sidebar doesn't fade. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-old(lesson),
+::view-transition-new(lesson) {
+  animation-duration: 240ms;
+  animation-timing-function: ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(lesson),
+  ::view-transition-new(lesson) {
+    animation: none;
   }
 }
 

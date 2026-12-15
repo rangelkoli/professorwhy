@@ -2,6 +2,7 @@ import { auth } from "@clerk/nextjs/server";
 import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+import { ViewTransition } from "react";
 
 import { KnowledgeGraph } from "@/components/knowledge-graph";
 import { LessonStage } from "@/components/lesson-stage";
@@ -9,7 +10,7 @@ import { ProjectLogo } from "@/components/project-logo";
 import { RoadmapMap } from "@/components/roadmap-map";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { loadProjects, type Project } from "@/lib/projects";
+import { loadLesson, loadProjects, type Project } from "@/lib/projects";
 
 // ponytail: auth() needs the request, so this route can't prerender
 export const instant = false;
@@ -124,6 +125,7 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
                   projectId={project.id}
                   topicId={active.id}
                   topicTitle={active.title}
+                  depth={project.depth}
                 />
               </div>
             </>
@@ -155,31 +157,38 @@ export default async function ProjectPage({
   const { userId } = await auth();
   if (!userId) redirect("/sign-in");
 
-  const [{ id }, projects] = await Promise.all([params, loadProjects()]);
+  const [{ id }, { topic, concepts }] = await Promise.all([params, searchParams]);
+  const active = typeof topic === "string" ? topic : null;
+
+  const [projects, stored] = await Promise.all([
+    loadProjects(),
+    active ? loadLesson(id, active) : null,
+  ]);
   const project = projects.find((item) => item.id === id);
   if (!project) notFound();
-
-  const { topic, concepts } = await searchParams;
-  const active = typeof topic === "string" ? topic : null;
 
   if (active) {
     const opened = project.topics.find((item) => item.id === active);
     if (!opened) notFound();
 
     return (
-      <section data-project-canvas className="relative min-h-0 flex-1">
-        <LessonStage
-          key={`${project.id}:${opened.id}`}
-          projectId={project.id}
-          topicId={opened.id}
-          goal={project.goal || project.title}
-          topic={{
-            title: opened.title,
-            objective: opened.body || opened.title,
-            known: opened.status === "done",
-          }}
-        />
-      </section>
+      <ViewTransition key={opened.id} name="lesson" share="auto" enter="auto" default="none">
+        <section data-project-canvas className="relative min-h-0 flex-1">
+          <LessonStage
+            key={`${project.id}:${opened.id}`}
+            projectId={project.id}
+            topicId={opened.id}
+            goal={project.goal || project.title}
+            lesson={stored ?? undefined}
+            depth={project.depth}
+            topic={{
+              title: opened.title,
+              objective: opened.body || opened.title,
+              known: opened.status === "done",
+            }}
+          />
+        </section>
+      </ViewTransition>
     );
   }
 

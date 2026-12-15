@@ -13,10 +13,12 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
-import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check as CheckIcon, LoaderCircle } from "lucide-react";
+import { useRouter } from "next/navigation";
 import {
   Component,
   createContext,
+  Fragment,
   memo,
   useCallback,
   useContext,
@@ -31,13 +33,19 @@ import {
 import { SceneView } from "@/components/scene";
 import { Button } from "@/components/ui/button";
 import {
+  completeTopic,
   draftLessonStream,
+  draftSectionIndex,
+  hasCards,
+  sectionsOf,
   suggestions,
   type Lesson,
   type LessonDraft,
   type LessonPart,
+  type LessonSection,
   type LessonTopic,
 } from "@/lib/lessons";
+import type { Depth } from "@/lib/probe";
 
 type State =
   | { kind: "loading" }
@@ -49,7 +57,14 @@ type State =
 export type Selection = { key: string; part: string; context?: string };
 
 /** One question asked on the board, and the answer as it arrives. */
-export type Ask = { id: number; question: string; answer: string; done: boolean; error?: string };
+export type Ask = {
+  id: number;
+  question: string;
+  answer: string;
+  done: boolean;
+  error?: string;
+  section?: number;
+};
 
 // The lesson as a chain of cards: the header, one per part, then the quiz, then whatever was asked.
 // `position` is the index the learner has reached; cards past it are not on the board yet.
@@ -57,7 +72,7 @@ type Card = { kind: "header" } | { kind: "part"; index: number } | { kind: "chec
 
 // While the model writes, a card exists as soon as its content has arrived whole; the quiz waits for
 // the validated lesson, because its options are shuffled server-side.
-function cardsOf(lesson: LessonDraft, done: boolean, asks: number): Card[] {
+function cardsOf(lesson: LessonSection, done: boolean, asks: number): Card[] {
   const cards: Card[] = [];
   if (lesson.objective || lesson.misconception) cards.push({ kind: "header" });
   lesson.parts.forEach((_, index) => cards.push({ kind: "part", index }));
@@ -71,12 +86,14 @@ const CARD_GAP = 96;
 const GUTTER = 44;
 const MARGIN = 32;
 const MOVE_MS = 450;
+// The bar floats above the dock with a little space; keep the current card clear of it.
+const BAR_CLEARANCE = 52;
 const REDUCED = "(prefers-reduced-motion: reduce)";
 const cardId = (index: number) => `card-${index}`;
 
 // Room a card gets until it is drawn and measured. A close guess keeps the board from jumping; the
 // only unmeasured card is always the newest one, at the end of the chain.
-function estimate(card: Card, lesson: LessonDraft) {
+function estimate(card: Card, lesson: LessonSection) {
   if (card.kind === "header") return 340;
   if (card.kind === "check") return 380 + 240 * lesson.check.length;
   if (card.kind === "ask") return 240;
@@ -90,9 +107,22 @@ type Stage = {
   onSelect?: (selection: Selection | null) => void;
   onAsk?: (question: string) => void;
   asks: Ask[];
+  section: number;
+  picked: Record<number, number>;
+  onPick: (question: number, option: number) => void;
+  teachBack: Record<number, string>;
+  onTeachBack: (part: number, value: string) => void;
 };
 
-const StageContext = createContext<Stage>({ selection: null, asks: [] });
+const StageContext = createContext<Stage>({
+  selection: null,
+  asks: [],
+  section: 0,
+  picked: {},
+  onPick: () => {},
+  teachBack: {},
+  onTeachBack: () => {},
+});
 
 // Drawn in a stretched 100 by 100 box, so it needs no measuring. The loop a marker draws around the
 // words that were picked.
@@ -143,9 +173,8 @@ const TICK = "M 3.5 13 C 6 14.5, 8 17, 9.5 20 C 12 13.5, 16 7.5, 21 3.5";
 const CROSS = "M 4.5 4 C 9 9, 15 15, 20 20.5 M 19.5 4 C 14 9.5, 9.5 15, 4 20";
 const ARROW = "M 2 8 C 8 7, 14 9, 20 8 M 14.5 3 C 16.5 5, 18.5 6.5, 20 8 C 18.5 9.5, 16.5 11, 14.5 13";
 
-function Check({ questions, next }: { questions: Lesson["check"]; next: string[] }) {
-  const [picked, setPicked] = useState<Record<number, number>>({});
-  const { onAsk } = useContext(StageContext);
+function Check({ questions, next }: { questions: LessonSection["check"]; next: string[] }) {
+  const { onAsk, section, picked, onPick } = useContext(StageContext);
 
   return (
     <section aria-labelledby="check-heading">
@@ -179,7 +208,7 @@ function Check({ questions, next }: { questions: Lesson["check"]; next: string[]
                       type="button"
                       disabled={answered}
                       aria-pressed={o === choice}
-                      onClick={() => setPicked((prev) => ({ ...prev, [q]: o }))}
+                      onClick={() => onPick(q, o)}
                       className={`board-choice ${state}`}
                     >
                       <span aria-hidden="true" className="board-choice-key">
@@ -198,7 +227,11 @@ function Check({ questions, next }: { questions: Lesson["check"]; next: string[]
               </div>
               <div aria-live="polite">
                 {answered && (
-                  <Selectable id={`check-${q}`} part={question.explanation} context={question.question}>
+                  <Selectable
+                    id={`check-${section}-${q}`}
+                    part={question.explanation}
+                    context={question.question}
+                  >
                     <p className={`board-note board-verdict ${correct ? "is-right" : "is-wrong"}`}>
                       <strong className={correct ? "marker-green" : "marker-red"}>
                         {correct ? "Right." : "Not quite."}
@@ -236,7 +269,8 @@ function Check({ questions, next }: { questions: Lesson["check"]; next: string[]
 }
 
 function PartBody({ part, index }: { part: LessonPart; index: number }) {
-  const id = `part-${index}`;
+  const { section, teachBack, onTeachBack } = useContext(StageContext);
+  const id = `part-${section}-${index}`;
   return (
     <div className={`board-row ${part.scene ? "has-drawing" : ""}`}>
       <div className="board-notes">
@@ -254,6 +288,8 @@ function PartBody({ part, index }: { part: LessonPart; index: number }) {
               <span className="sr-only">{part.teachBack}</span>
               <textarea
                 rows={3}
+                value={teachBack[index] ?? ""}
+                onChange={(event) => onTeachBack(index, event.target.value)}
                 placeholder="Write it in your own words."
                 className="board-input mt-2"
               />
@@ -284,7 +320,7 @@ function AskCard({ ask }: { ask: Ask }) {
   );
 }
 
-type CardData = { card: Card; current: boolean; title: string; lesson: LessonDraft };
+type CardData = { card: Card; current: boolean; title: string; lesson: LessonSection };
 type CardNode = Node<CardData, "card">;
 
 // A drafted card has not been through the server's schema check, so a malformed one blanks its card
@@ -432,7 +468,7 @@ function Board({
   position,
   writing,
 }: {
-  lesson: LessonDraft;
+  lesson: LessonSection;
   title: string;
   cards: Card[];
   position: number;
@@ -481,7 +517,7 @@ function Board({
     const dock = root?.parentElement?.querySelector<HTMLElement>('[data-slot="board-dock"]');
     const bar = root?.querySelector<HTMLElement>('[data-slot="lesson-bar"]');
     const fits = Math.min(1, (element.clientWidth - 2 * GUTTER) / CARD_WIDTH);
-    const space = element.clientHeight - (dock?.offsetHeight ?? 0) - (bar?.offsetHeight ?? 0);
+    const space = element.clientHeight - (dock?.offsetHeight ?? 0) - (bar?.offsetHeight ?? 0) - BAR_CLEARANCE;
     const height = heightOf(position);
     // A finished card taller than the room above the dock is shown whole, like a finished answer. While
     // the model writes, the scale stays put so cards don't shrink under the learner mid-stream.
@@ -568,7 +604,7 @@ function Board({
 }
 
 function LessonBoard(props: {
-  lesson: LessonDraft;
+  lesson: LessonSection;
   title: string;
   cards: Card[];
   position: number;
@@ -586,45 +622,148 @@ function LessonBar({
   parts,
   cards,
   writing,
+  sectionWriting,
+  completed,
+  saving,
+  section,
+  lastSection,
+  nextSection,
+  deep,
+  showComplete,
+  first,
   onBack,
   onNext,
+  onComplete,
 }: {
   position: number;
   parts: number;
   cards: number;
   writing: boolean;
+  sectionWriting: boolean;
+  completed: boolean;
+  saving: boolean;
+  section?: { index: number; count: number };
+  lastSection: boolean;
+  nextSection: boolean;
+  deep: boolean;
+  showComplete: boolean;
+  first: boolean;
   onBack: () => void;
   onNext: () => void;
+  onComplete: () => void;
 }) {
   const last = position === cards - 1;
-  const where = writing ? "Writing…" : position >= parts ? `All ${parts} parts` : `${position} of ${parts}`;
+  const quizLocked = writing && !sectionWriting && last;
+  const advance = last && nextSection && !quizLocked;
+  const showNext = !last || !lastSection || (deep && writing);
+  const completeRef = useRef<HTMLButtonElement>(null);
+  const focusComplete = useRef(false);
+  const lastArmedAt = useRef(0);
+  useEffect(() => {
+    if (!last) return;
+    lastArmedAt.current = Date.now();
+    if (focusComplete.current) {
+      focusComplete.current = false;
+      completeRef.current?.focus();
+    }
+  }, [last]);
+  const where = sectionWriting
+    ? "Writing…"
+    : position === 0
+      ? "Intro"
+      : position > parts
+        ? `All ${parts} parts`
+        : `${position} of ${parts}`;
+  const label =
+    section && section.count > 1
+      ? `Lesson ${section.index + 1} of ${section.count} · ${where}`
+      : where;
 
   return (
-    <div className="pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-border bg-card p-1 shadow-xs">
+    <div className="pointer-events-auto flex w-full items-center gap-1 rounded-full border border-border bg-card p-1 shadow-xs">
       <Button
         variant="ghost"
         size="icon-lg"
-        className="rounded-full"
+        className="size-11 shrink-0 rounded-full sm:size-9"
         aria-label="Back"
         title="Back (left arrow)"
-        disabled={position === 0}
+        disabled={first}
         onClick={onBack}
       >
         <ArrowLeft aria-hidden="true" />
       </Button>
-      <span role="status" className="min-w-16 px-1 text-center text-sm text-muted-foreground tabular-nums">
-        {where}
-      </span>
-      <Button
-        size="lg"
-        className="rounded-full px-4"
-        title="Next (right arrow)"
-        disabled={writing || last}
-        onClick={onNext}
+      <span
+        role="status"
+        className="min-w-0 flex-1 truncate px-1 text-center text-sm whitespace-nowrap text-muted-foreground tabular-nums"
       >
-        {position === parts && !writing ? "Check yourself" : "Next"}
-        {!writing && !last && <ArrowRight aria-hidden="true" />}
-      </Button>
+        {label}
+      </span>
+      {showComplete && (
+        <Button
+          ref={completeRef}
+          variant={completed || !last ? "outline" : "default"}
+          size="lg"
+          className={`h-11 shrink-0 rounded-full px-2.5 ${
+            last ? "min-w-32" : "min-w-11 min-[390px]:min-w-32"
+          } sm:h-9 sm:px-4 ${
+            completed
+              ? "border-emerald-600/30 bg-emerald-600/10 text-emerald-700 hover:bg-emerald-600/10"
+              : saving
+                ? "opacity-70"
+                : ""
+          }`}
+          title={completed ? "Completed" : saving ? "Saving…" : "Mark this topic complete"}
+          aria-label={completed ? "Completed" : saving ? "Saving…" : "Mark this topic complete"}
+          disabled={writing}
+          aria-disabled={completed || saving || undefined}
+          onClick={() => {
+            if (!saving && !completed && Date.now() - lastArmedAt.current > 450) onComplete();
+          }}
+        >
+          {saving ? (
+            <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" />
+          ) : (
+            <CheckIcon aria-hidden="true" />
+          )}
+          <span className={last ? "" : "hidden min-[390px]:inline"}>
+            {saving ? "Saving…" : completed ? "Completed" : "Complete"}
+          </span>
+        </Button>
+      )}
+      {showNext && (
+        <Button
+          size="lg"
+          className="ml-1 h-11 min-w-[5.5rem] shrink-0 rounded-full px-4 sm:h-9 sm:min-w-40"
+          title={quizLocked ? "Quiz unlocks when writing finishes" : "Next (right arrow)"}
+          disabled={(sectionWriting && last && !nextSection) || quizLocked}
+          onClick={() => {
+            focusComplete.current = !advance && position + 1 === cards - 1;
+            onNext();
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowRight") {
+              focusComplete.current = !advance && position + 1 === cards - 1;
+            }
+          }}
+        >
+          {quizLocked ? (
+            "Quiz pending"
+          ) : advance ? (
+            "Next lesson"
+          ) : position === parts && !sectionWriting ? (
+            <>
+              <span className="sm:hidden">Quiz</span>
+              <span className="hidden sm:inline">Check yourself</span>
+            </>
+          ) : (
+            "Next"
+          )}
+          {!sectionWriting && !quizLocked && <ArrowRight aria-hidden="true" />}
+        </Button>
+      )}
+      <span role="status" className="sr-only">
+        {completed ? "Topic completed" : saving ? "Saving topic completion" : ""}
+      </span>
     </div>
   );
 }
@@ -635,9 +774,11 @@ export function LessonView({
   goal,
   topic,
   lesson: preview,
+  depth = "standard",
   selection = null,
   onSelect,
   onAsk,
+  onSectionChange,
   asks = [],
 }: {
   projectId: string;
@@ -645,28 +786,50 @@ export function LessonView({
   goal: string;
   topic: LessonTopic;
   lesson?: Lesson;
+  depth?: Depth;
   selection?: Selection | null;
   onSelect?: (selection: Selection | null) => void;
   onAsk?: (question: string) => void;
+  onSectionChange?: (section: number) => void;
   asks?: Ask[];
 }) {
   const { getToken } = useAuth();
+  const router = useRouter();
   const [state, setState] = useState<State>(
     preview ? { kind: "ready", lesson: preview } : { kind: "loading" },
   );
   const [attempt, setAttempt] = useState(0);
   const [position, setPosition] = useState(0);
+  const [sublesson, setSublesson] = useState(0);
+  const [picked, setPicked] = useState<Record<number, Record<number, number>>>({});
+  const [teachBack, setTeachBack] = useState<Record<number, Record<number, string>>>({});
+  const [navigated, setNavigated] = useState(false);
+  const navigatedRef = useRef(false);
+  const markNavigated = useCallback(() => {
+    navigatedRef.current = true;
+    setNavigated(true);
+  }, []);
   const { title, objective, known } = topic;
+  // Completing the topic flips topic.known; the lesson itself must not reload.
+  const wasKnown = useRef(known);
+  const [completed, setCompleted] = useState(known);
+  const [saving, setSaving] = useState(false);
+  const [completeError, setCompleteError] = useState<string | null>(null);
   // Strict mode runs effects twice; drafting costs a model call, so each project, topic and retry fetches once.
   const started = useRef<string | null>(null);
 
   useEffect(() => {
     if (preview) return;
-    const run = JSON.stringify([projectId, topicId, attempt, goal, title, objective, known]);
+    const run = JSON.stringify([projectId, topicId, attempt, goal, title, objective, wasKnown.current]);
     if (started.current === run) return;
     started.current = run;
+    navigatedRef.current = false;
+    setNavigated(false);
     setState({ kind: "loading" });
     setPosition(0);
+    setSublesson(0);
+    setPicked({});
+    setTeachBack({});
 
     const controller = new AbortController();
     (async () => {
@@ -679,16 +842,29 @@ export function LessonView({
           projectId,
           topicId,
           goal,
-          { title, objective, known },
+          { title, objective, known: wasKnown.current },
           {
             onLesson: (lesson) => {
               if (started.current === run) setState({ kind: "drafting", lesson });
             },
             onReset: () => {
-              if (started.current === run) setState({ kind: "loading" });
+              if (started.current === run) {
+                navigatedRef.current = false;
+                setNavigated(false);
+                setState({ kind: "loading" });
+                setSublesson(0);
+                setPosition(0);
+                setPicked({});
+                setTeachBack({});
+              }
             },
             onDone: (lesson) => {
-              if (started.current === run) setState({ kind: "ready", lesson });
+              if (started.current !== run) return;
+              setState({ kind: "ready", lesson });
+              if (Array.isArray(lesson.sublessons) && !navigatedRef.current) {
+                setSublesson(0);
+                setPosition(0);
+              }
             },
             onError: (message) => {
               if (started.current === run) setState({ kind: "error", message });
@@ -711,28 +887,130 @@ export function LessonView({
       controller.abort();
       if (started.current === run) started.current = null;
     };
-  }, [getToken, projectId, topicId, goal, title, objective, known, attempt, preview]);
+  }, [getToken, projectId, topicId, goal, title, objective, attempt, preview]);
 
-  const writing = state.kind === "drafting";
-  const asking = asks.length > 0 && !asks[asks.length - 1].done;
-  const cards = useMemo(
+  const current: State = useMemo(
+    () => (preview && state.kind !== "ready" ? { kind: "ready", lesson: preview } : state),
+    [preview, state],
+  );
+  const writing = current.kind === "drafting";
+  const inDepth = depth === "in_depth";
+  const deep =
+    inDepth &&
+    (current.kind === "ready" || current.kind === "drafting") &&
+    Array.isArray(current.lesson.sublessons);
+  const sections = useMemo(
     () =>
-      state.kind === "ready" || state.kind === "drafting"
-        ? cardsOf(state.lesson, !writing, asks.length)
-        : [],
-    [state, writing, asks.length],
+      current.kind === "ready" || current.kind === "drafting" ? sectionsOf(current.lesson) : [],
+    [current],
+  );
+  // Before a deep lesson's sublessons arrive, its top-level objective would read as a standard header.
+  const pendingShape =
+    inDepth &&
+    current.kind === "drafting" &&
+    current.lesson.sublessons === undefined &&
+    !(current.lesson.parts?.length ?? 0);
+  const draftIndex = draftSectionIndex(sections);
+  const sectionIndex = deep
+    ? current.kind === "ready" || navigated
+      ? Math.min(sublesson, Math.max(0, sections.length - 1))
+      : draftIndex
+    : 0;
+  const sectionWriting = writing && sectionIndex === draftIndex;
+  const sectionAsks = useMemo(
+    () => asks.filter((ask) => (ask.section ?? 0) === sectionIndex),
+    [asks, sectionIndex],
+  );
+  const asking = sectionAsks.length > 0 && !sectionAsks[sectionAsks.length - 1].done;
+  const section = sections[sectionIndex];
+  const lastSection = sectionIndex === sections.length - 1;
+  const nextSection = useMemo(() => {
+    if (!deep) return -1;
+    if (!writing) return sectionIndex + 1 < sections.length ? sectionIndex + 1 : -1;
+    for (let index = sectionIndex + 1; index < sections.length; index++) {
+      if (hasCards(sections[index])) return index;
+    }
+    return -1;
+  }, [deep, writing, sectionIndex, sections]);
+  const cards = useMemo(
+    () => (pendingShape || !section ? [] : cardsOf(section, !writing, sectionAsks.length)),
+    [pendingShape, section, writing, sectionAsks.length],
   );
   const last = cards.length - 1;
 
-  // The newest card is where the learner already is; Back still steps away until the next one lands.
   useEffect(() => {
-    if (!writing && !asking) return;
+    onSectionChange?.(sectionIndex);
+  }, [onSectionChange, sectionIndex]);
+
+  const followDraft = writing && sectionIndex === draftIndex && !(deep && navigated);
+  useEffect(() => {
+    if (!followDraft && !asking) return;
     const frame = requestAnimationFrame(() => setPosition(Math.max(0, last)));
     return () => cancelAnimationFrame(frame);
-  }, [writing, asking, asks.length, last]);
+  }, [followDraft, asking, sectionAsks.length, last]);
 
-  const back = useCallback(() => setPosition((p) => Math.max(0, p - 1)), []);
-  const next = useCallback(() => setPosition((p) => Math.min(p + 1, last)), [last]);
+  const back = useCallback(() => {
+    setCompleteError(null);
+    if (position > 0) {
+      markNavigated();
+      if (deep) setSublesson(sectionIndex);
+      setPosition(position - 1);
+      return;
+    }
+    if (deep && sectionIndex > 0) {
+      const prev = sectionIndex - 1;
+      const prevAsks = asks.filter((ask) => (ask.section ?? 0) === prev).length;
+      markNavigated();
+      setSublesson(prev);
+      setPosition(Math.max(0, cardsOf(sections[prev], !writing, prevAsks).length - 1));
+    }
+  }, [position, deep, sectionIndex, sections, asks, writing, markNavigated]);
+  const next = useCallback(() => {
+    setCompleteError(null);
+    if (writing && position === last && (!sectionWriting || nextSection < 0)) return;
+    if (position < last) {
+      markNavigated();
+      if (deep) setSublesson(sectionIndex);
+      setPosition(position + 1);
+      return;
+    }
+    if (nextSection >= 0) {
+      markNavigated();
+      setSublesson(nextSection);
+      setPosition(0);
+    }
+  }, [position, last, deep, nextSection, sectionIndex, markNavigated, sectionWriting, writing]);
+  const complete = useCallback(async () => {
+    setSaving(true);
+    setCompleteError(null);
+    try {
+      const token = await getToken();
+      if (!token) throw new Error("Sign in to complete this topic");
+      await completeTopic(token, projectId, topicId);
+      setCompleted(true);
+      router.refresh();
+    } catch {
+      setCompleteError("Couldn't save. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  }, [getToken, projectId, topicId, router]);
+  const pick = useCallback(
+    (question: number, option: number) =>
+      setPicked((prev) => ({
+        ...prev,
+        [sectionIndex]: { ...prev[sectionIndex], [question]: option },
+      })),
+    [sectionIndex],
+  );
+  const writeTeachBack = useCallback(
+    (part: number, value: string) =>
+      setTeachBack((prev) => ({
+        ...prev,
+        [sectionIndex]: { ...prev[sectionIndex], [part]: value },
+      })),
+    [sectionIndex],
+  );
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -750,6 +1028,7 @@ export function LessonView({
 
   const root = useRef<HTMLDivElement>(null);
   const [dockHeight, setDockHeight] = useState(0);
+  const shown = current.kind === "ready" || (current.kind === "drafting" && cards.length > 0);
   useLayoutEffect(() => {
     // The chat dock is a sibling of this view in the page; the bar rides just above it.
     const dock = root.current?.parentElement?.querySelector<HTMLElement>('[data-slot="board-dock"]');
@@ -759,9 +1038,9 @@ export function LessonView({
     const observer = new ResizeObserver(report);
     observer.observe(dock);
     return () => observer.disconnect();
-  }, []);
+  }, [shown]);
 
-  if (state.kind === "loading" || (state.kind === "drafting" && cards.length === 0)) {
+  if (current.kind === "loading" || (current.kind === "drafting" && cards.length === 0)) {
     return (
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-3 px-4 pt-24">
         <div className="h-4 w-24 animate-pulse rounded bg-muted" />
@@ -772,10 +1051,10 @@ export function LessonView({
     );
   }
 
-  if (state.kind === "error") {
+  if (current.kind === "error") {
     return (
       <div className="mx-auto flex w-full max-w-2xl flex-col items-start gap-3 px-4 pt-24">
-        <p className="text-sm text-muted-foreground">{state.message}</p>
+        <p className="text-sm text-muted-foreground">{current.message}</p>
         <Button size="sm" onClick={() => setAttempt((n) => n + 1)}>
           Try again
         </Button>
@@ -783,34 +1062,52 @@ export function LessonView({
     );
   }
 
-  const { lesson } = state;
+  const shownPosition = Math.min(position, last);
+  const boardTitle = section?.title?.trim() || title;
 
   return (
-    <StageContext.Provider value={{ selection, onSelect, onAsk, asks }}>
+    <StageContext.Provider
+      value={{
+        selection,
+        onSelect,
+        onAsk,
+        asks: sectionAsks,
+        section: sectionIndex,
+        picked: picked[sectionIndex] ?? {},
+        onPick: pick,
+        teachBack: teachBack[sectionIndex] ?? {},
+        onTeachBack: writeTeachBack,
+      }}
+    >
       <div ref={root} className="relative h-full min-h-0 w-full">
         {/* ponytail: text stays in the DOM so the lesson reads without the canvas */}
         <ol className="sr-only" aria-label="Lesson text">
-          <li>
-            {[
-              title,
-              lesson.objective,
-              lesson.misconception && `The trap this lesson removes: ${lesson.misconception}`,
-            ]
-              .filter(Boolean)
-              .join(" ")}
-          </li>
-          {lesson.parts.map((part, index) => (
-            <li key={index}>
-              {part.prose}
-              {part.teachBack ? ` ${part.teachBack}` : ""}
-            </li>
+          {sections.map((item, index) => (
+            <Fragment key={index}>
+              <li>
+                {[
+                  item.title || title,
+                  item.objective,
+                  item.misconception && `The trap this lesson removes: ${item.misconception}`,
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+              </li>
+              {item.parts.map((part, partIndex) => (
+                <li key={partIndex}>
+                  {part.prose}
+                  {part.teachBack ? ` ${part.teachBack}` : ""}
+                </li>
+              ))}
+            </Fragment>
           ))}
         </ol>
         <LessonBoard
-          lesson={lesson}
-          title={title}
+          key={deep ? sectionIndex : undefined}
+          lesson={section}
+          title={boardTitle}
           cards={cards}
-          position={Math.min(position, last)}
+          position={shownPosition}
           writing={writing || asking}
         />
         <div
@@ -818,14 +1115,38 @@ export function LessonView({
           className="pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 pb-3"
           style={{ bottom: dockHeight + 8 }}
         >
-          <LessonBar
-            position={Math.min(position, last)}
-            parts={lesson.parts.length}
-            cards={cards.length}
-            writing={writing}
-            onBack={back}
-            onNext={next}
-          />
+          <div className="relative flex w-full max-w-[27rem] justify-center">
+            {completeError && (
+              <p
+                role="alert"
+                className="pointer-events-auto absolute bottom-full left-1/2 mb-2 -translate-x-1/2 rounded-full border border-destructive/30 bg-card px-3 py-1 text-xs whitespace-nowrap text-destructive shadow-xs"
+              >
+                {completeError}
+              </p>
+            )}
+            <LessonBar
+              position={shownPosition}
+              parts={section.parts.length}
+              cards={cards.length}
+              writing={writing}
+              sectionWriting={sectionWriting}
+              completed={completed}
+              saving={saving}
+              section={
+                deep && sections.length > 1
+                  ? { index: sectionIndex, count: sections.length }
+                  : undefined
+              }
+              lastSection={lastSection}
+              nextSection={nextSection >= 0}
+              deep={deep}
+              showComplete={!deep || (!writing && lastSection && shownPosition === last)}
+              first={shownPosition === 0 && !(deep && sectionIndex > 0)}
+              onBack={back}
+              onNext={next}
+              onComplete={complete}
+            />
+          </div>
         </div>
       </div>
     </StageContext.Provider>
