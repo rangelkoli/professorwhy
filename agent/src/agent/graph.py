@@ -114,6 +114,16 @@ ASK_PROMPT = """You are tutoring one learner who is reading a lesson. You are gi
 - Be concrete: an example or a reason, not a restatement of the lesson.
 - If the question is not about the lesson, answer it briefly and bring it back to the topic."""
 
+LOGO_PROMPT = """You design the logo mark for a learner's course. You are given the course title and goal. Reply with one SVG document and nothing else.
+
+- A single abstract mark, no words or letters. It stands for the idea, not the title's literal words.
+- One shape or a tight cluster of shapes, readable at 16 pixels. No gradients, no shadows, no filters, no raster images.
+- A 64 by 64 viewBox, drawn to fill it with a little breathing room. Background transparent.
+- Two or three flat colors that suit the subject, drawn from a small palette.
+
+Reply shape. SVG only, no other text.
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">...</svg>"""
+
 PROBE_KINDS = {"clarify": "a clarifying question", "quiz": "a quiz question", "conclusion": "the conclusion"}
 PROBE_QUESTION = {
     "clarify": ("kind", "question", "options"),
@@ -249,6 +259,13 @@ def _ask_messages(goal: str, topic_title: str, part: str | None, question: str) 
         said += f"\nThe part they picked: {part}"
     said += f"\nTheir question: {question}"
     return [("system", ASK_PROMPT), ("user", said)]
+
+
+async def logo_turn(title: str, goal: str) -> str:
+    """Ask for the project's logo as an SVG document. Unvalidated: the caller checks the shape."""
+    said = f"Course title: {title}\nCourse goal: {goal or title}"
+    reply = await _llm().ainvoke([("system", LOGO_PROMPT), ("user", said)])
+    return _text(reply.content)
 
 
 async def ask_turn_stream(goal: str, topic_title: str, part: str | None, question: str):

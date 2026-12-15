@@ -3,8 +3,16 @@ import logging
 import os
 import random
 from typing import Annotated, Literal, Self
+from xml.etree import ElementTree
 
-from agent import ask_turn_stream, lesson_turn, lesson_turn_stream, probe_turn, run_agent
+from agent import (
+    ask_turn_stream,
+    lesson_turn,
+    lesson_turn_stream,
+    logo_turn,
+    probe_turn,
+    run_agent,
+)
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -66,6 +74,11 @@ class Project(BaseModel):
     title: str
     goal: str = ""
     topics: list[Topic]
+    logo: str | None = None
+
+
+class Logo(BaseModel):
+    logo: str
 
 
 class ProjectList(BaseModel):
@@ -509,6 +522,52 @@ def log_unusable(what: str, exc: Exception) -> None:
         )
     else:
         logger.warning("%s reply failed: %s", what, type(exc).__name__)
+
+
+LOGO_CAP = 20_000
+LOGO_BANNED = ("script", "foreignObject", "image")
+
+
+def usable_logo(reply: str) -> str | None:
+    """The SVG document inside a model reply, or None when the reply does not hold a safe one."""
+    start, end = reply.find("<svg"), reply.rfind("</svg>")
+    if start < 0 or end < start:
+        return None
+    svg = reply[start : end + len("</svg>")]
+    if len(svg) > LOGO_CAP:
+        return None
+    try:
+        root = ElementTree.fromstring(svg)
+    except ElementTree.ParseError:
+        return None
+    if not root.tag.endswith("svg"):
+        return None
+    if any(element.tag.endswith(LOGO_BANNED) for element in root.iter()):
+        return None
+    return svg
+
+
+@app.post("/api/projects/{project_id}/logo")
+async def draw_logo(project_id: int, user_id: str = Depends(chat_owner)) -> Logo:
+    """The project's logo, drawn once and then kept. A later call returns the stored one."""
+    if await db.topic_ids(user_id, project_id) is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    project = await db.project(user_id, project_id)
+    if project["logo"]:
+        return Logo(logo=project["logo"])
+    for _ in range(2):
+        try:
+            svg = usable_logo(await logo_turn(project["title"], project["goal"]))
+        except Exception as exc:
+            log_unusable("Logo", exc)
+            continue
+        if svg is None:
+            continue
+        stored = await db.write_logo(user_id, project_id, svg)
+        if stored is None:
+            raise HTTPException(status_code=404, detail="No such project")
+        return Logo(logo=stored)
+    raise HTTPException(status_code=502, detail="Could not draw this logo")
 
 
 @app.post("/api/probe")
