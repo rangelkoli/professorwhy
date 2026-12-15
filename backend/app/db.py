@@ -1,13 +1,48 @@
 import asyncio
 import os
+import weakref
 from contextlib import asynccontextmanager
 
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
+from psycopg_pool import AsyncConnectionPool
 
 
 class DatabaseNotConfigured(Exception):
     pass
+
+
+# ponytail: one pool per event loop, so uvicorn's single loop reuses sockets and a test client's
+# per-request loops each get their own. Reconnects cost ~380ms against a remote Postgres.
+_pools: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, AsyncConnectionPool]" = weakref.WeakKeyDictionary()
+_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+
+def _current_loop():
+    return asyncio.get_running_loop()
+
+
+async def connection_pool(url: str) -> AsyncConnectionPool:
+    loop = _current_loop()
+    pool = _pools.get(loop)
+    if pool is not None and not pool.closed:
+        return pool
+
+    lock = _locks.setdefault(loop, asyncio.Lock())
+    async with lock:
+        pool = _pools.get(loop)
+        if pool is not None and not pool.closed:
+            return pool
+        pool = AsyncConnectionPool(
+            url,
+            min_size=1,
+            max_size=8,
+            open=False,
+            kwargs={"autocommit": True, "connect_timeout": 10},
+        )
+        await pool.open(wait=True, timeout=10)
+        _pools[loop] = pool
+        return pool
 
 
 @asynccontextmanager
@@ -15,12 +50,12 @@ async def database():
     url = os.getenv("DATABASE_URL")
     if not url:
         raise DatabaseNotConfigured("Set DATABASE_URL on the backend")
-    async with await AsyncConnection.connect(url, connect_timeout=10) as conn:
+    async with (await connection_pool(url)).connection() as conn:
         yield conn
 
 
 async def migrate():
-    async with database() as conn:
+    async with database() as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock(hashtext('professorwhy-schema'))")
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS chat_turns (

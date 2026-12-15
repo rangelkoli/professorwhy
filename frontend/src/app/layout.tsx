@@ -8,14 +8,17 @@ import type { Metadata } from "next";
 import { Gabarito, Geist, Geist_Mono, Shantell_Sans } from "next/font/google";
 import "./globals.css";
 
+// ponytail: the landing page draws in Gabarito and Shantell only, so the app fonts load when used
 const geistSans = Geist({
   variable: "--font-geist-sans",
   subsets: ["latin"],
+  preload: false,
 });
 
 const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
   subsets: ["latin"],
+  preload: false,
 });
 
 const shantellSans = Shantell_Sans({
