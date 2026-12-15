@@ -36,6 +36,7 @@ Each Clerk user has one saved chat history. The API saves each submitted prompt 
 ```bash
 cd backend && uv run pytest -q            # API tests, no API key needed
 uv run python ../agent/src/agent/graph.py # agent wiring self-check
+uv run python ../agent/src/agent/search.py # web search result parsing self-check
 cd frontend && npm run build
 node --test src/lib/graph.test.mjs       # graph layout self-check
 node --test src/lib/probe.test.mjs       # probe roadmap self-check

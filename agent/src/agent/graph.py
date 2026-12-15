@@ -15,12 +15,16 @@ from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 from pydantic import SecretStr
 
+from agent.search import web_search
+
 BASE_URL = "https://api.fireworks.ai/inference/v1"
 MODEL = os.getenv("FIREWORKS_MODEL", "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast")
 
 SYSTEM_PROMPT = (
     "You are a helpful assistant. Use the provided tools when they help, "
-    "otherwise answer directly and concisely."
+    "otherwise answer directly and concisely. Use web_search for current "
+    "events, prices, or facts you are unsure of, and mention the source "
+    "URLs you relied on."
 )
 
 PROBE_PROMPT = """You find out what a learner already understands before a course is planned for them. You are given their goal and the exchange so far. Reply with exactly one JSON object: a clarifying question, a quiz question, or your conclusion.
@@ -161,7 +165,7 @@ def word_count(text: str) -> int:
     return len(text.split())
 
 
-TOOLS = [word_count]
+TOOLS = [word_count, web_search]
 
 
 class State(TypedDict):
@@ -354,6 +358,7 @@ if __name__ == "__main__":
     # Self-check: no API key needed, exercises the graph wiring.
     g = build_graph()
     assert {"model", "tools"} <= set(g.get_graph().nodes)
+    assert "web_search" in {t.name for t in TOOLS}
     assert _text("hi") == "hi"
     assert _text([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]) == "ab"
     quiz = {
