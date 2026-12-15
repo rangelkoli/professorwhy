@@ -49,13 +49,26 @@ export type ShapeLeaf = ShapeBase &
 
 export type Leaf = NodeLeaf | TextLeaf | DotLeaf | ChartLeaf | ShapeLeaf;
 
-export type Container = Timed &
-  (
-    | { t: "row" | "column" | "overlay"; gap?: number; kids: Child[] }
-    | { t: "grid"; cols?: number; gap?: number; kids: Child[] }
-    | { t: "ring"; r?: number; kids: Child[] }
-    | { t: "free"; w: number; h: number; kids: Child[] }
-  );
+/** One node above the subtrees it breaks into. Kids are trees or bare nodes; both need ids for edges. */
+export type TreeNode = Timed & {
+  t: "tree";
+  node: NodeLeaf;
+  kids?: TreeKid[];
+  gap?: number;
+  level?: number;
+};
+
+export type TreeKid = TreeNode | NodeLeaf;
+
+export type Container =
+  | TreeNode
+  | (Timed &
+      (
+        | { t: "row" | "column" | "overlay"; gap?: number; kids: Child[] }
+        | { t: "grid"; cols?: number; gap?: number; kids: Child[] }
+        | { t: "ring"; r?: number; kids: Child[] }
+        | { t: "free"; w: number; h: number; kids: Child[] }
+      ));
 
 export type Child = Container | Leaf;
 
@@ -99,6 +112,7 @@ export type PlacedEdge = {
   label?: string;
   labelAt?: Point;
   marker: boolean;
+  step?: number;
 };
 
 export type Pad = { top: number; right: number; bottom: number; left: number };
@@ -171,6 +185,17 @@ function sizeOf(n: Child, measure: TextMeasure, cache: Map<Child, Size>): Size {
 }
 
 function containerSize(n: Container, measure: TextMeasure, cache: Map<Child, Size>): Size {
+  if (n.t === "tree") {
+    const nodeSize = sizeOf(n.node, measure, cache);
+    const kidSizes = (n.kids ?? []).map((kid) => sizeOf(kid, measure, cache));
+    const gap = n.gap ?? 26;
+    const row = kidSizes.reduce((sum, s) => sum + s.w, 0) + gap * Math.max(0, kidSizes.length - 1);
+    return {
+      w: Math.max(nodeSize.w, row),
+      h: nodeSize.h + (kidSizes.length ? (n.level ?? 40) + Math.max(...kidSizes.map((s) => s.h)) : 0),
+    };
+  }
+
   const sizes = n.kids.map((kid) => sizeOf(kid, measure, cache));
   const total = (pick: (s: Size) => number) => sizes.reduce((sum, s) => sum + pick(s), 0);
   const most = (pick: (s: Size) => number) => Math.max(0, ...sizes.map(pick));
@@ -217,6 +242,23 @@ function place(
     out.leaves.push({ leaf: n, x, y, w: s.w, h: s.h, step });
     if (n.t === "node") out.boxes[n.id] = { x, y, w: s.w, h: s.h, shape: n.shape ?? "box" };
     if (n.t === "dot") out.boxes[n.id] = { x, y, w: s.w, h: s.h, shape: "circle" };
+    return;
+  }
+
+  if (n.t === "tree") {
+    const nodeSize = sizeOf(n.node, measure, cache);
+    const kids = n.kids ?? [];
+    const kidSizes = kids.map((kid) => sizeOf(kid, measure, cache));
+    const gap = n.gap ?? 26;
+    const level = n.level ?? 40;
+    const row = kidSizes.reduce((sum, ks) => sum + ks.w, 0) + gap * Math.max(0, kidSizes.length - 1);
+
+    place(n.node, x + (s.w - nodeSize.w) / 2, y, out, measure, cache, step);
+    let cx = x + (s.w - row) / 2;
+    kids.forEach((kid, i) => {
+      place(kid, cx, y + nodeSize.h + level, out, measure, cache, step);
+      cx += kidSizes[i].w + gap;
+    });
     return;
   }
 
@@ -351,7 +393,7 @@ function routeEdges(scene: Scene, out: Placed, measure: TextMeasure) {
     if (!a || !b) continue;
 
     const marker = edge.kind !== "line";
-    const base = { from: edge.from, to: edge.to, marker, label: edge.label };
+    const base = { from: edge.from, to: edge.to, marker, label: edge.label, step: edge.step };
 
     if (edge.from === edge.to) {
       const cx = a.x + a.w / 2;
@@ -385,8 +427,10 @@ function routeEdges(scene: Scene, out: Placed, measure: TextMeasure) {
       );
 
     // A backward arrow, or one through a box between its ends, would cut through everything in between,
-    // so it drops below the row.
-    if (cb.x < ca.x - 4 || through) {
+    // so it drops below the row. A descending edge may still head left: its straight line runs down the
+    // gap between two levels, as a tree's parent-to-left-child arrow does.
+    const descending = b.y >= a.y + a.h - 4;
+    if (!descending && (cb.x < ca.x - 4 || through)) {
       const dip = Math.max(a.y + a.h, b.y + b.h) + 34;
       const sx = ca.x;
       const sy = a.y + a.h;
@@ -449,6 +493,23 @@ function routeEdges(scene: Scene, out: Placed, measure: TextMeasure) {
   return { edges: routed, points };
 }
 
+/** The arrows a tree draws for itself, parent to each child, so a model only lists the extra ones. */
+function treeEdges(root: Child, out: Edge[]) {
+  const walk = (n: Child, inherited?: number) => {
+    if (n.t === "tree") {
+      const step = n.step ?? inherited;
+      for (const kid of n.kids ?? []) {
+        const kidNode = kid.t === "tree" ? kid.node : kid;
+        out.push({ from: n.node.id, to: kidNode.id, step: kidNode.step ?? kid.step ?? step });
+        walk(kid, step);
+      }
+      return;
+    }
+    if (!isLeaf(n)) for (const kid of n.kids) walk(kid, n.step ?? inherited);
+  };
+  walk(root);
+}
+
 export function layout(scene: Scene, measure: TextMeasure = estimateText): Placed {
   const cache = new Map<Child, Size>();
   const pad: Pad = { top: PAD, right: PAD, bottom: PAD, left: PAD };
@@ -457,8 +518,17 @@ export function layout(scene: Scene, measure: TextMeasure = estimateText): Place
   out.width = size.w;
   out.height = size.h;
   place(scene.root, 0, 0, out, measure, cache);
-  const { edges, points } = routeEdges(scene, out, measure);
-  out.edges = edges;
+
+  const edges = [...(scene.edges ?? [])];
+  const listed = new Set(edges.map((edge) => `${edge.from}\0${edge.to}`));
+  const drawn: Edge[] = [];
+  treeEdges(scene.root, drawn);
+  for (const edge of drawn) {
+    if (!listed.has(`${edge.from}\0${edge.to}`)) edges.push(edge);
+  }
+
+  const { edges: routed, points } = routeEdges({ ...scene, edges }, out, measure);
+  out.edges = routed;
 
   for (const [px, py] of points) {
     pad.left = Math.max(pad.left, -px);

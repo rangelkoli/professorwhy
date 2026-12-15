@@ -384,8 +384,18 @@ class Free(Timed):
     kids: list["SceneChild"]
 
 
-SceneContainer = Annotated[Flow | Grid | Ring | Free, Field(discriminator="t")]
+class Tree(Timed):
+    t: Literal["tree"]
+    node: NodeLeaf
+    kids: list["TreeKid"] | None = None
+    gap: Num | None = None
+    level: Num | None = None
+
+
+TreeKid = Annotated[Tree | NodeLeaf, Field(discriminator="t")]
+SceneContainer = Annotated[Flow | Grid | Ring | Free | Tree, Field(discriminator="t")]
 SceneChild = Annotated[SceneContainer | SceneLeaf, Field(discriminator="t")]
+Tree.model_rebuild()
 
 
 class SceneEdge(Timed):
@@ -407,7 +417,10 @@ class Scene(BaseModel):
         leaves = 0
         while pending:
             child = pending.pop()
-            if isinstance(child, Flow | Grid | Ring | Free):
+            if isinstance(child, Tree):
+                pending.append(child.node)
+                pending.extend(child.kids or [])
+            elif isinstance(child, Flow | Grid | Ring | Free):
                 pending.extend(child.kids)
             else:
                 leaves += 1
