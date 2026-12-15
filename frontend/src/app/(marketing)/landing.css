@@ -36,7 +36,7 @@
 /* Read by screen readers, never seen. */
 .landing .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 /* The page paints its own sky and night, so the browser's overscroll shows the same colours. */
-:root:has(.landing) { background: #2c57a6 }
+:root:has(.landing) { background: #0a2550 }
 :root:has(.landing) body { margin: 0 }
 /* Focus lands on a heading only when the page moves it there, so it needs no ring. */
 .landing [tabindex="-1"]:focus { outline: none }
@@ -148,7 +148,7 @@
 .landing .night h2 { margin-bottom: 32px; text-align: center }
 .landing .night .start { margin-inline: auto; text-align: center }
 /* Sits outside main so it carries the contentinfo landmark, and paints the night's last colour so the seam is invisible. */
-.landing footer { background: #2c57a6; color: var(--chalk) }
+.landing footer { background: var(--navy); color: var(--chalk) }
 .landing footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 24px; padding-block: 28px; font-size: 17px }
 .landing footer nav { display: flex; flex-wrap: wrap; gap: 8px 32px }
 .landing footer small { color: #dbe7fb }
