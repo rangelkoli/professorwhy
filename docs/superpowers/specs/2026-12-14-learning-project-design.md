@@ -193,3 +193,37 @@ A first-time learner can:
 8. Return later and resume the project from saved memory.
 
 The build is not successful if the learner cannot edit the roadmap, if the diagnostic blocks progress, or if a topic chat cannot be resumed from its saved evidence.
+
+## Probe build decisions
+
+The first build covers steps 1 to 4 on `/dashboard/new`. The probing method is modelled on the open-source project learnharness. Only the method is taken; the prompt and the code are written for this project.
+
+How the probe works:
+
+- **The model chooses each question after seeing the last answer.** There is no question bank. `POST /api/probe` is a stateless turn endpoint: the browser sends the goal and every turn so far, and gets back one clarifying question, one quiz question, or the conclusion.
+- **It brackets the learner's edge.** The model splits the goal into strands, the ideas the goal depends on. On each it looks for what the learner can reason from and where that runs out. It opens high, jumps after a confident right answer, steps down after a miss, and stops once it can choose a starting point.
+- **Wrong options are misconceptions.** Each wrong option is what a learner with one specific wrong picture would say, so the choice of wrong answer is evidence too.
+- **Each answer carries a pick, a confidence, and optional reasoning.** Confidence is one of four stops (guessing, leaning, fairly sure, certain) and is read against chance. "I don't know" is a separate answer that records a gap. It carries no confidence and is not treated as a wrong answer.
+- **Right or wrong is shown after each answer,** with the correct option and an explanation. The next turn is requested at submission, so the wait sits behind the explanation.
+- **A broad goal gets one clarifying question first.** It is not graded.
+- **The quiz ends with a written assessment.** For each strand the model writes what the learner can reason from, where it ran out, any misconception, and what stayed untested, plus a short summary.
+- **The model drafts the roadmap from that assessment.** Four to seven topics, each marked "Already solid" or "To learn" from the evidence. The learner can rename, reorder, remove, and add topics, but cannot relabel one. At least one topic is always to learn; if the learner handled everything, the roadmap goes past what was tested.
+
+Limits the server enforces:
+
+- Three to eight graded questions. A conclusion before the third answer is refused unless the learner skipped, and the model must conclude at the eighth.
+- Every model reply is validated and retried once before the request fails. Quiz options are shuffled, because the model writes the correct one first.
+- The transcript comes from the browser and goes back into a prompt, so its shape and sizes are validated. Right or wrong is always worked out from the chosen and correct indexes, never taken as a field.
+- "Skip, I'm starting from zero" drops any answers given and returns a roadmap with every topic to learn and an assessment that says nothing was tested.
+
+Where this differs from the design above:
+
+- **The gap map and the roadmap are one review screen.** The assessment sits above the roadmap, and the learner corrects the plan by editing the roadmap.
+- **There is no "Retake quiz" button.** "Start over" returns to the goal box and discards the draft.
+- **There is no fallback roadmap.** If a turn fails, the learner sees an error and a retry, with everything answered so far kept.
+
+What is saved:
+
+- Topics keep their existing shape. Already-solid topics are `done`, the first topic to learn is `current`, and the rest are `todo`.
+- `projects.diagnostic` holds one object with the summary, the strands, and the full transcript (each question, its options, the correct index, the chosen index or null for "I don't know", the confidence, the reasoning, and any clarifying exchange). Nothing reads it yet.
+- Creating a project always inserts. Two projects may share a title.

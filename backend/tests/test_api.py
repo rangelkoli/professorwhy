@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db, main
+from app import db, main, seed
 from app.auth import require_auth
 
 app = main.app
@@ -32,6 +32,215 @@ def test_chat_without_database_returns_unavailable(monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": "user"})
     assert client.get("/api/chat").status_code == 503
+
+
+GOAL = "Learn DNS"
+REASONING = "A resolver keeps an answer until its TTL runs out"
+
+
+def clarify(**overrides):
+    return {
+        "kind": "clarify",
+        "question": "Which side of DNS matters to you?",
+        "options": ["Running a resolver", "Debugging lookups"],
+        **overrides,
+    }
+
+
+def quiz(**overrides):
+    return {
+        "kind": "quiz",
+        "strand": "Caching",
+        "question": "A record's TTL expires mid-session. What does the resolver do next?",
+        "options": ["Asks upstream again", "Keeps the old answer", "Fails the lookup", "Flushes every record"],
+        "explanation": "An expired answer is dropped, so the next lookup goes upstream.",
+        "answer": 0,
+        **overrides,
+    }
+
+
+def conclusion(known=(True, False, False, False), **overrides):
+    return {
+        "kind": "conclusion",
+        "title": "Understand DNS",
+        "summary": "You reason well about caching. The course starts at delegation.",
+        "strands": [{"strand": "Caching", "assessment": "You traced a TTL expiry. Negative caching is untested."}],
+        "roadmap": [
+            {"title": f"Topic {i}", "objective": f"Explain idea {i}.", "known": is_known}
+            for i, is_known in enumerate(known)
+        ],
+        **overrides,
+    }
+
+
+def answered(**overrides):
+    return quiz(**{"chosen": 0, "confidence": 75, "reasoning": REASONING, **overrides})
+
+
+CLARIFIED = clarify(reply="Debugging lookups")
+UNSURE = answered(chosen=None, confidence=None)
+THREE = [answered(), answered(chosen=1, confidence=95), UNSURE]
+EIGHT = [answered()] * 8
+
+
+@pytest.fixture
+def signed_in(monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": "user"})
+
+
+def serve_replies(monkeypatch, *replies):
+    """Replace the model call: hand out replies in order, repeat the last, raise the exceptions."""
+    calls = []
+
+    async def probe_turn(goal, turns, allowed, skipped):
+        calls.append((goal, turns, allowed, skipped))
+        result = replies[min(len(calls), len(replies)) - 1]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(main, "probe_turn", probe_turn)
+    return calls
+
+
+def post_probe(turns=(), **body):
+    return client.post("/api/probe", json={"goal": GOAL, "turns": list(turns), **body})
+
+
+def test_probe_requires_auth():
+    assert post_probe().status_code == 401
+
+
+def test_probe_shuffles_a_quiz_and_keeps_the_answer(signed_in, monkeypatch):
+    sent = quiz(answer=2)
+    turns = [CLARIFIED, answered()]
+    calls = serve_replies(monkeypatch, sent)
+
+    res = post_probe(turns, goal=f"  {GOAL}  ")
+    assert res.status_code == 200
+    assert calls == [(GOAL, turns, ["quiz"], False)]
+    got = res.json()
+    assert sorted(got["options"]) == sorted(sent["options"])
+    assert got["options"][got["answer"]] == sent["options"][2]
+    assert {**got, "options": sent["options"], "answer": 2} == sent
+
+    orders = {tuple(post_probe(turns).json()["options"]) for _ in range(8)}
+    assert len(orders) > 1, "eight replies all came back in one option order"
+
+
+@pytest.mark.parametrize(
+    "turns, skip, reply, allowed",
+    [
+        pytest.param([], False, clarify(), ["clarify", "quiz"], id="clarifying question on the first turn"),
+        pytest.param(THREE, False, conclusion(), ["quiz", "conclusion"], id="conclusion at the floor"),
+        pytest.param([CLARIFIED, *EIGHT], False, conclusion(), ["conclusion"], id="conclusion at the cap"),
+        pytest.param([], True, conclusion(), ["conclusion"], id="skipped"),
+        pytest.param([CLARIFIED], True, conclusion(), ["conclusion"], id="skipped after clarifying"),
+    ],
+)
+def test_probe_passes_an_allowed_reply_through(signed_in, monkeypatch, turns, skip, reply, allowed):
+    calls = serve_replies(monkeypatch, reply)
+    res = post_probe(turns, skip=skip)
+    assert res.status_code == 200
+    assert calls == [(GOAL, turns, allowed, skip)]
+    if skip:
+        assert any(topic["known"] for topic in reply["roadmap"])
+        reply = {**reply, "roadmap": [{**topic, "known": False} for topic in reply["roadmap"]]}
+    assert res.json() == reply
+
+
+def unusable(id, reply, turns=(answered(),), usable=quiz()):
+    return pytest.param(list(turns), reply, usable, id=id)
+
+
+@pytest.mark.parametrize(
+    "turns, reply, usable",
+    [
+        unusable("three options", quiz(options=["a", "b", "c"])),
+        unusable("duplicate options", quiz(options=["a", "a", "b", "c"])),
+        unusable("answer out of range", quiz(answer=4)),
+        unusable("blank string", quiz(question=" ")),
+        unusable("over-long string", quiz(explanation=REASONING * 60)),
+        unusable("not an object", [GOAL, REASONING]),
+        unusable("unknown kind", quiz(kind=REASONING)),
+        unusable("call raises", RuntimeError(f"{GOAL} {REASONING}")),
+        unusable("question past the cap", quiz(), turns=EIGHT, usable=conclusion()),
+        unusable("conclusion below the floor", conclusion(), turns=THREE[:2]),
+        unusable("late clarifying question", clarify()),
+        unusable("repeated clarifying question", clarify(), turns=[CLARIFIED]),
+        unusable("nothing left to learn", conclusion(known=[True] * 4), turns=THREE, usable=conclusion()),
+        unusable("three topics", conclusion(known=[False] * 3), turns=THREE, usable=conclusion()),
+        unusable("eight topics", conclusion(known=[False] * 8), turns=THREE, usable=conclusion()),
+    ],
+)
+def test_probe_retries_an_unusable_reply_once(signed_in, monkeypatch, caplog, turns, reply, usable):
+    calls = serve_replies(monkeypatch, reply)
+    assert post_probe(turns).status_code == 502
+    assert len(calls) == 2
+    assert len(caplog.records) == 2
+    assert GOAL not in caplog.text
+    assert REASONING not in caplog.text
+
+    calls = serve_replies(monkeypatch, reply, usable)
+    assert post_probe(turns).status_code == 200
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param({"turns": [answered()] * 10}, id="10 turns"),
+        pytest.param({"turns": [answered()] * 9}, id="9 quiz turns"),
+        pytest.param({"turns": [answered(), CLARIFIED]}, id="clarify turn at index 1"),
+        pytest.param({"turns": [answered(reasoning="r" * 1001)]}, id="over-long reasoning"),
+        pytest.param({"turns": [answered(question="q" * 1001)]}, id="over-long question"),
+        pytest.param({"turns": [answered(confidence=None)]}, id="chosen without confidence"),
+        pytest.param({"turns": [answered(chosen=None)]}, id="confidence without chosen"),
+        pytest.param({"turns": [answered(confidence=60)]}, id="confidence 60"),
+        pytest.param({"turns": [answered(options=["a", "b", "c"])]}, id="three options"),
+        pytest.param({"turns": [answered()], "skip": True}, id="skip with a quiz turn"),
+        pytest.param({"goal": "g" * 501}, id="over-long goal"),
+        pytest.param({"goal": "  "}, id="blank goal"),
+    ],
+)
+def test_probe_rejects_a_malformed_transcript(signed_in, monkeypatch, bad):
+    calls = serve_replies(monkeypatch, conclusion())
+    largest = {"goal": "g" * 500, "turns": [CLARIFIED, *[answered(reasoning="r" * 1000)] * 8]}
+    assert client.post("/api/probe", json=largest).status_code == 200
+    assert client.post("/api/probe", json={**largest, **bad}).status_code == 422
+    assert len(calls) == 1
+
+
+def diagnostic(**overrides):
+    return {
+        "summary": "You reason well about caching. The course starts at delegation.",
+        "strands": [{"strand": "Caching", "assessment": "You traced a TTL expiry."}],
+        "turns": [CLARIFIED, *THREE],
+        **overrides,
+    }
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param({"diagnostic": diagnostic(turns=[answered()] * 9)}, id="9 quiz turns"),
+        pytest.param({"diagnostic": diagnostic(turns=[answered(), CLARIFIED])}, id="clarify turn at index 1"),
+        pytest.param({"diagnostic": diagnostic(turns=[answered(confidence=None)])}, id="chosen without confidence"),
+        pytest.param({"diagnostic": diagnostic(summary="s" * 2001)}, id="over-long summary"),
+        pytest.param({"diagnostic": diagnostic(strands=[])}, id="no strands"),
+        pytest.param({"diagnostic": diagnostic(strands=diagnostic()["strands"] * 11)}, id="11 strands"),
+        pytest.param({"diagnostic": [answered()]}, id="a list"),
+        pytest.param({"goal": "g" * 501}, id="over-long goal"),
+    ],
+)
+def test_projects_validate_before_touching_the_database(monkeypatch, bad):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": "user"})
+    bare = {"title": "Understand DNS", "goal": "g" * 500, "roadmap": [{"id": "step-1", "title": "Names to numbers"}]}
+    valid = {**bare, "diagnostic": diagnostic()}
+    assert client.post("/api/projects", json=bare).status_code == 503
+    assert client.post("/api/projects", json=valid).status_code == 503
+    assert client.post("/api/projects", json={**valid, **bad}).status_code == 422
 
 
 @pytest.fixture
@@ -141,10 +350,40 @@ def test_projects_create_persist_and_isolate(chat_users, monkeypatch):
 
     repeat = client.post("/api/projects", json=payload)
     assert repeat.status_code == 200
-    assert repeat.json()["id"] == project_id
-    assert len(client.get("/api/projects").json()["projects"]) == 1
+    assert repeat.json()["id"] != project_id
+    assert len(client.get("/api/projects").json()["projects"]) == 2
 
     assert client.post("/api/projects", json={**payload, "title": "   "}).status_code == 422
 
     monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": other_user})
     assert client.get("/api/projects").json() == {"projects": []}
+
+
+def test_project_diagnostic_round_trips(chat_users, monkeypatch):
+    user_id, _ = chat_users
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
+    payload = {"title": "Understand DNS", "roadmap": [{"id": "step-1", "title": "Names to numbers"}]}
+
+    async def stored(created):
+        assert created.status_code == 200
+        async with db.database() as conn:
+            rows = await conn.execute(
+                "SELECT diagnostic FROM projects WHERE id = %s", (int(created.json()["id"]),)
+            )
+            return (await rows.fetchone())[0]
+
+    probed = client.post("/api/projects", json={**payload, "diagnostic": diagnostic()})
+    assert asyncio.run(stored(probed)) == diagnostic()
+    assert asyncio.run(stored(client.post("/api/projects", json=payload))) == {}
+
+
+def test_seed_twice_adds_each_project_once(chat_users, capsys):
+    user_id, _ = chat_users
+    titles = [project["title"] for project in seed.PROJECTS]
+
+    asyncio.run(seed.seed(user_id))
+    assert capsys.readouterr().out.splitlines() == [f"added: {title}" for title in titles]
+    asyncio.run(seed.seed(user_id))
+    assert capsys.readouterr().out.splitlines() == [f"exists: {title}" for title in titles]
+
+    assert [project["title"] for project in asyncio.run(db.projects(user_id))] == titles

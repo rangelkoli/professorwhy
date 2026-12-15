@@ -85,6 +85,10 @@ async def migrate():
             )
             """)
         await conn.execute("""
+            ALTER TABLE projects
+            ADD COLUMN IF NOT EXISTS diagnostic jsonb NOT NULL DEFAULT '{}'::jsonb
+            """)
+        await conn.execute("""
             CREATE INDEX IF NOT EXISTS projects_user_id_id_idx
             ON projects (user_id, id)
             """)
@@ -115,19 +119,17 @@ async def projects(user_id: str) -> list[dict]:
         ]
 
 
-async def add_project(user_id: str, title: str, goal: str, roadmap: list[dict]) -> int:
-    """Insert a project unless this user already has one with the same title."""
+async def add_project(
+    user_id: str, title: str, goal: str, roadmap: list[dict], diagnostic: dict
+) -> int:
+    """Always inserts: a user can hold several projects with the same title."""
     async with database() as conn:
-        existing = await conn.execute(
-            "SELECT id FROM projects WHERE user_id = %s AND title = %s",
-            (user_id, title),
-        )
-        row = await existing.fetchone()
-        if row:
-            return row[0]
         inserted = await conn.execute(
-            "INSERT INTO projects (user_id, title, goal, roadmap) VALUES (%s, %s, %s, %s) RETURNING id",
-            (user_id, title, goal, Jsonb(roadmap)),
+            """
+            INSERT INTO projects (user_id, title, goal, roadmap, diagnostic)
+            VALUES (%s, %s, %s, %s, %s) RETURNING id
+            """,
+            (user_id, title, goal, Jsonb(roadmap), Jsonb(diagnostic)),
         )
         project_id, = await inserted.fetchone()
         return project_id
