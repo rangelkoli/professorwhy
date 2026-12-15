@@ -2,18 +2,18 @@
 
 import { useAuth } from "@clerk/nextjs";
 import {
-  Background,
   Controls,
   Handle,
-  MarkerType,
   Position,
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  type Edge,
+  type EdgeProps,
   type Node,
   type NodeProps,
 } from "@xyflow/react";
-import { ArrowLeft, ArrowRight, CheckIcon, XIcon } from "lucide-react";
+import { ArrowLeft, ArrowRight } from "lucide-react";
 import {
   Component,
   createContext,
@@ -25,7 +25,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 
@@ -60,10 +59,10 @@ function cardsOf(lesson: LessonDraft, done: boolean): Card[] {
   return cards;
 }
 
-const CARD_WIDTH = 640;
-const CARD_GAP = 48;
-const GUTTER = 24;
-const MARGIN = 16;
+const CARD_WIDTH = 920;
+const CARD_GAP = 96;
+const GUTTER = 44;
+const MARGIN = 32;
 const MOVE_MS = 450;
 const REDUCED = "(prefers-reduced-motion: reduce)";
 const cardId = (index: number) => `card-${index}`;
@@ -71,10 +70,10 @@ const cardId = (index: number) => `card-${index}`;
 // Room a card gets until it is drawn and measured. A close guess keeps the board from jumping; the
 // only unmeasured card is always the newest one, at the end of the chain.
 function estimate(card: Card, lesson: LessonDraft) {
-  if (card.kind === "header") return 300;
-  if (card.kind === "check") return 280 + 220 * lesson.check.length;
+  if (card.kind === "header") return 340;
+  if (card.kind === "check") return 380 + 240 * lesson.check.length;
   const part = lesson.parts[card.index];
-  return 200 + (part.scene ? 360 : 0) + (part.teachBack ? 170 : 0);
+  return 120 + (part.scene ? 300 : 0) + (part.teachBack ? 130 : 0);
 }
 
 function Check({ questions }: { questions: Lesson["check"] }) {
@@ -82,19 +81,19 @@ function Check({ questions }: { questions: Lesson["check"] }) {
 
   return (
     <section aria-labelledby="check-heading">
-      <h2 id="check-heading" className="text-sm font-semibold">
+      <h2 id="check-heading" className="board-question">
         Check yourself
       </h2>
-      <p className="mt-0.5 text-xs text-muted-foreground">
+      <p className="board-note text-[15px] opacity-70">
         Not a gate. A wrong answer just shows what to reread.
       </p>
-      <ol className="mt-3 flex flex-col gap-3">
+      <ol className="mt-8 grid gap-10">
         {questions.map((question, q) => {
           const choice = picked[q];
           return (
-            <li key={q} className="rounded-2xl border border-border bg-card p-4 sm:p-5">
-              <p className="text-[15px] leading-6 font-medium text-pretty">{question.question}</p>
-              <div className="mt-3 flex flex-col gap-1.5">
+            <li key={q}>
+              <p className="text-pretty">{question.question}</p>
+              <div className="mt-3 grid justify-items-start gap-1">
                 {question.options.map((option, o) => {
                   const answered = choice !== undefined;
                   const right = answered && o === question.answer;
@@ -105,28 +104,19 @@ function Check({ questions }: { questions: Lesson["check"] }) {
                       type="button"
                       disabled={answered}
                       onClick={() => setPicked((prev) => ({ ...prev, [q]: o }))}
-                      className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-left text-sm leading-5 transition-colors ${
-                        right
-                          ? "border-emerald-600/50 bg-emerald-600/10"
-                          : wrong
-                            ? "border-destructive/50 bg-destructive/10"
-                            : answered
-                              ? "border-border/70 text-muted-foreground"
-                              : "border-border hover:bg-muted"
-                      }`}
+                      className={`board-option ${right ? "is-right" : ""} ${wrong ? "is-wrong" : ""}`}
                     >
-                      <span className="flex-1">{option}</span>
-                      {right && <CheckIcon className="mt-0.5 size-4 shrink-0 text-emerald-700" aria-label="Correct answer" />}
-                      {wrong && <XIcon className="mt-0.5 size-4 shrink-0 text-destructive" aria-label="Your answer" />}
+                      {option}
+                      {right && <span className="sr-only"> (the correct answer)</span>}
                     </button>
                   );
                 })}
               </div>
               {choice !== undefined && (
-                <p className="mt-3 border-l-2 border-border pl-3 text-sm leading-6" aria-live="polite">
-                  <span className="font-medium">
-                    {choice === question.answer ? "Right. " : "Not quite. "}
-                  </span>
+                <p className="board-note" aria-live="polite">
+                  <strong className={choice === question.answer ? "marker-green" : "marker-red"}>
+                    {choice === question.answer ? "Right." : "Not quite."}
+                  </strong>{" "}
                   {question.explanation}
                 </p>
               )}
@@ -140,27 +130,26 @@ function Check({ questions }: { questions: Lesson["check"] }) {
 
 function PartBody({ part, index }: { part: LessonPart; index: number }) {
   return (
-    <div>
-      <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-        {String(index + 1).padStart(2, "0")}
-      </span>
-      <p className="mt-1.5 text-base leading-7 font-medium tracking-tight text-pretty">{part.prose}</p>
+    <div className={`board-row ${part.scene ? "has-drawing" : ""}`}>
+      <div className="board-notes">
+        <span className="board-number">{String(index + 1).padStart(2, "0")}</span>
+        <p className="text-pretty">{part.prose}</p>
+        {part.teachBack && (
+          <label className="mt-5 block">
+            <span className="block text-pretty">{part.teachBack}</span>
+            {/* ponytail: practice only, not saved; persist it when lessons track teach-backs. */}
+            <textarea
+              rows={3}
+              placeholder="Write it in your own words."
+              className="board-input mt-2"
+            />
+          </label>
+        )}
+      </div>
       {part.scene && (
-        // Below sm the figure keeps its drawn size and scrolls sideways, so 12px labels stay readable.
-        <div className="mt-5 overflow-x-auto">
-          <SceneView scene={part.scene} className="mx-auto block max-w-none sm:max-w-full" />
+        <div className="board-drawing">
+          <SceneView scene={part.scene} className="block max-w-none" />
         </div>
-      )}
-      {part.teachBack && (
-        <label className="mt-4 block">
-          <span className="text-sm leading-6 text-pretty">{part.teachBack}</span>
-          {/* ponytail: practice only, not saved; persist it when lessons track teach-backs. */}
-          <textarea
-            rows={3}
-            placeholder="Write it in your own words."
-            className="mt-2 block w-full resize-y rounded-lg border border-border bg-background px-3 py-2 font-marker text-base leading-6 outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm"
-          />
-        </label>
       )}
     </div>
   );
@@ -214,24 +203,20 @@ const LessonCard = memo(function LessonCard({ id, data }: NodeProps<CardNode>) {
       style={{ width: CARD_WIDTH }}
       // pointer-events-auto: React Flow turns pointer events off on nodes that can't be dragged or selected.
       // nopan keeps drag-pan from stealing text selection and the teach-back textarea.
-      className={`card-in nopan pointer-events-auto rounded-2xl border bg-card p-4 text-left shadow-[0_2px_10px_rgba(0,0,0,0.04)] sm:p-6 ${
-        current ? "border-foreground/40 ring-2 ring-foreground/10" : "border-border opacity-70"
-      }`}
+      className={`board-card nopan pointer-events-auto relative text-left ${current ? "" : "is-faded"}`}
     >
       <Handle type="target" position={Position.Top} isConnectable={false} className="opacity-0!" />
       <CardBoundary reset={lesson}>
         {card.kind === "header" ? (
           <header>
-            <p className="text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Lesson</p>
-            <h1 className="mt-0.5 text-2xl font-semibold tracking-tight text-balance">{title}</h1>
-            {lesson.objective && (
-              <p className="mt-1 text-sm text-pretty text-muted-foreground">{lesson.objective}</p>
-            )}
+            <p className="board-eyebrow">Lesson</p>
+            <h1 className="board-question">{title}</h1>
+            {lesson.objective && <p className="board-note">{lesson.objective}</p>}
             {lesson.misconception && (
-              <div className="mt-5 rounded-2xl border border-border bg-muted/35 px-4 py-3">
-                <p className="text-xs font-medium text-muted-foreground">The trap this lesson removes</p>
-                <p className="mt-0.5 text-sm leading-6 text-pretty">{lesson.misconception}</p>
-              </div>
+              <p className="board-note">
+                <strong className="marker-red">The trap this lesson removes.</strong>{" "}
+                {lesson.misconception}
+              </p>
             )}
           </header>
         ) : card.kind === "part" ? (
@@ -246,6 +231,67 @@ const LessonCard = memo(function LessonCard({ id, data }: NodeProps<CardNode>) {
 });
 
 const nodeTypes = { card: LessonCard };
+
+/** The same key gives the same wobble, so a line never jitters when it renders again. */
+function seeded(key: string) {
+  let state = 7;
+  for (const char of key) state = (state * 31 + char.codePointAt(0)!) | 0;
+  state = Math.abs(state) || 1;
+  return () => {
+    state = (state * 1103515245 + 12345) & 0x7fffffff;
+    return state / 0x7fffffff;
+  };
+}
+
+const round = (value: number) => value.toFixed(1);
+
+/** A straight line between two cards, drawn by hand: six steps, each nudged sideways a little. */
+function sketchLine(key: string, [sx, sy]: [number, number], [tx, ty]: [number, number]) {
+  const rand = seeded(key);
+  const dx = tx - sx;
+  const dy = ty - sy;
+  const length = Math.hypot(dx, dy) || 1;
+  const steps = 6;
+  const points: [number, number][] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const wobble = i === 0 || i === steps ? 0 : (rand() - 0.5) * 3.2;
+    points.push([sx + dx * t - (dy / length) * wobble, sy + dy * t + (dx / length) * wobble]);
+  }
+  return {
+    path: points.map(([x, y], i) => `${i ? "L" : "M"} ${round(x)} ${round(y)}`).join(" "),
+    points,
+  };
+}
+
+/** An open arrowhead at the end of `points`. */
+function arrowhead(points: [number, number][], size = 12) {
+  const [x, y] = points.at(-1)!;
+  const [fromX, fromY] = points.at(-2)!;
+  const angle = Math.atan2(y - fromY, x - fromX);
+  const wing = (turn: number) => [x - size * Math.cos(angle + turn), y - size * Math.sin(angle + turn)];
+  const [ax, ay] = wing(0.45);
+  const [bx, by] = wing(-0.45);
+  return `M ${round(ax)} ${round(ay)} L ${round(x)} ${round(y)} L ${round(bx)} ${round(by)}`;
+}
+
+const SketchEdge = memo(function SketchEdge({
+  id,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+}: EdgeProps) {
+  const { path, points } = sketchLine(id, [sourceX, sourceY], [targetX, targetY]);
+  return (
+    <g className="board-edge">
+      <path d={path} />
+      <path d={arrowhead(points)} />
+    </g>
+  );
+});
+
+const edgeTypes = { sketch: SketchEdge };
 
 function Board({
   lesson,
@@ -287,11 +333,11 @@ function Board({
     selectable: false,
     data: { card, current: index === position, title, lesson },
   }));
-  const edges = nodes.slice(1).map((_, index) => ({
+  const edges: Edge[] = nodes.slice(1).map((_, index) => ({
     id: `${cardId(index)}-${cardId(index + 1)}`,
     source: cardId(index),
     target: cardId(index + 1),
-    markerEnd: { type: MarkerType.ArrowClosed },
+    type: "sketch",
   }));
 
   // Brings the current card, centered, into the space above the chat dock and the lesson bar. The
@@ -302,9 +348,15 @@ function Board({
     const root = element.parentElement;
     const dock = root?.parentElement?.querySelector<HTMLElement>('[data-slot="board-dock"]');
     const bar = root?.querySelector<HTMLElement>('[data-slot="lesson-bar"]');
-    const scale = Math.min(1, (element.clientWidth - 2 * GUTTER) / CARD_WIDTH);
+    const fits = Math.min(1, (element.clientWidth - 2 * GUTTER) / CARD_WIDTH);
     const space = element.clientHeight - (dock?.offsetHeight ?? 0) - (bar?.offsetHeight ?? 0);
     const height = heightOf(position);
+    // A finished card taller than the room above the dock is shown whole, like a finished answer. While
+    // the model writes, the scale stays put so cards don't shrink under the learner mid-stream.
+    const scale =
+      !writing && height * fits > space - MARGIN
+        ? Math.max(0.25, (space - MARGIN) / height)
+        : fits;
     const top = MARGIN + Math.max(0, (space - MARGIN - height * scale) / 2);
     setPlaced(true);
     void flow.setViewport(
@@ -352,15 +404,13 @@ function Board({
   }, []);
 
   return (
-    <div
-      ref={container}
-      className={`scheme-light h-full w-full bg-muted/20 ${placed ? "" : "invisible"}`}
-    >
+    <div ref={container} className={`whiteboard h-full w-full ${placed ? "" : "invisible"}`}>
       <Measure.Provider value={onMeasure}>
         <ReactFlow
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
           defaultViewport={{ x: 0, y: 0, zoom: 1 }}
           minZoom={0.15}
           maxZoom={1.5}
@@ -375,16 +425,7 @@ function Board({
           nodesFocusable={false}
           edgesFocusable={false}
           elementsSelectable={false}
-          // ponytail: React Flow defaults resolve light-dark() at :root, so the canvas stays dark on a dark-mode OS
-          style={
-            {
-              "--xy-background-color": "transparent",
-              "--xy-background-pattern-color": "var(--color-border)",
-              "--xy-edge-stroke": "var(--color-muted-foreground)",
-            } as CSSProperties
-          }
         >
-          <Background gap={20} size={1.5} />
           <Controls showInteractive={false} position="top-right" />
         </ReactFlow>
       </Measure.Provider>

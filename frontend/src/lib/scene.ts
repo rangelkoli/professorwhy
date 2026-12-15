@@ -373,8 +373,20 @@ function routeEdges(scene: Scene, out: Placed, measure: TextMeasure) {
     const ca = { x: a.x + a.w / 2, y: a.y + a.h / 2 };
     const cb = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
 
-    // A backward arrow would cut through everything between the two ends, so it drops below the row.
-    if (cb.x < ca.x - 4) {
+    // Side by side, with the room between them and anything standing in the way.
+    const left = a.x <= b.x ? a : b;
+    const right = a.x <= b.x ? b : a;
+    const room = right.x - (left.x + left.w);
+    const row = Math.abs(cb.y - ca.y) < 4;
+    const through =
+      row &&
+      Object.values(out.boxes).some(
+        (box) => box !== a && box !== b && box.x > left.x + left.w - 1 && box.x + box.w < right.x + 1,
+      );
+
+    // A backward arrow, or one through a box between its ends, would cut through everything in between,
+    // so it drops below the row.
+    if (cb.x < ca.x - 4 || through) {
       const dip = Math.max(a.y + a.h, b.y + b.h) + 34;
       const sx = ca.x;
       const sy = a.y + a.h;
@@ -416,14 +428,18 @@ function routeEdges(scene: Scene, out: Placed, measure: TextMeasure) {
     const dx = p2.x - p1.x;
     const dy = p2.y - p1.y;
     const len = Math.hypot(dx, dy) || 1;
+    // A label with no room between the two boxes goes under the row, where it has the width of the figure.
+    const crowded = row && edge.label !== undefined && measure(edge.label, SMALL) > room;
     push(
       {
         ...base,
         d: `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`,
-        labelAt: [
-          (p1.x + p2.x) / 2 - (dy / len) * 11,
-          (p1.y + p2.y) / 2 + (dx / len) * 11,
-        ],
+        labelAt: crowded
+          ? [(p1.x + p2.x) / 2, Math.max(a.y + a.h, b.y + b.h) + 14]
+          : [
+              (p1.x + p2.x) / 2 - (dy / len) * 11,
+              (p1.y + p2.y) / 2 + (dx / len) * 11,
+            ],
       },
       [p1.x, p1.y],
       [p2.x, p2.y],

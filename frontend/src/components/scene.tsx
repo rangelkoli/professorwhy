@@ -56,6 +56,9 @@ const label = {
   textAnchor: "middle",
   dominantBaseline: "central",
   fontSize: 12,
+  // The board is written in marker; a figure keeps the font its layout measured, so labels stay inside
+  // their boxes. `style`, because a CSS variable does not resolve in a presentation attribute.
+  style: { fontFamily: "var(--font-sans)" },
   fill: INK,
 } as const;
 
@@ -355,7 +358,7 @@ export function SceneView({ scene, step, className }: { scene: Scene; step?: num
               {...label}
               fontSize={10}
               fill={MUTED}
-              stroke="var(--card)"
+              stroke="var(--background)"
               strokeWidth={4}
               strokeLinejoin="round"
               paintOrder="stroke"

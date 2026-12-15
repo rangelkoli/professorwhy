@@ -264,6 +264,40 @@ test("a line outside free is sized by its two ends", () => {
   assert.equal(placed.height, 40);
 });
 
+test("a label with no room between two boxes goes under the row", () => {
+  const placed = run({
+    root: { t: "row", gap: 8, kids: [node("a", "A"), node("b", "B")] },
+    edges: [{ from: "a", to: "b", label: "first arrow" }],
+  });
+
+  const bottom = Math.max(...placed.leaves.map((leaf) => leaf.y + leaf.h));
+  const [edge] = placed.edges;
+  assert.ok(edge.labelAt[1] > bottom, `label at ${edge.labelAt[1]}, row ends at ${bottom}`);
+});
+
+test("an edge through a box between its ends drops below the row", () => {
+  const placed = run({
+    root: { t: "row", gap: 8, kids: [node("a", "A"), node("b", "B"), node("c", "C")] },
+    edges: [{ from: "a", to: "c", label: "sum" }],
+  });
+
+  const bottom = Math.max(...placed.leaves.map((leaf) => leaf.y + leaf.h));
+  const [edge] = placed.edges;
+  assert.ok(edge.labelAt[1] > bottom, `label at ${edge.labelAt[1]}, row ends at ${bottom}`);
+  assert.ok(placed.pad.bottom >= 26, `bottom pad ${placed.pad.bottom}`);
+});
+
+test("a label that fits the gap stays beside its arrow", () => {
+  const placed = run({
+    root: { t: "row", gap: 40, kids: [node("a", "A"), node("b", "B")] },
+    edges: [{ from: "a", to: "b", label: "q" }],
+  });
+
+  const bottom = Math.max(...placed.leaves.map((leaf) => leaf.y + leaf.h));
+  const [edge] = placed.edges;
+  assert.ok(edge.labelAt[1] < bottom);
+});
+
 test("a tiny figure still gets at least a 120 by 80 canvas, centred", () => {
   const placed = run({ root: { t: "row", kids: [{ t: "dot", id: "d" }] } });
 
