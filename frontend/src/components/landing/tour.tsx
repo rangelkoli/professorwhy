@@ -33,15 +33,14 @@ export function Tour() {
     <section className="tour" id="how-it-works" aria-labelledby="tour-title">
       <div className="wrap">
         <h2 id="tour-title">Bring your own question</h2>
-        <ol data-playing="true">
+        <ol>
           {steps.map(({ title, text }, index) => (
             <li key={title}>
-              <button type="button" aria-pressed={index === active} onClick={() => setActive(index)}>
+              <button type="button" aria-current={index === active ? "step" : undefined} onClick={() => setActive(index)}>
                 <strong>{title}</strong>
                 <span>{text}</span>
                 {index === active && (
-                  <svg viewBox="0 0 300 12" preserveAspectRatio="none" aria-hidden="true"
-                    onAnimationEnd={() => setActive((index + 1) % steps.length)}>
+                  <svg viewBox="0 0 300 12" preserveAspectRatio="none" aria-hidden="true">
                     <path d="M3 8C50 3 110 10 170 5S270 3 297 7" />
                   </svg>
                 )}

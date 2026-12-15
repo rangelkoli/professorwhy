@@ -1,7 +1,7 @@
 "use client"
 
-import { useState } from "react"
-import type { ReactNode } from "react"
+import { useRef, useState } from "react"
+import type { KeyboardEvent, ReactNode } from "react"
 import { Air } from "@/components/landing/air"
 
 type Answer = {
@@ -43,13 +43,41 @@ const answers: Answer[] = [
 
 export function LessonCheck() {
   const [choice, setChoice] = useState<Answer | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const buttons = useRef<Array<HTMLButtonElement | null>>([])
+
+  function pick(answer: Answer) {
+    setChoice(answer)
+    setAttempt(n => n + 1)
+  }
+
+  // A radio group moves and selects with the arrow keys, so one tab stop reaches every answer.
+  function onKeyDown(event: KeyboardEvent, index: number) {
+    const moves: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }
+    const move = moves[event.key]
+    const next = move ? (index + move + answers.length) % answers.length : event.key === "Home" ? 0 : event.key === "End" ? answers.length - 1 : null
+    if (next === null) return
+    event.preventDefault()
+    buttons.current[next]?.focus()
+    pick(answers[next])
+  }
 
   return (
     <section id="check" className="check wrap" aria-labelledby="check-title">
-      <h2 id="check-title">Did it stick? Why does air cool as it rises?</h2>
-      <div className="answers" role="group" aria-labelledby="check-title">
-        {answers.map(answer => (
-          <button key={answer.label} type="button" aria-pressed={choice === answer} data-correct={!!answer.correct} onClick={() => setChoice(answer)}>
+      <h2 id="check-title" tabIndex={-1}>Did it stick? Why does air cool as it rises?</h2>
+      <div className="answers" role="radiogroup" aria-labelledby="check-title">
+        {answers.map((answer, index) => (
+          <button
+            key={answer.label}
+            ref={el => { buttons.current[index] = el }}
+            type="button"
+            role="radio"
+            aria-checked={choice === answer}
+            tabIndex={choice ? (choice === answer ? 0 : -1) : index === 0 ? 0 : -1}
+            data-correct={!!answer.correct}
+            onClick={() => pick(answer)}
+            onKeyDown={event => onKeyDown(event, index)}
+          >
             <svg className="sketch" viewBox="0 -10 300 216" aria-hidden="true"><g filter="url(#rough)">{answer.sketch}</g></svg>
             {answer.label}
             {/* The red or green marker that circles your pick, the way a click does in the app. */}
@@ -57,7 +85,10 @@ export function LessonCheck() {
           </button>
         ))}
       </div>
-      <p role="status">{choice ? choice.feedback : "Pick the drawing that explains it."}</p>
+      <p role="status">
+        {choice ? choice.feedback : "Pick the drawing that explains it."}
+        {attempt > 1 && <span className="sr-only"> Answer {attempt}.</span>}
+      </p>
     </section>
   )
 }
