@@ -57,6 +57,39 @@ const scenes: Scene[] = [
     ],
   },
   {
+    title: "Recursion tree",
+    root: {
+      t: "tree",
+      node: { t: "node", id: "t", label: "T(n)" },
+      kids: [
+        {
+          t: "tree",
+          node: { t: "node", id: "a", label: "T(n-1)" },
+          kids: [
+            { t: "node", id: "a1", label: "..." },
+            { t: "node", id: "a2", label: "..." },
+          ],
+        },
+        {
+          t: "tree",
+          node: { t: "node", id: "b", label: "T(n-1)" },
+          kids: [
+            { t: "node", id: "b1", label: "..." },
+            { t: "node", id: "b2", label: "..." },
+          ],
+        },
+      ],
+    },
+    edges: [
+      { from: "t", to: "a" },
+      { from: "t", to: "b" },
+      { from: "a", to: "a1" },
+      { from: "a", to: "a2" },
+      { from: "b", to: "b1" },
+      { from: "b", to: "b2" },
+    ],
+  },
+  {
     title: "Cycle",
     root: {
       t: "ring",

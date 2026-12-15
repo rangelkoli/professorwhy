@@ -310,6 +310,23 @@ EVERY_KIND = {
     "edges": [{"from": "a", "to": "c", "label": "asks", "kind": "line", "curve": True, "step": 1}],
 }
 
+TREE = {
+    "title": "A recursion",
+    "root": {
+        "t": "tree",
+        "node": {"t": "node", "id": "n", "label": "T(n)"},
+        "kids": [
+            {
+                "t": "tree",
+                "node": {"t": "node", "id": "a", "label": "T(n-1)"},
+                "kids": [{"t": "node", "id": "a1", "label": "..."}],
+            },
+            {"t": "node", "id": "b", "label": "T(n-1)"},
+        ],
+    },
+    "edges": [{"from": "n", "to": "a"}, {"from": "n", "to": "b"}, {"from": "a", "to": "a1"}],
+}
+
 PLACED = {
     "root": {
         "t": "free", "w": 320, "h": 200,
@@ -329,6 +346,7 @@ PLACED = {
         pytest.param(drawn(scene(leaves=12, edges=16)), id="largest scene"),
         pytest.param(drawn(EVERY_KIND), id="every container, leaf, shape and motion"),
         pytest.param(drawn(PLACED), id="node and dot placed in free"),
+        pytest.param(drawn(TREE), id="a tree of nodes"),
     ],
 )
 def test_lesson_round_trips_as_the_frontend_reads_it(reply):

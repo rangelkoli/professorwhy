@@ -136,6 +136,57 @@ test("a ring places children evenly around its centre", () => {
   assert.ok(centres[1][0] > middle + 90);
 });
 
+test("a tree centres each node over its children, one level below", () => {
+  const tree = (id, kids = []) => ({ t: "tree", node: node(id), kids, gap: 20, level: 40 });
+  const placed = run({
+    root: tree("root", [tree("l", [node("l1"), node("l2")]), tree("r", [node("r1"), node("r2")])]),
+    edges: [
+      { from: "root", to: "l" },
+      { from: "root", to: "r" },
+    ],
+  });
+
+  const centre = (id) => {
+    const box = placed.boxes[id];
+    return [box.x + box.w / 2, box.y + box.h / 2];
+  };
+  const [rootX, rootY] = centre("root");
+  const [lX, lY] = centre("l");
+  const [rX, rY] = centre("r");
+
+  assert.equal(rootX, (lX + rX) / 2);
+  assert.equal(lY, rY);
+  assert.ok(lY > rootY);
+
+  assert.equal(centre("l1")[1], centre("l2")[1]);
+  assert.equal(centre("r1")[1], centre("r2")[1]);
+  assert.equal(centre("l")[0], (centre("l1")[0] + centre("l2")[0]) / 2);
+  assert.equal(centre("r")[0], (centre("r1")[0] + centre("r2")[0]) / 2);
+});
+
+test("an edge down to a left child runs straight, not around the back", () => {
+  const placed = run({
+    root: {
+      t: "column",
+      gap: 30,
+      kids: [node("p", "P"), { t: "row", gap: 40, kids: [node("l", "L"), node("r", "R")] }],
+    },
+    edges: [{ from: "p", to: "l" }],
+  });
+
+  assert.match(placed.edges[0].d, /^M [\d.]+ [\d.]+ L [\d.]+ [\d.]+$/);
+});
+
+test("a wide parent still keeps its children's subtrees from overlapping", () => {
+  const tree = (id, kids = []) => ({ t: "tree", node: node(id, "A much wider label"), kids, gap: 16 });
+  const placed = run({
+    root: tree("root", [tree("l", [node("l1"), node("l2")]), tree("r", [node("r1"), node("r2")])]),
+  });
+
+  const right = placed.boxes.l2.x + placed.boxes.l2.w;
+  assert.ok(right <= placed.boxes.r1.x, `left leaves end at ${right}, right leaves start at ${placed.boxes.r1.x}`);
+});
+
 /** Every coordinate an edge's path and label use must land inside the padded canvas. */
 const assertOnCanvas = (placed) => {
   const { width, height, pad } = placed;
