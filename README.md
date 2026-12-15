@@ -37,6 +37,7 @@ Each Clerk user has one saved chat history. The API saves each submitted prompt 
 cd backend && uv run pytest -q            # API tests, no API key needed
 uv run python ../agent/src/agent/graph.py # agent wiring self-check
 cd frontend && npm run build
+node --test src/lib/probe.test.mjs       # probe scoring self-check
 ```
 
 Set `TEST_DATABASE_URL` to a disposable Postgres database to include the persistence and account-isolation integration test. The test runs the schema setup and removes its own test rows.

@@ -3,6 +3,7 @@
 Extend by adding tools to TOOLS and editing SYSTEM_PROMPT.
 """
 
+import json
 import os
 from functools import lru_cache
 from typing import Annotated, TypedDict
@@ -21,6 +22,10 @@ SYSTEM_PROMPT = (
     "You are a helpful assistant. Use the provided tools when they help, "
     "otherwise answer directly and concisely."
 )
+
+PROBE_PROMPT = """You plan what a learner should study and write one quiz question per concept to find what they already know. Given their goal, return JSON with this shape:
+{"title": "short name for the subject, at most 6 words, with no mention of a quiz or diagnostic", "concepts": [{"title": "...", "objective": "one sentence saying what the learner will be able to do", "question": "one multiple-choice question testing this concept", "options": ["four", "distinct", "answer", "choices"], "answer": 0}]}
+Write 5 to 7 concepts ordered from foundational to advanced. Each has exactly four options, and answer is the zero-based index of the correct one. Return only the JSON object."""
 
 
 @tool
@@ -46,13 +51,17 @@ def _text(content) -> str:
     )
 
 
-def build_graph():
+def _llm() -> ChatOpenAI:
     # ponytail: placeholder key keeps the keyless wiring self-check constructible
-    llm = ChatOpenAI(
+    return ChatOpenAI(
         model=MODEL,
         base_url=BASE_URL,
         api_key=SecretStr(os.getenv("FIREWORKS_API_KEY") or "not-set"),
-    ).bind_tools(TOOLS)
+    )
+
+
+def build_graph():
+    llm = _llm().bind_tools(TOOLS)
 
     def call_model(state: State):
         messages = [("system", SYSTEM_PROMPT), *state["messages"]]
@@ -80,6 +89,13 @@ async def run_agent(messages: list[dict]) -> str:
     """Run the agent on a list of {"role", "content"} dicts, return final text."""
     result = await get_graph().ainvoke({"messages": messages})
     return _text(result["messages"][-1].content)
+
+
+async def draft_probe(goal: str) -> dict:
+    """Draft a project title and quiz concepts for a goal. Unvalidated: the caller checks the shape."""
+    llm = _llm().bind(response_format={"type": "json_object"})
+    reply = await llm.ainvoke([("system", PROBE_PROMPT), ("user", goal)])
+    return json.loads(_text(reply.content))
 
 
 if __name__ == "__main__":

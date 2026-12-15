@@ -53,9 +53,13 @@ PROJECTS = [
 
 async def seed(user_id: str) -> None:
     await db.migrate()
+    # ponytail: read-then-insert, so two seeds racing for one user both add; an advisory lock if that matters
+    existing = {project["title"] for project in await db.projects(user_id)}
     for project in PROJECTS:
-        added = await db.add_project(user_id, project["title"], project["goal"], project["roadmap"])
-        print(f"{'added' if added else 'exists'}: {project['title']}")
+        exists = project["title"] in existing
+        if not exists:
+            await db.add_project(user_id, project["title"], project["goal"], project["roadmap"], [])
+        print(f"{'exists' if exists else 'added'}: {project['title']}")
 
 
 if __name__ == "__main__":

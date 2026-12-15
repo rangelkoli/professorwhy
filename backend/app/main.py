@@ -1,13 +1,14 @@
 import logging
 import os
+import random
 from typing import Annotated, Literal
 
-from agent import run_agent
+from agent import draft_probe, run_agent
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg import Error as PostgresError
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, ValidationError, field_validator
 
 from app import db
 from app.auth import require_auth
@@ -60,10 +61,54 @@ class ProjectList(BaseModel):
     projects: list[Project]
 
 
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+Sentence = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+Option = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+Options = Annotated[list[Option], Field(min_length=4, max_length=4)]
+
+
+class DiagnosticEntry(BaseModel):
+    title: Title
+    question: Sentence
+    options: Options
+    chosen: Annotated[int, Field(ge=0, le=4)] | None = None
+    state: Literal["known", "missing", "uncertain"]
+
+
 class ProjectCreate(BaseModel):
-    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-    goal: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] = ""
+    title: Title
+    goal: Sentence = ""
     roadmap: Annotated[list[Topic], Field(min_length=1, max_length=50)]
+    diagnostic: Annotated[list[DiagnosticEntry], Field(max_length=7)] = []
+
+
+class ProbeRequest(BaseModel):
+    goal: Sentence
+
+
+class Concept(BaseModel):
+    title: Title
+    objective: Sentence
+    question: Sentence
+    options: Options
+    answer: Annotated[int, Field(ge=0, le=3)]
+
+    @field_validator("options")
+    @classmethod
+    def distinct(cls, options: list[str]) -> list[str]:
+        if len(set(options)) != len(options):
+            raise ValueError("options must be distinct")
+        return options
+
+    def shuffled(self) -> "Concept":
+        correct = self.options[self.answer]
+        options = random.sample(self.options, k=len(self.options))
+        return self.model_copy(update={"options": options, "answer": options.index(correct)})
+
+
+class Probe(BaseModel):
+    title: Title
+    concepts: Annotated[list[Concept], Field(min_length=5, max_length=7)]
 
 
 async def chat_owner(user: dict = Depends(require_auth)) -> str:
@@ -112,9 +157,32 @@ async def get_projects(response: Response, user_id: str = Depends(chat_owner)) -
 @app.post("/api/projects")
 async def create_project(req: ProjectCreate, user_id: str = Depends(chat_owner)) -> Project:
     project_id = await db.add_project(
-        user_id, req.title, req.goal, [t.model_dump() for t in req.roadmap]
+        user_id,
+        req.title,
+        req.goal,
+        [t.model_dump() for t in req.roadmap],
+        [d.model_dump() for d in req.diagnostic],
     )
     return Project.model_validate(await db.project(user_id, project_id))
+
+
+@app.post("/api/probe")
+async def probe(req: ProbeRequest, user_id: str = Depends(chat_owner)) -> Probe:
+    # ponytail: one blind retry; feed the validation errors back to the model if drafts keep failing
+    for _ in range(2):
+        # A draft paraphrases the goal, so the logs name the error kind and never quote the draft.
+        try:
+            draft = Probe.model_validate(await draft_probe(req.goal))
+        except ValidationError as exc:
+            logger.warning(
+                "Probe draft failed validation: %s",
+                exc.errors(include_input=False, include_url=False, include_context=False),
+            )
+        except Exception as exc:
+            logger.warning("Probe draft failed: %s", type(exc).__name__)
+        else:
+            return draft.model_copy(update={"concepts": [c.shuffled() for c in draft.concepts]})
+    raise HTTPException(status_code=502, detail="Could not draft a diagnostic")
 
 
 @app.post("/api/chat")

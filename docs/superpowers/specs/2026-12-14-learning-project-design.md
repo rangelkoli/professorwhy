@@ -193,3 +193,19 @@ A first-time learner can:
 8. Return later and resume the project from saved memory.
 
 The build is not successful if the learner cannot edit the roadmap, if the diagnostic blocks progress, or if a topic chat cannot be resumed from its saved evidence.
+
+## Probe build decisions
+
+The first build covers steps 1 to 4 on `/dashboard/new`. It differs from the design above in four places.
+
+- **Adaptivity is early stop only.** Questions are asked in concept order, foundational first. Two misses in a row end the quiz, and the concepts never reached are marked uncertain. There is no medium-difficulty start and no moving up or down.
+- **The gap map and the roadmap are one review screen.** Each topic row carries its evidence (answered correctly, missed, weren't sure, not tested) and a know it / need it toggle. The roadmap is built in code from the concepts and their states. There is no second model call and no separate gap map step.
+- **There is no "Retake quiz" button.** "Start over" returns to the goal box and discards the draft.
+- **There is no fallback roadmap.** If the probe cannot be drafted, the learner sees an error and a retry, with the goal kept. The seeded roadmaps are deleted.
+
+Smaller choices the design left to the builder:
+
+- One model call drafts the title and 5 to 7 concepts, each with one four-option question. The server validates the draft, retries once, and shuffles the options. The browser adds "I'm not sure" and does the scoring.
+- A wrong answer and "I'm not sure" both count as a miss. Missing and uncertain topics are saved as `todo`, known topics as `done`, and the first topic still needed as `current`.
+- `projects.diagnostic` stores, per concept, the question, the options, the chosen answer, and the scored state. It records what the probe found, so a learner's toggle on the review screen changes the roadmap and not this record. Nothing reads it yet.
+- Creating a project always inserts. Two projects may share a title.
