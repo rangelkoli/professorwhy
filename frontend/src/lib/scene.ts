@@ -1,0 +1,462 @@
+/**
+ * A lesson figure as data. The model writes the tree, this module turns it into geometry.
+ * Free of React and the DOM so the placement rules can be tested under node.
+ */
+
+export type Tone = 1 | 2 | 3 | 4 | 5 | "muted";
+export type Point = readonly [number, number];
+
+export type Motion =
+  | { kind: "along"; from: string; to: string; dur: number; loop?: boolean }
+  | { kind: "swap"; with: string; at: number }
+  | { kind: "pulse"; period: number };
+
+type Timed = { step?: number };
+
+export type NodeLeaf = Timed & {
+  t: "node";
+  id: string;
+  label: string;
+  shape?: "box" | "pill" | "circle";
+  tone?: Tone;
+  motion?: Motion;
+  at?: Point;
+};
+
+export type TextLeaf = Timed & { t: "text"; text: string; at?: Point; small?: boolean };
+
+export type DotLeaf = Timed & { t: "dot"; id: string; tone?: Tone; motion?: Motion; at?: Point };
+
+export type ChartLeaf = Timed & {
+  t: "chart";
+  w: number;
+  h: number;
+  at?: Point;
+  data: { label: string; value: number }[];
+};
+
+type ShapeBase = Timed & { t: "shape"; tone?: Tone; fill?: boolean; alpha?: number; weight?: number };
+
+export type ShapeLeaf = ShapeBase &
+  (
+    | { shape: "line"; at: Point; to: Point; arrow?: boolean }
+    | { shape: "rect"; at: Point; w: number; h: number; rx?: number }
+    | { shape: "circle"; at: Point; r: number; dash?: boolean }
+    | { shape: "ellipse"; at: Point; rx: number; ry: number }
+    | { shape: "polygon"; points: Point[] }
+    | { shape: "path"; d: string }
+  );
+
+export type Leaf = NodeLeaf | TextLeaf | DotLeaf | ChartLeaf | ShapeLeaf;
+
+export type Container = Timed &
+  (
+    | { t: "row" | "column" | "overlay"; gap?: number; kids: Child[] }
+    | { t: "grid"; cols?: number; gap?: number; kids: Child[] }
+    | { t: "ring"; r?: number; kids: Child[] }
+    | { t: "free"; w: number; h: number; kids: Child[] }
+  );
+
+export type Child = Container | Leaf;
+
+export type Edge = Timed & {
+  from: string;
+  to: string;
+  label?: string;
+  kind?: "arrow" | "line";
+  curve?: boolean;
+};
+
+export type Scene = { title?: string; root: Container; edges?: Edge[] };
+
+export type TextMeasure = (text: string, size: number) => number;
+
+/** Width of a 12px sans label when no canvas is available, for tests and server-side checks. */
+export const estimateText: TextMeasure = (text, size) => text.length * size * 0.55;
+
+const FONT = 12;
+const SMALL = 10;
+const NODE_H = 34;
+const DOT = 10;
+const PAD = 14;
+const MIN_W = 120;
+const MIN_H = 80;
+
+export type Box = {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  shape?: "box" | "pill" | "circle";
+};
+
+export type PlacedLeaf = { leaf: Leaf; x: number; y: number; w: number; h: number; step?: number };
+
+export type PlacedEdge = {
+  from: string;
+  to: string;
+  d: string;
+  label?: string;
+  labelAt?: Point;
+  marker: boolean;
+};
+
+export type Pad = { top: number; right: number; bottom: number; left: number };
+
+export type Placed = {
+  width: number;
+  height: number;
+  /** Room around the root so edge curves and labels stay on the canvas. */
+  pad: Pad;
+  leaves: PlacedLeaf[];
+  boxes: Record<string, Box>;
+  edges: PlacedEdge[];
+};
+
+type Size = { w: number; h: number };
+
+const isLeaf = (n: Child): n is Leaf =>
+  n.t === "node" || n.t === "text" || n.t === "dot" || n.t === "chart" || n.t === "shape";
+
+function bounds(points: readonly Point[]) {
+  if (!points.length) return { x: 0, y: 0, w: 0, h: 0 };
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
+
+/** Top-left corner of a line or polygon in its own coordinates; the drawing subtracts it from the placed box. */
+export function shapeOrigin(n: ShapeLeaf): Point {
+  if (n.shape === "polygon") return [bounds(n.points).x, bounds(n.points).y];
+  if (n.shape === "line") return [Math.min(n.at[0], n.to[0]), Math.min(n.at[1], n.to[1])];
+  return [0, 0];
+}
+
+function shapeSize(n: ShapeLeaf): Size {
+  switch (n.shape) {
+    case "polygon":
+      return bounds(n.points);
+    case "line":
+      return bounds([n.at, n.to]);
+    case "circle":
+      return { w: n.r * 2, h: n.r * 2 };
+    case "ellipse":
+      return { w: n.rx * 2, h: n.ry * 2 };
+    case "rect":
+      return { w: n.w, h: n.h };
+    default:
+      return { w: 0, h: 0 };
+  }
+}
+
+function sizeOf(n: Child, measure: TextMeasure, cache: Map<Child, Size>): Size {
+  const hit = cache.get(n);
+  if (hit) return hit;
+
+  let s: Size;
+  if (n.t === "node") {
+    const w = Math.max(62, measure(n.label, FONT) + 26);
+    s = { w, h: n.shape === "circle" ? w : NODE_H };
+  }
+  else if (n.t === "text") s = { w: measure(n.text, n.small ? SMALL : FONT), h: n.small ? 12 : 14 };
+  else if (n.t === "dot") s = { w: DOT, h: DOT };
+  else if (n.t === "chart") s = { w: n.w, h: n.h };
+  else if (n.t === "shape") s = shapeSize(n);
+  else s = containerSize(n, measure, cache);
+
+  cache.set(n, s);
+  return s;
+}
+
+function containerSize(n: Container, measure: TextMeasure, cache: Map<Child, Size>): Size {
+  const sizes = n.kids.map((kid) => sizeOf(kid, measure, cache));
+  const total = (pick: (s: Size) => number) => sizes.reduce((sum, s) => sum + pick(s), 0);
+  const most = (pick: (s: Size) => number) => Math.max(0, ...sizes.map(pick));
+  const spans = (gap: number) => gap * Math.max(0, sizes.length - 1);
+
+  switch (n.t) {
+    case "row":
+      return { w: total((s) => s.w) + spans(n.gap ?? 22), h: most((s) => s.h) };
+    case "column":
+      return { w: most((s) => s.w), h: total((s) => s.h) + spans(n.gap ?? 14) };
+    case "grid": {
+      const cols = n.cols ?? 2;
+      const gap = n.gap ?? 14;
+      const rows = Math.ceil(sizes.length / cols);
+      return {
+        w: cols * most((s) => s.w) + gap * Math.max(0, cols - 1),
+        h: rows * most((s) => s.h) + gap * Math.max(0, rows - 1),
+      };
+    }
+    case "ring": {
+      const r = n.r ?? 92;
+      return { w: 2 * (r + most((s) => s.w) / 2), h: 2 * (r + most((s) => s.h) / 2) };
+    }
+    case "overlay":
+      return { w: most((s) => s.w), h: most((s) => s.h) };
+    default:
+      return { w: n.w, h: n.h };
+  }
+}
+
+function place(
+  n: Child,
+  x: number,
+  y: number,
+  out: Placed,
+  measure: TextMeasure,
+  cache: Map<Child, Size>,
+  inherited?: number,
+) {
+  const s = sizeOf(n, measure, cache);
+  const step = n.step ?? inherited;
+
+  if (isLeaf(n)) {
+    out.leaves.push({ leaf: n, x, y, w: s.w, h: s.h, step });
+    if (n.t === "node") out.boxes[n.id] = { x, y, w: s.w, h: s.h, shape: n.shape ?? "box" };
+    if (n.t === "dot") out.boxes[n.id] = { x, y, w: s.w, h: s.h, shape: "circle" };
+    return;
+  }
+
+  const kids = n.kids;
+  switch (n.t) {
+    case "row": {
+      const gap = n.gap ?? 22;
+      let cx = x;
+      for (const kid of kids) {
+        const ks = sizeOf(kid, measure, cache);
+        place(kid, cx, y + (s.h - ks.h) / 2, out, measure, cache, step);
+        cx += ks.w + gap;
+      }
+      break;
+    }
+    case "column": {
+      const gap = n.gap ?? 14;
+      let cy = y;
+      for (const kid of kids) {
+        const ks = sizeOf(kid, measure, cache);
+        place(kid, x + (s.w - ks.w) / 2, cy, out, measure, cache, step);
+        cy += ks.h + gap;
+      }
+      break;
+    }
+    case "grid": {
+      const cols = n.cols ?? 2;
+      const gap = n.gap ?? 14;
+      const cw = Math.max(0, ...kids.map((kid) => sizeOf(kid, measure, cache).w));
+      const ch = Math.max(0, ...kids.map((kid) => sizeOf(kid, measure, cache).h));
+      kids.forEach((kid, i) => {
+        const ks = sizeOf(kid, measure, cache);
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        place(
+          kid,
+          x + col * (cw + gap) + (cw - ks.w) / 2,
+          y + row * (ch + gap) + (ch - ks.h) / 2,
+          out,
+          measure,
+          cache,
+          step,
+        );
+      });
+      break;
+    }
+    case "ring": {
+      const r = n.r ?? 92;
+      const cx = x + s.w / 2;
+      const cy = y + s.h / 2;
+      kids.forEach((kid, i) => {
+        const ks = sizeOf(kid, measure, cache);
+        const angle = -Math.PI / 2 + (i * 2 * Math.PI) / kids.length;
+        place(
+          kid,
+          cx + r * Math.cos(angle) - ks.w / 2,
+          cy + r * Math.sin(angle) - ks.h / 2,
+          out,
+          measure,
+          cache,
+          step,
+        );
+      });
+      break;
+    }
+    case "overlay": {
+      for (const kid of kids) {
+        const ks = sizeOf(kid, measure, cache);
+        place(kid, x + (s.w - ks.w) / 2, y + (s.h - ks.h) / 2, out, measure, cache, step);
+      }
+      break;
+    }
+    case "free": {
+      for (const kid of kids) {
+        const ks = sizeOf(kid, measure, cache);
+        // Lines and polygons are drawn in the container's own coordinates, so their box sits where their points are.
+        if (kid.t === "shape" && (kid.shape === "line" || kid.shape === "polygon")) {
+          const [ox, oy] = shapeOrigin(kid);
+          place(kid, x + ox, y + oy, out, measure, cache, step);
+          continue;
+        }
+        // Everything else, nodes and dots included, is centred on its `at`.
+        const at = "at" in kid && kid.at ? kid.at : ([0, 0] as const);
+        place(kid, x + at[0] - ks.w / 2, y + at[1] - ks.h / 2, out, measure, cache, step);
+      }
+      break;
+    }
+  }
+}
+
+function boundary(box: Box, toward: { x: number; y: number }) {
+  const cx = box.x + box.w / 2;
+  const cy = box.y + box.h / 2;
+  const dx = toward.x - cx;
+  const dy = toward.y - cy;
+
+  if (box.shape === "circle") {
+    const r = box.w / 2;
+    const len = Math.hypot(dx, dy) || 1;
+    return { x: cx + (dx / len) * r, y: cy + (dy / len) * r };
+  }
+
+  const scale = Math.min((box.w / 2) / Math.abs(dx || 1e-6), (box.h / 2) / Math.abs(dy || 1e-6));
+  return { x: cx + dx * scale, y: cy + dy * scale };
+}
+
+/** Centre of the box `t` of the way from one box's centre to the other's, for motion with no edge to ride. */
+export function between(a: Box, b: Box, t: number): Point {
+  const ax = a.x + a.w / 2;
+  const ay = a.y + a.h / 2;
+  return [ax + (b.x + b.w / 2 - ax) * t, ay + (b.y + b.h / 2 - ay) * t];
+}
+
+/** Routes every edge and reports each point a route or label uses, so layout can size the canvas around them. */
+function routeEdges(scene: Scene, out: Placed, measure: TextMeasure) {
+  const mid = { x: out.width / 2, y: out.height / 2 };
+  const routed: PlacedEdge[] = [];
+  const points: Point[] = [];
+  const push = (edge: PlacedEdge, ...used: Point[]) => {
+    routed.push(edge);
+    points.push(...used);
+    if (edge.label && edge.labelAt) {
+      const [lx, ly] = edge.labelAt;
+      const half = measure(edge.label, SMALL) / 2;
+      points.push([lx - half, ly - 7], [lx + half, ly + 7]);
+    }
+  };
+
+  for (const edge of scene.edges ?? []) {
+    const a = out.boxes[edge.from];
+    const b = out.boxes[edge.to];
+    if (!a || !b) continue;
+
+    const marker = edge.kind !== "line";
+    const base = { from: edge.from, to: edge.to, marker, label: edge.label };
+
+    if (edge.from === edge.to) {
+      const cx = a.x + a.w / 2;
+      const top = a.y;
+      push(
+        {
+          ...base,
+          d: `M ${cx - 12} ${top} C ${cx - 34} ${top - 34}, ${cx + 34} ${top - 34}, ${cx + 12} ${top}`,
+          labelAt: [cx, top - 34],
+        },
+        [cx - 12, top],
+        [cx - 34, top - 34],
+        [cx + 34, top - 34],
+        [cx + 12, top],
+      );
+      continue;
+    }
+
+    const ca = { x: a.x + a.w / 2, y: a.y + a.h / 2 };
+    const cb = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+
+    // A backward arrow would cut through everything between the two ends, so it drops below the row.
+    if (cb.x < ca.x - 4) {
+      const dip = Math.max(a.y + a.h, b.y + b.h) + 34;
+      const sx = ca.x;
+      const sy = a.y + a.h;
+      const tx = cb.x;
+      const ty = b.y + b.h;
+      push(
+        {
+          ...base,
+          d: `M ${sx} ${sy} C ${sx} ${dip}, ${tx} ${dip}, ${tx} ${ty}`,
+          labelAt: [(sx + tx) / 2, dip - 8],
+        },
+        [sx, sy],
+        [sx, dip],
+        [tx, dip],
+        [tx, ty],
+      );
+      continue;
+    }
+
+    const p1 = boundary(a, cb);
+    const p2 = boundary(b, ca);
+
+    if (edge.curve) {
+      const mx = (p1.x + p2.x) / 2;
+      const my = (p1.y + p2.y) / 2;
+      const vx = mx - mid.x;
+      const vy = my - mid.y;
+      const len = Math.hypot(vx, vy) || 1;
+      const ctrl: Point = [mx + (vx / len) * 38, my + (vy / len) * 38];
+      push(
+        { ...base, d: `M ${p1.x} ${p1.y} Q ${ctrl[0]} ${ctrl[1]} ${p2.x} ${p2.y}`, labelAt: ctrl },
+        [p1.x, p1.y],
+        ctrl,
+        [p2.x, p2.y],
+      );
+      continue;
+    }
+
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const len = Math.hypot(dx, dy) || 1;
+    push(
+      {
+        ...base,
+        d: `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`,
+        labelAt: [
+          (p1.x + p2.x) / 2 - (dy / len) * 11,
+          (p1.y + p2.y) / 2 + (dx / len) * 11,
+        ],
+      },
+      [p1.x, p1.y],
+      [p2.x, p2.y],
+    );
+  }
+
+  return { edges: routed, points };
+}
+
+export function layout(scene: Scene, measure: TextMeasure = estimateText): Placed {
+  const cache = new Map<Child, Size>();
+  const pad: Pad = { top: PAD, right: PAD, bottom: PAD, left: PAD };
+  const out: Placed = { width: 0, height: 0, pad, leaves: [], boxes: {}, edges: [] };
+  const size = sizeOf(scene.root, measure, cache);
+  out.width = size.w;
+  out.height = size.h;
+  place(scene.root, 0, 0, out, measure, cache);
+  const { edges, points } = routeEdges(scene, out, measure);
+  out.edges = edges;
+
+  for (const [px, py] of points) {
+    pad.left = Math.max(pad.left, -px);
+    pad.top = Math.max(pad.top, -py);
+    pad.right = Math.max(pad.right, px - out.width);
+    pad.bottom = Math.max(pad.bottom, py - out.height);
+  }
+
+  // A tiny figure still gets a readable canvas; the spare room is split so the content stays centred.
+  const spareW = Math.max(0, MIN_W - (out.width + pad.left + pad.right)) / 2;
+  const spareH = Math.max(0, MIN_H - (out.height + pad.top + pad.bottom)) / 2;
+  pad.left += spareW;
+  pad.right += spareW;
+  pad.top += spareH;
+  pad.bottom += spareH;
+  return out;
+}
