@@ -3,7 +3,7 @@ import Link from "next/link";
 
 import { GraphCanvas, type CanvasNode } from "@/components/graph-canvas";
 import { layered, place, roadmapGraph } from "@/lib/graph";
-import type { Project, TopicStatus } from "@/lib/projects";
+import type { Project, Topic, TopicStatus } from "@/lib/projects";
 
 export function TopicMark({ status }: { status: TopicStatus }) {
   if (status === "done") {
@@ -27,13 +27,99 @@ export function TopicMark({ status }: { status: TopicStatus }) {
   );
 }
 
-const NODE = { w: 208, h: 64, gapX: 24, gapY: 40 };
+const NODE = { w: 200, h: 64, gapX: 24, gapY: 40 };
+const PAD_X = 24;
+const PAD_Y = 36;
+const LOOP =
+  "M 9 3 C 40 -2, 88 -3, 97 9 C 102 32, 102 78, 95 93 C 72 102, 22 102, 4 94 C -2 74, -3 22, 3 8 C 5 3, 10 1, 17 0";
 
 const STATUS_CLASS: Record<TopicStatus, string> = {
-  done: "border-emerald-600/40 bg-emerald-50/40",
-  current: "border-[#7251FA] bg-card ring-3 ring-[#7251FA]/15",
-  todo: "border-border bg-card",
+  done: "border-emerald-600/35",
+  current: "border-border",
+  todo: "border-border",
 };
+
+const STATUS_LABEL: Record<TopicStatus, string> = {
+  done: "Done",
+  current: "Up next",
+  todo: "Later",
+};
+
+function TopicNode({
+  projectId,
+  topic,
+  status,
+  buildsOn,
+  step,
+}: {
+  projectId: string;
+  topic: Topic;
+  status: TopicStatus;
+  buildsOn: number[];
+  step?: number;
+}) {
+  return (
+    <div
+      className={`relative flex h-full w-full items-center rounded-2xl border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:bg-muted/40 ${STATUS_CLASS[status]}`}
+    >
+      {status === "current" && (
+        <>
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            className="pointer-events-none absolute -top-2 -left-2 h-[calc(100%+16px)] w-[calc(100%+16px)] overflow-visible"
+          >
+            <path
+              d={LOOP}
+              fill="none"
+              stroke="#7251FA"
+              strokeWidth={2.25}
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          </svg>
+          <span
+            aria-hidden="true"
+            className="absolute -top-7 left-3 font-marker text-xs leading-5 font-semibold text-[#5B3FD0]"
+          >
+            Up next
+          </span>
+        </>
+      )}
+      <Link
+        href={`/dashboard/projects/${projectId}?topic=${topic.id}`}
+        aria-current={status === "current" ? "step" : undefined}
+        className="flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-l-2xl pl-3.5 pr-2 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      >
+        {step !== undefined && (
+          <span aria-hidden="true" className="text-xs text-muted-foreground tabular-nums">
+            {String(step).padStart(2, "0")}
+          </span>
+        )}
+        <TopicMark status={status} />
+        <span
+          title={topic.title}
+          className={`line-clamp-2 min-w-0 break-words flex-1 text-sm leading-5 font-medium ${status === "todo" ? "text-foreground/80" : ""}`}
+        >
+          {topic.title}
+        </span>
+        <span className="sr-only">
+          , {STATUS_LABEL[status]}
+          {buildsOn.length > 0 && `, builds on ${buildsOn.join(", ")}`}
+        </span>
+      </Link>
+      <Link
+        href={`/dashboard/projects/${projectId}?concepts=${topic.id}`}
+        aria-label={`Concept map for ${topic.title}`}
+        title="Concept map"
+        className="mr-2 flex size-8 shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      >
+        <Network aria-hidden="true" className="size-4" />
+      </Link>
+    </div>
+  );
+}
 
 export function RoadmapMap({ project }: { project: Project }) {
   const { ids, edges } = roadmapGraph(project.topics);
@@ -50,52 +136,57 @@ export function RoadmapMap({ project }: { project: Project }) {
     if (topic.status === "done") return "done";
     return topic.id === current?.id ? "current" : "todo";
   };
+  const buildsOnOf = (topic: Topic) =>
+    [...new Set(topic.requires ?? [])]
+      .map((ref) => position.get(ref))
+      .filter((value): value is number => value !== undefined && value < position.get(topic.id)!)
+      .sort((a, b) => a - b);
+
+  const skips = edges.some((edge) => {
+    const from = layout.get(edge.from)?.layer ?? 0;
+    const to = layout.get(edge.to)?.layer ?? 0;
+    return to - from !== 1;
+  });
+
+  if (!skips && [...layout.values()].every((pos) => pos.slot === 0)) {
+    const ordered = project.topics
+      .filter((topic) => layout.has(topic.id))
+      .sort((a, b) => layout.get(a.id)!.layer - layout.get(b.id)!.layer);
+    return (
+      <ol className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-x-4 gap-y-6 pt-6">
+        {ordered.map((topic, index) => (
+          <li key={topic.id} className="h-16">
+            <TopicNode
+              projectId={project.id}
+              topic={topic}
+              status={statusOf(topic.id)}
+              buildsOn={buildsOnOf(topic)}
+              step={index + 1}
+            />
+          </li>
+        ))}
+      </ol>
+    );
+  }
 
   const positions = new Map(placed.nodes.map((node) => [node.id, node]));
   const nodes: CanvasNode[] = project.topics.flatMap((topic) => {
     const pos = positions.get(topic.id);
     if (!pos) return [];
-    const { x, y } = pos;
-    const id = topic.id;
-    const status = statusOf(id);
-    const buildsOn = [...new Set(topic.requires ?? [])]
-      .map((ref) => position.get(ref))
-      .filter((value): value is number => value !== undefined && value < position.get(id)!)
-      .sort((a, b) => a - b);
     return [
       {
-        id,
-        x,
-        y,
+        id: topic.id,
+        x: pos.x + PAD_X,
+        y: pos.y + PAD_Y,
         w: NODE.w,
         h: NODE.h,
         content: (
-          <>
-            <Link
-              href={`/dashboard/projects/${project.id}?topic=${topic.id}`}
-              className={`flex h-full w-full items-center rounded-2xl border px-3 py-2 shadow-[0_1px_3px_rgba(0,0,0,0.03)] transition-colors hover:border-foreground/20 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${STATUS_CLASS[status]}`}
-            >
-              <span className="flex min-w-0 items-center gap-2 pr-7">
-                <TopicMark status={status} />
-                <span
-                  title={topic.title}
-                  className="line-clamp-2 min-w-0 flex-1 text-sm leading-5 font-medium"
-                >
-                  {topic.title}
-                </span>
-              </span>
-              {buildsOn.length > 0 && (
-                <span className="sr-only">Builds on {buildsOn.join(", ")}</span>
-              )}
-            </Link>
-            <Link
-              href={`/dashboard/projects/${project.id}?concepts=${topic.id}`}
-              aria-label={`Concept map for ${topic.title}`}
-              className="absolute top-1 right-1 flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-            >
-              <Network aria-hidden="true" className="size-4" />
-            </Link>
-          </>
+          <TopicNode
+            projectId={project.id}
+            topic={topic}
+            status={statusOf(topic.id)}
+            buildsOn={buildsOnOf(topic)}
+          />
         ),
       },
     ];
@@ -104,28 +195,22 @@ export function RoadmapMap({ project }: { project: Project }) {
   const canvasEdges = edges.map((edge) => ({
     ...edge,
     tone: byId.get(edge.from)?.status === "done" ? ("done" as const) : undefined,
+    insetStart: edge.from === current?.id ? 8 : undefined,
+    insetEnd: edge.to === current?.id ? 8 : undefined,
   }));
 
-  const skips = edges.some((edge) => {
-    const from = layout.get(edge.from)?.layer ?? 0;
-    const to = layout.get(edge.to)?.layer ?? 0;
-    return to <= from || to - from > 1;
-  });
-
   return (
-    <>
-      {(placed.width > 360 || skips) && (
-        <p className="mb-2 text-xs text-muted-foreground md:hidden">
-          Scroll sideways to see the whole map.
-        </p>
-      )}
-      <GraphCanvas
-        width={placed.width}
-        height={placed.height}
-        nodes={nodes}
-        edges={canvasEdges}
-        idPrefix="roadmap"
-      />
-    </>
+    <div className="@container">
+      <div className="rounded-xl bg-[radial-gradient(var(--color-border)_1px,transparent_1px)] [background-size:20px_20px]">
+        <GraphCanvas
+          width={placed.width + PAD_X * 2}
+          height={placed.height + PAD_Y + 16}
+          nodes={nodes}
+          edges={canvasEdges}
+          idPrefix="roadmap"
+          scrollHint
+        />
+      </div>
+    </div>
   );
 }

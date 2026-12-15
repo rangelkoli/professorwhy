@@ -833,6 +833,13 @@ async def create_project(
     return Project.model_validate(project)
 
 
+@app.delete("/api/projects/{project_id}", status_code=204)
+async def delete_project(project_id: int, user_id: str = Depends(chat_owner)) -> Response:
+    if not await db.delete_project(user_id, project_id):
+        raise HTTPException(status_code=404, detail="No such project")
+    return Response(status_code=204)
+
+
 @app.post("/api/projects/{project_id}/topics/{topic_id}/complete")
 async def complete_topic(project_id: int, topic_id: str, user_id: str = Depends(chat_owner)) -> Project:
     roadmap = await db.complete_topic(user_id, project_id, topic_id)

@@ -280,7 +280,8 @@ def _llm() -> ChatOpenAI:
         model=MODEL,
         base_url=BASE_URL,
         api_key=SecretStr(os.getenv("FIREWORKS_API_KEY") or "not-set"),
-        max_tokens=8192,
+        # ponytail: reasoning model spends ~12k tokens thinking before an in-depth lesson
+        max_tokens=32768,
     )
 
 

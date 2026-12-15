@@ -182,6 +182,16 @@ async def project(user_id: str, project_id: int) -> dict | None:
         }
 
 
+async def delete_project(user_id: str, project_id: int) -> bool:
+    """True when the user had that project and it is now gone."""
+    async with database() as conn:
+        rows = await conn.execute(
+            "DELETE FROM projects WHERE user_id = %s AND id = %s RETURNING id",
+            (user_id, project_id),
+        )
+        return await rows.fetchone() is not None
+
+
 async def write_logo(user_id: str, project_id: int, logo: str) -> str | None:
     """The logo now stored, or None when the user has no such project."""
     async with database() as conn:

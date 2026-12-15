@@ -7,6 +7,7 @@ import {
   ListChecks,
   LayoutDashboard,
   LogOut,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -72,6 +73,7 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
   const searchParams = useSearchParams();
   const currentProjectId = pathname.match(/^\/dashboard\/projects\/([^/]+)/)?.[1];
   const isDashboardHome = pathname === "/dashboard";
+  const isMastery = pathname === "/dashboard/mastery";
 
   useEffect(() => {
     setOpenMobile(false);
@@ -123,6 +125,25 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                 <Plus />
                 <span className="group-data-[collapsible=icon]:hidden">
                   New project
+                </span>
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              asChild
+              aria-label="Mastery map"
+              tooltip="Mastery map"
+              isActive={isMastery}
+              className="font-medium"
+            >
+              <Link
+                href="/dashboard/mastery"
+                aria-current={isMastery ? "page" : undefined}
+              >
+                <Network />
+                <span className="group-data-[collapsible=icon]:hidden">
+                  Mastery map
                 </span>
               </Link>
             </SidebarMenuButton>

@@ -164,7 +164,7 @@ export function Chat({
   return (
     <div
       data-dashboard-shell
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 sm:px-6"
+      className="flex flex-1 flex-col px-4 sm:px-6"
     >
       <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col pt-6 md:pt-8">
         {header}

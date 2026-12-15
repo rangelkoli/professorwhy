@@ -9,7 +9,7 @@ import { LessonStage } from "@/components/lesson-stage";
 import { ProjectLogo } from "@/components/project-logo";
 import { RoadmapMap } from "@/components/roadmap-map";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { loadLesson, loadProjects, type Project } from "@/lib/projects";
 
 // ponytail: auth() needs the request, so this route can't prerender
@@ -25,81 +25,112 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
     project.topics[0];
   const active = concepts ? project.topics.find((topic) => topic.id === concepts) : undefined;
   const percent = total === 0 ? 0 : Math.round((done / total) * 100);
-  const openTopic = active?.id ?? current?.id;
+  const focus = active ?? current;
+  const tab = (on: boolean) =>
+    `rounded-full px-3 py-1 font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${
+      on
+        ? "bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
+        : "text-muted-foreground hover:text-foreground"
+    }`;
 
   return (
-    <div className="mx-auto w-full min-w-0 max-w-3xl flex-1">
-      <div className="flex flex-col gap-3 pb-6 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <h1 className="flex items-center gap-2 text-lg font-semibold">
-            <ProjectLogo
-              projectId={project.id}
-              title={project.title}
-              logo={project.logo}
-              className="size-6"
-              draw
-            />
-            {project.title}
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            {remaining.length === 0
-              ? "Every topic is complete."
-              : `${remaining.length} of ${total} topics remaining`}
-          </p>
-        </div>
+    <div className="@container mx-auto w-full min-w-0 max-w-6xl flex-1">
+      <div className="flex flex-col gap-3 pb-6 sm:flex-row sm:items-center sm:justify-between">
+        <h1 className="flex items-center gap-2 text-lg font-semibold">
+          <ProjectLogo
+            projectId={project.id}
+            title={project.title}
+            logo={project.logo}
+            className="size-6"
+            draw
+          />
+          {project.title}
+        </h1>
         <nav
           aria-label="Project view"
-          className="inline-flex shrink-0 self-start rounded-full border border-border bg-muted/40 p-0.5 text-xs"
+          className="inline-flex shrink-0 self-start rounded-full border border-border bg-muted/40 p-0.5 text-xs sm:self-auto"
         >
           <Link
             href={`/dashboard/projects/${project.id}`}
             aria-current={concepts ? undefined : "page"}
-            className={`rounded-full px-3 py-1 font-medium transition-colors ${
-              concepts
-                ? "text-muted-foreground hover:text-foreground"
-                : "bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
-            }`}
+            className={tab(!concepts)}
           >
             Roadmap
           </Link>
           <Link
             href={`/dashboard/projects/${project.id}?concepts=${concepts ?? current?.id}`}
             aria-current={concepts ? "page" : undefined}
-            className={`rounded-full px-3 py-1 font-medium transition-colors ${
-              concepts
-                ? "bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
+            className={tab(Boolean(concepts))}
           >
             Concepts
           </Link>
         </nav>
       </div>
 
-      <div className="mb-6">
-        <div className="mb-1.5 flex items-center justify-between text-sm">
-          <span className="font-medium">Progress</span>
-          <span className="tabular-nums text-muted-foreground">
-            {done} / {total}
-          </span>
-        </div>
-        <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-          <div className="h-full rounded-full bg-emerald-600" style={{ width: `${percent}%` }} />
-        </div>
-      </div>
+      <div className="grid items-start gap-6 @5xl:grid-cols-[minmax(0,1fr)_304px]">
+        <aside className="grid gap-4 @xl:grid-cols-2 @5xl:flex @5xl:flex-col @5xl:sticky @5xl:top-6 @5xl:order-last">
+          {active || remaining.length > 0 ? (
+            focus && (
+              <section
+                aria-labelledby="focus-label"
+                className="rounded-xl bg-card p-4 ring-1 ring-foreground/10"
+              >
+                <p id="focus-label" className="text-xs font-medium text-[#5B3FD0]">
+                  {active ? "Selected topic" : "Up next"}
+                </p>
+                <p className="mt-1.5 font-marker text-lg leading-snug">{focus.title}</p>
+                <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+                  Topic {project.topics.indexOf(focus) + 1} of {total}
+                </p>
+                <Button
+                  asChild
+                  size="lg"
+                  className="mt-4 w-full bg-[#5B3FD0] text-white hover:bg-[#7251FA]"
+                >
+                  <Link href={`/dashboard/projects/${project.id}?topic=${focus.id}`}>
+                    Open whiteboard
+                    <ArrowRight />
+                  </Link>
+                </Button>
+              </section>
+            )
+          ) : (
+            project.topics[0] && (
+              <section
+                aria-labelledby="focus-label"
+                className="rounded-xl bg-card p-4 ring-1 ring-foreground/10"
+              >
+                <p id="focus-label" className="font-marker text-lg leading-snug">
+                  All done
+                </p>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  You finished all {total} topics in this roadmap.
+                </p>
+                <Button asChild variant="outline" size="lg" className="mt-4 w-full">
+                  <Link href={`/dashboard/projects/${project.id}?topic=${project.topics[0].id}`}>
+                    Revisit from the start
+                  </Link>
+                </Button>
+              </section>
+            )
+          )}
+          <section aria-label="Progress" className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+            <p className="flex items-center justify-between text-sm">
+              <span className="font-medium">{done} done</span>
+              <span className="text-muted-foreground tabular-nums">{remaining.length} left</span>
+            </p>
+            <div aria-hidden="true" className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+              <div className="h-full rounded-full bg-emerald-600" style={{ width: `${percent}%` }} />
+            </div>
+          </section>
+        </aside>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{concepts ? "Concept map" : "Roadmap"}</CardTitle>
-          <CardDescription>
-            {concepts
-              ? "Pick a topic to see the ideas its lesson teaches."
-              : "Arrows point from what a topic builds on. Pick one to open its whiteboard."}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="min-w-0">
+        <Card className="min-w-0">
           {active ? (
-            <>
+            <CardContent className="min-w-0">
+              <p className="mb-3 text-sm text-muted-foreground">
+                Pick a topic to see the ideas its lesson teaches.
+              </p>
               <div className="flex flex-wrap gap-1.5">
                 {project.topics.map((topic) => {
                   const on = topic.id === active.id;
@@ -108,9 +139,9 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
                       key={topic.id}
                       href={`/dashboard/projects/${project.id}?concepts=${topic.id}`}
                       aria-current={on ? "page" : undefined}
-                      className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+                      className={`rounded-full border px-3 py-1 text-xs transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${
                         on
-                          ? "border-[#7251FA] bg-[#7251FA] font-medium text-white"
+                          ? "border-[#5B3FD0] bg-[#5B3FD0] font-medium text-white"
                           : "border-border text-muted-foreground hover:border-foreground/25 hover:text-foreground"
                       }`}
                     >
@@ -128,21 +159,14 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
                   depth={project.depth}
                 />
               </div>
-            </>
+            </CardContent>
           ) : (
-            <RoadmapMap project={project} />
+            <CardContent className="min-w-0">
+              <RoadmapMap project={project} />
+            </CardContent>
           )}
-        </CardContent>
-      </Card>
-
-      {openTopic && (
-        <Button asChild className="mt-6">
-          <Link href={`/dashboard/projects/${project.id}?topic=${openTopic}`}>
-            Open whiteboard
-            <ArrowRight />
-          </Link>
-        </Button>
-      )}
+        </Card>
+      </div>
     </div>
   );
 }

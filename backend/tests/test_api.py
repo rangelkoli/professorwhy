@@ -1487,6 +1487,28 @@ def test_projects_create_persist_and_isolate(chat_users, monkeypatch):
     assert client.get("/api/projects").json() == {"projects": []}
 
 
+def test_project_delete_requires_auth():
+    assert client.delete("/api/projects/1").status_code == 401
+
+
+def test_project_delete_removes_only_the_owners_project(chat_users, monkeypatch):
+    user_id, other_user = chat_users
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
+    monkeypatch.setattr(main, "schedule_prefetch", lambda *args: None)
+    roadmap = [{"id": "step-1", "title": "One", "body": "", "status": "current"}]
+    project = client.post("/api/projects", json={"title": "Temp", "roadmap": roadmap}).json()
+    kept = client.post("/api/projects", json={"title": "Kept", "roadmap": roadmap}).json()
+
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": other_user})
+    assert client.delete(f"/api/projects/{project['id']}").status_code == 404
+    assert client.get("/api/projects").json() == {"projects": []}
+
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
+    assert client.delete(f"/api/projects/{project['id']}").status_code == 204
+    assert client.delete(f"/api/projects/{project['id']}").status_code == 404
+    assert [p["id"] for p in client.get("/api/projects").json()["projects"]] == [kept["id"]]
+
+
 def test_complete_topic_requires_auth():
     assert client.post("/api/projects/1/topics/step-1/complete").status_code == 401
 

@@ -1,6 +1,7 @@
 import { ArrowRight, Plus } from "lucide-react";
 import Link from "next/link";
 
+import { DeleteProject } from "@/components/delete-project";
 import type { Project, Topic } from "@/lib/projects";
 
 function ProgressRing({ percent }: { percent: number }) {
@@ -220,7 +221,8 @@ export function Overview({ projects }: { projects: Project[] }) {
                   {next ? `Next up: ${next.title}` : "Every topic complete"}
                 </p>
 
-                <div className="mt-4 flex items-center justify-end border-t border-border/60 pt-3">
+                <div className="mt-4 flex items-center justify-between gap-2 border-t border-border/60 pt-3">
+                  <DeleteProject projectId={project.id} title={project.title} />
                   <Link
                     href={actionHref}
                     className="group inline-flex items-center gap-1 text-xs font-medium text-[#5B3FD0] transition-colors hover:text-[#7251FA]"
