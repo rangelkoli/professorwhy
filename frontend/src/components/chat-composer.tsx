@@ -1,0 +1,158 @@
+"use client";
+
+import { ArrowUp, FileText, Plus, X } from "lucide-react";
+import { useRef, useState } from "react";
+
+import { Alert, AlertTitle } from "@/components/ui/alert";
+
+export type Attachment = { name: string; content: string };
+
+const MAX_FILES = 5;
+const MAX_FILE_BYTES = 100_000;
+const TEXT_FILE = /\.(txt|md|markdown|csv|tsv|json|ya?ml|toml|xml|html?|css|jsx?|tsx?|py|rb|go|rs|java|kt|c|h|cc|cpp|cs|php|sh|sql|log)$/i;
+const TEXT_ACCEPT =
+  "text/*,.txt,.md,.markdown,.csv,.tsv,.json,.yml,.yaml,.toml,.xml,.html,.css,.js,.jsx,.ts,.tsx,.py,.rb,.go,.rs,.java,.kt,.c,.h,.cc,.cpp,.cs,.php,.sh,.sql,.log";
+
+function isTextFile(file: File) {
+  return file.type.startsWith("text/") || TEXT_FILE.test(file.name);
+}
+
+export function ChatComposer({
+  onSubmit,
+  busy,
+  disabled,
+  placeholder,
+}: {
+  onSubmit: (content: string, attachments: Attachment[]) => Promise<boolean>;
+  busy?: boolean;
+  disabled?: boolean;
+  placeholder?: string;
+}) {
+  const [input, setInput] = useState("");
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [files, setFiles] = useState<Attachment[]>([]);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  async function addFiles(selected: FileList | null) {
+    if (!selected) return;
+    setAttachError(null);
+
+    const next = [...files];
+    for (const file of Array.from(selected)) {
+      if (next.length >= MAX_FILES) {
+        setAttachError(`Up to ${MAX_FILES} files per message.`);
+        break;
+      }
+      if (next.some((f) => f.name === file.name)) continue;
+      if (!isTextFile(file)) {
+        setAttachError(`${file.name} is not a text file.`);
+        continue;
+      }
+      if (file.size > MAX_FILE_BYTES) {
+        setAttachError(`${file.name} is over 100 KB.`);
+        continue;
+      }
+      next.push({ name: file.name, content: await file.text() });
+    }
+    setFiles(next);
+  }
+
+  function removeFile(name: string) {
+    setAttachError(null);
+    setFiles((current) => current.filter((file) => file.name !== name));
+  }
+
+  async function send(e: React.FormEvent) {
+    e.preventDefault();
+    const content = input.trim();
+    if ((!content && files.length === 0) || busy || disabled) return;
+
+    const ok = await onSubmit(content, files);
+    if (ok) {
+      setInput("");
+      setFiles([]);
+    }
+  }
+
+  return (
+    <>
+      {attachError && (
+        <Alert variant="destructive">
+          <AlertTitle>{attachError}</AlertTitle>
+        </Alert>
+      )}
+      <form
+        onSubmit={send}
+        className="rounded-3xl border border-border bg-card p-2 shadow-[0_2px_10px_rgba(0,0,0,0.04)] transition-[border-color,box-shadow] focus-within:border-foreground/25 focus-within:shadow-[0_4px_20px_rgba(0,0,0,0.06)]"
+      >
+        {files.length > 0 && (
+          <ul className="flex flex-wrap gap-1.5 px-2 pt-2">
+            {files.map((file) => (
+              <li
+                key={file.name}
+                className="flex h-7 max-w-52 items-center gap-1 rounded-lg bg-muted pl-2 pr-0.5 text-xs"
+              >
+                <FileText className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate">{file.name}</span>
+                <button
+                  type="button"
+                  onClick={() => removeFile(file.name)}
+                  aria-label={`Remove ${file.name}`}
+                  className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+                >
+                  <X className="size-3.5" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <textarea
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              e.currentTarget.form?.requestSubmit();
+            }
+          }}
+          rows={1}
+          placeholder={placeholder}
+          aria-label="Message"
+          disabled={disabled}
+          className="field-sizing-content max-h-[30dvh] w-full resize-none bg-transparent px-3 pt-2 pb-1 font-marker text-base leading-6 outline-none [scrollbar-width:thin] placeholder:text-muted-foreground/70 disabled:opacity-50 md:max-h-48 md:text-sm"
+        />
+        <div className="flex items-center justify-between gap-2 px-0.5 pb-0.5">
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            accept={TEXT_ACCEPT}
+            className="hidden"
+            onChange={(e) => {
+              void addFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => fileInput.current?.click()}
+            disabled={busy || disabled}
+            aria-label="Attach files"
+            title="Attach text files"
+            className="flex size-8 items-center justify-center rounded-full text-muted-foreground/80 transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+          >
+            <Plus className="size-4" />
+          </button>
+          <button
+            type="submit"
+            aria-label="Send"
+            disabled={busy || disabled || (!input.trim() && files.length === 0)}
+            className="flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground transition-[background-color,transform] hover:opacity-90 active:scale-95 disabled:bg-muted disabled:text-muted-foreground/60 disabled:active:scale-100"
+          >
+            <ArrowUp className="size-4" />
+          </button>
+        </div>
+      </form>
+    </>
+  );
+}
