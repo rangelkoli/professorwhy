@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 
 export function SiteHeader() {
   const pathname = usePathname();
-  if (pathname.startsWith("/dashboard")) return null;
+  if (pathname === "/" || pathname.startsWith("/dashboard")) return null;
 
   return (
     <header className="flex items-center justify-between border-b border-border px-6 py-3">

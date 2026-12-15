@@ -1,7 +1,9 @@
 // ponytail: seeded roadmaps until the backend drafts them per project
-export type RoadmapStep = { title: string; body: string };
+export type RoadmapStep = { id: string; title: string; body: string };
 
-const GENERIC: RoadmapStep[] = [
+type RoadmapSeed = Omit<RoadmapStep, "id">;
+
+const GENERIC: RoadmapSeed[] = [
   {
     title: "The core idea",
     body: "What it is, in one sentence you could repeat to someone else.",
@@ -24,7 +26,7 @@ const GENERIC: RoadmapStep[] = [
   },
 ];
 
-const SEEDED: Record<string, RoadmapStep[]> = {
+const SEEDED: Record<string, RoadmapSeed[]> = {
   photosynthesis: [
     {
       title: "Light in, sugar out",
@@ -178,5 +180,6 @@ const SEEDED: Record<string, RoadmapStep[]> = {
 };
 
 export function roadmapFor(topic: string): RoadmapStep[] {
-  return SEEDED[topic.trim().toLowerCase()] ?? GENERIC;
+  const steps = SEEDED[topic.trim().toLowerCase()] ?? GENERIC;
+  return steps.map((step, index) => ({ id: `step-${index + 1}`, ...step }));
 }

@@ -1,0 +1,211 @@
+/* Daybreak at the top of the page, night at the bottom. The sun's yellow is kept for the sun and the things you act on. */
+.landing {
+  --snow: #f5f8ff;
+  --mist: #dbe7fb;
+  --ink: #112d55;
+  --ink-2: #41557a;
+  --line: #112d5526;
+  --navy: #0a2550;
+  --chalk: #f3f6fd;
+  --sun: #fbb649;
+  --m-red: #bd3a2a;
+  --m-plum: #93357f;
+  --m-violet: #5b3fd0;
+  --m-blue: #2450b8;
+  --m-green: #23734a;
+  --sans: var(--font-gabarito), system-ui, sans-serif;
+  --hand: var(--font-shantell-sans), var(--sans);
+  --section: clamp(80px, 9vw, 136px);
+  --ease: cubic-bezier(.2,.7,.2,1);
+  margin: 0;
+  background: var(--snow);
+  color: var(--ink);
+  font: 400 18px/1.5 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+.landing * { box-sizing: border-box }
+.landing a { color: inherit; text-decoration: none }
+.landing button { font: inherit; color: inherit; cursor: pointer }
+.landing h1,.landing h2,.landing p,.landing ol { margin: 0 }
+.landing ol { padding: 0; list-style: none }
+.landing h1,.landing h2 { font-weight: 700; text-wrap: balance }
+.landing h1 { font-size: clamp(52px,7.1vw,120px); line-height: .94; letter-spacing: -.035em }
+.landing h2 { font-size: clamp(36px,4.6vw,68px); line-height: 1.02; letter-spacing: -.025em }
+.landing p { text-wrap: pretty }
+.landing :focus-visible { outline: 3px solid var(--m-blue); outline-offset: 3px }
+.landing .wrap { width: min(100% - 48px,1240px); margin-inline: auto }
+.landing .defs { position: absolute; width: 0; height: 0 }
+.landing .brand { display: flex; align-items: center; gap: 10px; font-size: 21px; font-weight: 650; letter-spacing: -.02em }
+.landing .brand img { width: 40px; height: 40px }
+.landing .red { color: var(--m-red) }
+.landing .plum { color: var(--m-plum) }
+.landing .violet { color: var(--m-violet) }
+.landing .blue { color: var(--m-blue) }
+
+/* Anything drawn by hand */
+.landing .air,.landing .sketch,.landing .pick-ring,.landing .tour li svg { overflow: visible; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round }
+.landing .molecule { fill: currentColor; stroke: none }
+
+/* Sign-up call to action */
+.landing .waitlist { max-width: 470px; scroll-margin-top: 40vh }
+.landing .button { height: 52px; padding: 0 24px; border: 0; border-radius: 26px; background: var(--sun); color: var(--navy); font-weight: 650; white-space: nowrap; transition: background .2s }
+.landing .button:hover { background: #ffc871 }
+.landing .waitlist > .button { display: inline-flex; align-items: center; justify-content: center; width: fit-content; height: 64px; padding: 0 32px; border-radius: 32px; text-align: center }
+.landing .waitlist p { margin-top: 12px; font-size: 16px }
+
+/* Hero: words on the left over the valley, the lesson drawn up the ridge on the right */
+.landing .hero { position: relative; isolation: isolate; display: flex; flex-direction: column; min-height: max(100svh,680px); overflow: clip; background: linear-gradient(#b9d1f6,#dfeafc 42%,#fff0d6 74%) }
+.landing .hero header { display: flex; justify-content: space-between; align-items: center; height: 84px }
+.landing .hero header > a:last-child { font-weight: 600 }
+.landing .hero header > a:last-child:hover,.landing footer nav a:hover { text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 2px }
+.landing .pitch { padding-block: clamp(16px,4.4svh,56px) 40px }
+.landing .pitch > p { max-width: 500px; margin: clamp(16px,2.6svh,28px) 0 clamp(20px,3.2svh,36px); font-size: clamp(18px,1.4vw,22px); line-height: 1.42 }
+
+.landing .landscape { position: absolute; inset: auto 0 0; z-index: -1; height: min(max(69svh,470px,30vw),46vw); pointer-events: none }
+.landing .landscape::after { content: ""; position: absolute; inset: 62% 0 0; background: linear-gradient(transparent,var(--navy) 62%) }
+/* The scene keeps the painting's shape and lines up on the right, so the tall peak is always in view. */
+.landing .scene { position: absolute; inset: 0 0 0 auto; aspect-ratio: 3200/940; container-type: size }
+.landing .scene > * { position: absolute }
+.landing .peaks,.landing .hills,.landing .forest,.landing .air { inset: 0; width: 100%; height: 100% }
+.landing .sun { left: 44.81%; top: 38.4%; width: 10.6%; border-radius: 50% }
+/* Spare width on the right, so a leaning layer never shows its edge. */
+.landing .hero .scene { right: -20px }
+/* A little lower than in the painting, so it rises clear of the form. */
+.landing .hero .sun { top: 48% }
+.landing .air { stroke-width: 5 }
+.landing .air text { fill: currentColor; stroke: none; font: 600 38px var(--hand) }
+.landing .pocket { fill: #ffffff8c }
+.landing .air > g { transition: opacity .4s }
+.landing .air .later { opacity: .16 }
+
+.landing .lesson { --m-red: #ffb0a4; --m-plum: #f5b0e4; --m-violet: #c9bbff; --m-blue: #a8c8ff; display: flex; justify-content: space-between; align-items: end; gap: 40px; margin-top: auto; padding-bottom: 36px; color: var(--chalk); font-family: var(--hand); scroll-margin-top: 80svh }
+.landing .lesson h2 { font: 650 26px/1.2 var(--hand); letter-spacing: 0 }
+.landing .lesson p { max-width: 640px; min-height: 3em; margin-top: 8px; font-size: 18px }
+.landing .dock { display: flex; flex: none; align-items: center; gap: 4px; padding: 5px; border: 1px solid #ffffff4d; border-radius: 30px; background: #0a2550b3; font: 500 16px var(--sans) }
+.landing .dock span { min-width: 60px; text-align: center; font-variant-numeric: tabular-nums }
+.landing .dock button,.landing .dock a { display: grid; place-items: center; min-width: 46px; height: 46px; padding: 0 14px; border: 0; border-radius: 23px; background: none }
+.landing .dock button:not(.go):hover { background: #ffffff26 }
+.landing .dock .go { padding: 0 22px; background: var(--chalk); color: var(--navy); font-weight: 650 }
+.landing .dock .go:hover { background: white }
+.landing .lesson :focus-visible,.landing .night a:focus-visible,.landing .night .button:focus-visible { outline-color: var(--sun) }
+
+/* Quiz: three drawings, and a marker that circles your pick */
+.landing .check { padding-block: var(--section); scroll-margin-top: 0 }
+.landing .check h2 { max-width: 15em }
+.landing .answers { display: grid; grid-template-columns: repeat(3,1fr); gap: 32px; margin-top: clamp(32px,4vw,56px) }
+.landing .answers button { position: relative; display: flex; flex-direction: column; align-items: center; gap: 24px; padding: 40px 28px 36px; border: 0; border-radius: 48px; background: none; font-weight: 550; font-size: 20px; line-height: 1.3 }
+.landing .sketch { width: min(100%,280px); stroke-width: 2.4; color: var(--m-blue) }
+.landing .answers .molecule { r: 3.4px }
+.landing .sketch-sun { fill: var(--sun); stroke: none }
+.landing .answers button:hover .sketch { color: var(--m-violet) }
+.landing .pick-ring { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--m-red); stroke-width: 4; pointer-events: none }
+/* The gap is longer than the path and the offset starts a little past it, so a round line cap never leaves a dot behind. */
+.landing .pick-ring rect { stroke-dasharray: 1 2; stroke-dashoffset: 1.1 }
+.landing [data-correct=true] .pick-ring { color: var(--m-green) }
+.landing [aria-pressed=true] .pick-ring rect { stroke-dashoffset: 0 }
+.landing .check > p { min-height: 1.5em; max-width: 34em; margin-top: 28px; font-size: 20px; color: var(--ink-2) }
+
+/* The app */
+.landing .tour { padding-block: var(--section); background: var(--mist) }
+.landing .tour ol { display: grid; grid-template-columns: repeat(4,1fr); gap: 32px; margin-top: clamp(32px,4vw,56px) }
+.landing .tour li button { position: relative; display: block; width: 100%; height: 100%; padding: 0 0 22px; border: 0; background: none; text-align: left }
+.landing .tour li strong { display: block; margin-bottom: 6px; font-size: 21px; font-weight: 650; line-height: 1.25 }
+.landing .tour li span { color: var(--ink-2); font-size: 17px; line-height: 1.42; display: block }
+.landing .tour li button:hover strong { color: var(--m-blue) }
+.landing .tour li svg { position: absolute; inset: auto 0 0; width: 100%; height: 10px; color: var(--m-blue); stroke-width: 3.5 }
+.landing .tour li path { vector-effect: non-scaling-stroke }
+
+/* Night: the same mountains after dark, with a question for every star */
+.landing .night { position: relative; isolation: isolate; display: flex; flex-direction: column; min-height: max(100svh,860px); overflow: clip; background: linear-gradient(#06142f,#12306b 62%,#2c57a6); color: var(--chalk) }
+.landing .night .landscape { height: max(330px,30vw) }
+.landing .night .scene img { filter: url(#moonlight) }
+.landing .night .scene .sun { filter: grayscale(1) brightness(1.2) }
+.landing .stars { position: relative; height: clamp(220px,30svh,320px); margin-top: 24px; font: 500 18px var(--hand) }
+.landing .stars svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; fill: none; stroke: #a8c8ff80; stroke-width: 1.5 }
+.landing .stars path { vector-effect: non-scaling-stroke }
+.landing .stars span { position: absolute; padding-top: 16px; translate: -50%; white-space: nowrap }
+.landing .stars .up { padding: 0 0 16px; translate: -50% -100% }
+.landing .stars .up::before { top: auto !important; bottom: -5px }
+.landing .stars span::before { content: ""; position: absolute; top: -5px; left: calc(50% - 5px); width: 10px; height: 10px; border-radius: 50%; background: white; box-shadow: 0 0 0 5px #ffffff26 }
+.landing .night h2 { margin-bottom: 32px; text-align: center }
+.landing .night .waitlist { margin-inline: auto; text-align: center }
+.landing footer { display: flex; justify-content: space-between; align-items: center; gap: 24px; margin-top: auto; padding-block: 28px; font-size: 17px }
+.landing footer nav { display: flex; flex-wrap: wrap; gap: 8px 32px }
+
+@media(max-width: 1200px) {
+  .landing .hero { --scene: max(clamp(300px,88vw,340px),min(56vw,520px)); min-height: 0; background: linear-gradient(#b9d1f6,#dfeafc 46%,#fff0d6 68%) }
+  .landing .hero header { height: 72px }
+  .landing .pitch { padding-bottom: 0 }
+  .landing h1 { font-size: clamp(52px,15.5vw,104px) }
+  .landing .hero .landscape { position: relative; inset: auto; height: var(--scene); margin-top: 92px }
+  .landing .hero .landscape::after { inset: 70% 0 -1px; background: linear-gradient(transparent,var(--navy) 94%) }
+  .landing .hero .scene { right: calc(var(--scene) * -.255) }
+  .landing .air text { font-size: 42px }
+  .landing .lesson { display: grid; gap: 20px; width: 100%; padding: 4px 24px 40px; background: var(--navy); scroll-margin-top: 50svh }
+  .landing .lesson p { min-height: 6em }
+  .landing .dock { justify-self: start }
+}
+/* Wide enough that the summit can rise beside the form instead of below it. */
+@media(min-width: 700px) and (max-width: 1200px) { .landing .hero .landscape { margin-top: 32px } }
+@media(max-width: 900px) {
+  .landing .tour ol { grid-template-columns: 1fr 1fr }
+}
+@media(max-width: 640px) {
+  .landing .waitlist > .button { width: 100% }
+  .landing .button { width: 100% }
+  .landing .answers { grid-template-columns: 1fr; gap: 12px }
+  .landing .answers button { flex-direction: row; gap: 20px; padding: 20px 24px; font-size: 18px; text-align: left; border-radius: 32px }
+  .landing .sketch { flex: none; width: 112px; stroke-width: 4 }
+  .landing .answers .molecule { r: 5px }
+  .landing .pick-ring { stroke-width: 3 }
+  .landing .pick-ring rect { rx: 32px }
+  /* Steps become a list, and only the current one explains itself. */
+  .landing .tour ol { grid-template-columns: 1fr; gap: 4px; margin-bottom: 28px }
+  .landing .tour li button { padding: 10px 0 }
+  .landing .tour li strong { margin: 0 }
+  .landing .tour li [aria-pressed=true] strong { color: var(--m-blue) }
+  .landing .tour li [aria-pressed=false] span { display: none }
+  /* Crop to the part that matters instead of shrinking the whole window. Tap to see all of it. */
+  .landing .night { min-height: 860px }
+  .landing .stars { height: 250px; font-size: 16px }
+  .landing .stars svg,.landing .stars span:nth-of-type(odd) { display: none }
+  .landing .stars span:nth-of-type(2) { left: 32% !important; top: 24% !important }
+  .landing .stars span:nth-of-type(4) { left: 66% !important; top: 50% !important }
+  .landing .stars span:nth-of-type(6) { left: 30% !important; top: 76% !important }
+  .landing footer { flex-direction: column; align-items: start }
+  .landing footer nav a { padding-block: 10px }
+}
+
+/* Motion. Everything above is the resting state, so reduced motion and no JavaScript both get the finished page. */
+@media(prefers-reduced-motion: no-preference) {
+  :root:has(.landing) { scroll-behavior: smooth }
+
+  /* The mountains. --far is how far back a layer sits: 0 for the forest in front, 1 for the sky.
+     Far layers fall behind as the page scrolls and lean less when the mouse moves, which reads as depth.
+     Sizes are in cqh, a share of the scene's height. The layers stop separating after 400px of scroll. */
+  .landing .hero .scene { scale: 1.04; transform-origin: 100% 100% }
+  .landing .hero .scene > * { translate: 0 calc(min(var(--scroll,0),400) * var(--far,0) * .033cqh) }
+  .landing .hero :is(.peaks,.hills,.forest,.air) { transform: translate(calc(var(--px,0) * (1 - var(--far)) * -28px),calc(var(--py,0) * (1 - var(--far)) * -10px)); transition: transform .7s var(--ease) }
+  .landing .hero :is(.peaks,.hills,.forest) { animation: lp-range 1.6s var(--ease) backwards }
+  .landing .forest { --far: 0; --from: 5% }
+  .landing .hills { --far: .4; --from: 9%; animation-delay: .1s !important }
+  .landing .peaks,.landing .air { --far: .8; --from: 15% }
+  .landing .hero .sun { animation: lp-sunrise 2.4s var(--ease) .2s backwards }
+
+  /* The lesson draws itself, one pocket of air after another */
+  .landing .air :is(path,.pocket) { stroke-dasharray: 1 2; animation: lp-ink .7s cubic-bezier(.5,0,.2,1) backwards; animation-delay: calc(var(--i) * .5s) }
+  .landing .air .pocket { animation: lp-ink .7s cubic-bezier(.5,0,.2,1) backwards,lp-fill .5s backwards; animation-delay: calc(var(--i) * .5s + .25s) }
+  .landing .air :is(text,.molecule) { animation: lp-fade .4s backwards; animation-delay: calc(var(--i) * .5s + .6s) }
+  .landing .lesson p { animation: lp-fade .4s }
+
+  .landing .pick-ring rect { transition: stroke-dashoffset .6s cubic-bezier(.5,0,.2,1) }
+  .landing .tour li svg { animation: lp-wipe 2s linear both }
+  .landing .in .stars svg { animation: lp-wipe 2.5s cubic-bezier(.4,0,.2,1) backwards }
+
+  @keyframes lp-range { from { opacity: 0; transform: translateY(var(--from)) } }
+  @keyframes lp-sunrise { from { transform: translateY(105%) } }
+  @keyframes lp-wipe { from { clip-path: inset(-20px 100% -20px 0) } to { clip-path: inset(-20px 0) } }
+  @keyframes lp-ink { from { stroke-dashoffset: 1.1 } }
+  @keyframes lp-fill { from { fill: #fff0 } }
+  @keyframes lp-fade { from { opacity: 0 } }
+}

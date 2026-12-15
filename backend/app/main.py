@@ -60,6 +60,12 @@ class ProjectList(BaseModel):
     projects: list[Project]
 
 
+class ProjectCreate(BaseModel):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    goal: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] = ""
+    roadmap: Annotated[list[Topic], Field(min_length=1, max_length=50)]
+
+
 async def chat_owner(user: dict = Depends(require_auth)) -> str:
     user_id = user.get("sub")
     if not isinstance(user_id, str) or not user_id:
@@ -101,6 +107,14 @@ def with_attachments(messages: list[dict], prompt: str, attachments: list[Attach
 async def get_projects(response: Response, user_id: str = Depends(chat_owner)) -> ProjectList:
     response.headers["Cache-Control"] = "no-store"
     return ProjectList.model_validate({"projects": await db.projects(user_id)})
+
+
+@app.post("/api/projects")
+async def create_project(req: ProjectCreate, user_id: str = Depends(chat_owner)) -> Project:
+    project_id = await db.add_project(
+        user_id, req.title, req.goal, [t.model_dump() for t in req.roadmap]
+    )
+    return Project.model_validate(await db.project(user_id, project_id))
 
 
 @app.post("/api/chat")

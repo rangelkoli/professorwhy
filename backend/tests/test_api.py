@@ -47,6 +47,7 @@ def chat_users(monkeypatch):
     async def cleanup():
         async with db.database() as conn:
             await conn.execute("DELETE FROM chat_turns WHERE user_id = ANY(%s)", (users,))
+            await conn.execute("DELETE FROM projects WHERE user_id = ANY(%s)", (users,))
 
     asyncio.run(cleanup())
 
@@ -116,3 +117,34 @@ def test_chat_attachments(chat_users, monkeypatch):
     assert '<file name="notes.md">' in calls[-1][-1]["content"]
     assert "DNS caches answers." in calls[-1][-1]["content"]
     assert client.get("/api/chat").json()["messages"][0]["attachments"] == [attachment]
+
+
+def test_projects_create_persist_and_isolate(chat_users, monkeypatch):
+    user_id, other_user = chat_users
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
+    roadmap = [
+        {"id": "step-1", "title": "The core idea", "body": "Start here.", "status": "current"},
+        {"id": "step-2", "title": "Check yourself", "body": "Quiz.", "status": "todo"},
+    ]
+    payload = {"title": "Bayes' theorem", "goal": "Learn Bayes' theorem", "roadmap": roadmap}
+
+    created = client.post("/api/projects", json=payload)
+    assert created.status_code == 200
+    project = created.json()
+    assert project["title"] == "Bayes' theorem"
+    assert project["topics"] == roadmap
+    project_id = project["id"]
+
+    listed = client.get("/api/projects")
+    assert listed.headers["Cache-Control"] == "no-store"
+    assert listed.json() == {"projects": [project]}
+
+    repeat = client.post("/api/projects", json=payload)
+    assert repeat.status_code == 200
+    assert repeat.json()["id"] == project_id
+    assert len(client.get("/api/projects").json()["projects"]) == 1
+
+    assert client.post("/api/projects", json={**payload, "title": "   "}).status_code == 422
+
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": other_user})
+    assert client.get("/api/projects").json() == {"projects": []}

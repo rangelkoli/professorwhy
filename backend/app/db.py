@@ -80,20 +80,32 @@ async def projects(user_id: str) -> list[dict]:
         ]
 
 
-async def add_project(user_id: str, title: str, goal: str, roadmap: list[dict]) -> bool:
+async def add_project(user_id: str, title: str, goal: str, roadmap: list[dict]) -> int:
     """Insert a project unless this user already has one with the same title."""
     async with database() as conn:
         existing = await conn.execute(
-            "SELECT 1 FROM projects WHERE user_id = %s AND title = %s",
+            "SELECT id FROM projects WHERE user_id = %s AND title = %s",
             (user_id, title),
         )
-        if await existing.fetchone():
-            return False
-        await conn.execute(
-            "INSERT INTO projects (user_id, title, goal, roadmap) VALUES (%s, %s, %s, %s)",
+        row = await existing.fetchone()
+        if row:
+            return row[0]
+        inserted = await conn.execute(
+            "INSERT INTO projects (user_id, title, goal, roadmap) VALUES (%s, %s, %s, %s) RETURNING id",
             (user_id, title, goal, Jsonb(roadmap)),
         )
-        return True
+        project_id, = await inserted.fetchone()
+        return project_id
+
+
+async def project(user_id: str, project_id: int) -> dict:
+    async with database() as conn:
+        rows = await conn.execute(
+            "SELECT id, title, roadmap FROM projects WHERE user_id = %s AND id = %s",
+            (user_id, project_id),
+        )
+        row = await rows.fetchone()
+        return {"id": str(row[0]), "title": row[1], "topics": row[2]}
 
 
 def messages_from_turns(turns) -> list[dict]:

@@ -1,9 +1,8 @@
 "use client";
 
-import "@xyflow/react/dist/style.css";
-
 import {
   Background,
+  Controls,
   Handle,
   MarkerType,
   Position,
@@ -19,6 +18,7 @@ type StepNode = Node<{ index: number; title: string; body: string; active: boole
 const NODE_WIDTH = 360;
 const NODE_HEIGHT = 132;
 const NODE_GAP = 184;
+const MIN_ZOOM = 0.1;
 
 const StepNode = memo(function StepNode({ data }: NodeProps<StepNode>) {
   return (
@@ -69,11 +69,8 @@ export function Whiteboard({ steps, active }: { steps: Step[]; active?: string |
     [steps],
   );
 
-  if (steps.length === 0) return null;
-
   return (
-    <div className="flex flex-col gap-4">
-      {/* ponytail: text stays in the DOM so the plan reads without the canvas */}
+    <div ref={container} className="absolute inset-0 overflow-hidden bg-muted/20">
       <ol className="sr-only">
         {steps.map((step, index) => (
           <li key={index}>
@@ -81,56 +78,44 @@ export function Whiteboard({ steps, active }: { steps: Step[]; active?: string |
           </li>
         ))}
       </ol>
-      <div
-        ref={container}
-        inert
-        className={`scheme-light overflow-hidden rounded-2xl border border-border bg-muted/20 ${ready ? "" : "invisible"}`}
-        style={{
-          // The board fills the window; the path scrolls inside it.
-          height: "max(calc(100dvh - 12rem), 420px)",
+      <ReactFlow
+        className={`light ${ready ? "" : "invisible"}`}
+        nodes={nodes}
+        edges={edges}
+        nodeTypes={nodeTypes}
+        onInit={(instance) => {
+          const element = container.current;
+          if (!element) return;
+          const zoom = Math.min(1, Math.max(MIN_ZOOM, (element.clientWidth - 32) / NODE_WIDTH));
+          const centerY = (activeIndex * NODE_GAP + NODE_HEIGHT / 2) * zoom;
+          void instance.setViewport({
+            x: (element.clientWidth - NODE_WIDTH * zoom) / 2,
+            y: activeIndex > 0 ? element.clientHeight / 2 - centerY : 72,
+            zoom,
+          });
+          setReady(true);
         }}
+        nodesDraggable={false}
+        nodesConnectable={false}
+        nodesFocusable={false}
+        edgesFocusable={false}
+        elementsSelectable={false}
+        panOnDrag
+        zoomOnScroll
+        zoomOnPinch
+        minZoom={MIN_ZOOM}
+        maxZoom={4}
+        style={
+          {
+            "--xy-background-color": "transparent",
+            "--xy-background-pattern-color": "var(--color-border)",
+            "--xy-edge-stroke": "var(--color-muted-foreground)",
+          } as CSSProperties
+        }
       >
-        <ReactFlow
-          nodes={nodes}
-          edges={edges}
-          nodeTypes={nodeTypes}
-          onInit={(instance) => {
-            setReady(true);
-            // Place the viewport by hand: fitView measures too early to honour a single node.
-            requestAnimationFrame(() => {
-              const element = container.current;
-              if (!element) return;
-              const top = activeIndex > 0 ? activeIndex * NODE_GAP + NODE_HEIGHT / 2 : 0;
-              void instance.setViewport({
-                x: (element.clientWidth - NODE_WIDTH) / 2,
-                y: activeIndex > 0 ? element.clientHeight / 2 - top : 24,
-                zoom: 1,
-              });
-            });
-          }}
-          nodesDraggable={false}
-          nodesConnectable={false}
-          nodesFocusable={false}
-          edgesFocusable={false}
-          elementsSelectable={false}
-          panOnDrag={false}
-          panOnScroll={false}
-          zoomOnScroll={false}
-          zoomOnPinch={false}
-          zoomOnDoubleClick={false}
-          preventScrolling={false}
-          // ponytail: React Flow defaults resolve light-dark() at :root, so the canvas stays dark on a dark-mode OS
-          style={
-            {
-              "--xy-background-color": "transparent",
-              "--xy-background-pattern-color": "var(--color-border)",
-              "--xy-edge-stroke": "var(--color-muted-foreground)",
-            } as CSSProperties
-          }
-        >
-          <Background gap={20} size={1.5} />
-        </ReactFlow>
-      </div>
+        <Background gap={20} size={1.5} />
+        <Controls position="bottom-right" showInteractive={false} showFitView={steps.length > 0} />
+      </ReactFlow>
     </div>
   );
 }

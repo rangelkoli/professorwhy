@@ -26,6 +26,7 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarMenuSub,
@@ -103,37 +104,38 @@ export function ProjectSidebar() {
     return () => {
       cancelled = true;
     };
-  }, [getToken]);
+  }, [getToken, pathname]);
 
   return (
     <Sidebar id={sidebarId} collapsible="icon">
       <SidebarHeader>
         <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton asChild size="lg" tooltip="professorwhy">
+          <SidebarMenuItem className="flex items-center gap-1">
+            <SidebarMenuButton
+              asChild
+              size="lg"
+              tooltip="professorwhy"
+              className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden"
+            >
               <Link href="/dashboard" aria-label="professorwhy">
                 <Image src="/logo.svg" alt="" width={26} height={26} />
-                <span className="truncate font-semibold tracking-tight group-data-[collapsible=icon]:hidden">
+                <span className="truncate font-semibold tracking-tight">
                   professorwhy
                 </span>
               </Link>
+            </SidebarMenuButton>
+            <SidebarMenuButton
+              onClick={toggleSidebar}
+              aria-label={toggleLabel}
+              tooltip={toggleLabel}
+              className="size-8 shrink-0 p-2"
+            >
+              {isCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
 
         <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              onClick={toggleSidebar}
-              aria-label={toggleLabel}
-              tooltip={toggleLabel}
-            >
-              {isCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
-              <span className="group-data-[collapsible=icon]:hidden">
-                {toggleLabel}
-              </span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
           <SidebarMenuItem>
             <SidebarMenuButton
               asChild
@@ -171,11 +173,18 @@ export function ProjectSidebar() {
                     className="group/project"
                   >
                     <SidebarMenuItem>
-                      <CollapsibleTrigger asChild>
-                        <SidebarMenuButton
-                          aria-label={project.title}
-                          tooltip={project.title}
-                          className="font-medium"
+                      <SidebarMenuButton
+                        asChild
+                        isActive={
+                          pathname === `/dashboard/projects/${project.id}` &&
+                          !searchParams.get("topic")
+                        }
+                        tooltip={project.title}
+                        className="font-medium"
+                      >
+                        <Link
+                          href={`/dashboard/projects/${project.id}`}
+                          aria-label={`Open ${project.title} dashboard`}
                           onClick={(event) => {
                             if (isCollapsed) {
                               event.preventDefault();
@@ -188,8 +197,16 @@ export function ProjectSidebar() {
                           <span className="ml-auto shrink-0 text-xs tabular-nums text-sidebar-foreground/55 group-data-[collapsible=icon]:hidden">
                             {done}/{project.topics.length}
                           </span>
-                          <ChevronRight className="ml-1 size-3.5 shrink-0 text-sidebar-foreground/45 transition-transform group-data-[collapsible=icon]:hidden group-data-[state=open]/project:rotate-90" />
-                        </SidebarMenuButton>
+                        </Link>
+                      </SidebarMenuButton>
+
+                      <CollapsibleTrigger asChild>
+                        <SidebarMenuAction
+                          aria-label={`Toggle ${project.title} topics`}
+                          className="text-sidebar-foreground/45"
+                        >
+                          <ChevronRight className="transition-transform group-data-[state=open]/project:rotate-90" />
+                        </SidebarMenuAction>
                       </CollapsibleTrigger>
 
                       <CollapsibleContent asChild>

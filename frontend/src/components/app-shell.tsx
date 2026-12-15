@@ -14,12 +14,12 @@ export async function AppShell({ children }: { children: ReactNode }) {
       defaultWidth={Number.isFinite(savedWidth) && savedWidth > 0 ? savedWidth : undefined}
     >
       <ProjectSidebar />
-      <SidebarInset>
-        <header className="flex h-12 items-center gap-2 border-b border-border px-3 md:hidden">
+      <SidebarInset className="has-data-[project-canvas]:h-dvh has-data-[project-canvas]:overflow-hidden">
+        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 md:hidden">
           <SidebarTrigger />
           <span className="text-sm font-medium">professorwhy</span>
         </header>
-        <div className="flex w-full flex-1 flex-col p-6">{children}</div>
+        <div className="flex w-full flex-1 flex-col p-6 has-data-[project-canvas]:min-h-0 has-data-[project-canvas]:p-0">{children}</div>
       </SidebarInset>
     </SidebarProvider>
   );
