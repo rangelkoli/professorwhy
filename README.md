@@ -10,12 +10,12 @@ agent/      LangGraph agent (model <-> tools loop), installed editable into back
 
 ## Run
 
-Create a Neon Postgres database and copy its connection string into `backend/.env` as `DATABASE_URL`. Keep this secret out of the frontend and git. Configure the Clerk keys in both apps and the Anthropic key on the backend.
+Create a Neon Postgres database and copy its connection string into `backend/.env` as `DATABASE_URL`. Keep this secret out of the frontend and git. Configure the Clerk keys in both apps and the Fireworks key on the backend.
 
 ```bash
 # 1. backend (installs agent too, via uv path source)
 cd backend
-cp .env.example .env        # then fill in DATABASE_URL, ANTHROPIC_API_KEY, CLERK_SECRET_KEY
+cp .env.example .env        # then fill in DATABASE_URL, FIREWORKS_API_KEY, CLERK_SECRET_KEY
 uv sync
 uv run --env-file .env python -m app.db  # initialize schema; safe to rerun
 uv run uvicorn app.main:app --reload --env-file .env

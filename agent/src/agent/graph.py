@@ -7,13 +7,15 @@ import os
 from functools import lru_cache
 from typing import Annotated, TypedDict
 
-from langchain_anthropic import ChatAnthropic
 from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
+from pydantic import SecretStr
 
-MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+BASE_URL = "https://api.fireworks.ai/inference/v1"
+MODEL = os.getenv("FIREWORKS_MODEL", "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast")
 
 SYSTEM_PROMPT = (
     "You are a helpful assistant. Use the provided tools when they help, "
@@ -35,7 +37,7 @@ class State(TypedDict):
 
 
 def _text(content) -> str:
-    """Flatten Anthropic content blocks into plain text."""
+    """Flatten message content blocks into plain text."""
     if isinstance(content, str):
         return content
     return "".join(
@@ -45,8 +47,12 @@ def _text(content) -> str:
 
 
 def build_graph():
-    # ponytail: no temperature arg — current Claude models reject non-default values
-    llm = ChatAnthropic(model_name=MODEL).bind_tools(TOOLS)
+    # ponytail: placeholder key keeps the keyless wiring self-check constructible
+    llm = ChatOpenAI(
+        model=MODEL,
+        base_url=BASE_URL,
+        api_key=SecretStr(os.getenv("FIREWORKS_API_KEY") or "not-set"),
+    ).bind_tools(TOOLS)
 
     def call_model(state: State):
         messages = [("system", SYSTEM_PROMPT), *state["messages"]]

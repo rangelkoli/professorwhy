@@ -5,7 +5,7 @@ description = "LangGraph agent"
 requires-python = ">=3.11"
 dependencies = [
     "langgraph>=1.0",
-    "langchain-anthropic>=1.0",
+    "langchain-openai>=1.0",
 ]
 
 [build-system]
