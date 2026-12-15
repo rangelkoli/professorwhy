@@ -86,7 +86,7 @@ async def migrate():
             """)
         await conn.execute("""
             ALTER TABLE projects
-            ADD COLUMN IF NOT EXISTS diagnostic jsonb NOT NULL DEFAULT '[]'::jsonb
+            ADD COLUMN IF NOT EXISTS diagnostic jsonb NOT NULL DEFAULT '{}'::jsonb
             """)
         await conn.execute("""
             CREATE INDEX IF NOT EXISTS projects_user_id_id_idx
@@ -120,7 +120,7 @@ async def projects(user_id: str) -> list[dict]:
 
 
 async def add_project(
-    user_id: str, title: str, goal: str, roadmap: list[dict], diagnostic: list[dict]
+    user_id: str, title: str, goal: str, roadmap: list[dict], diagnostic: dict
 ) -> int:
     """Always inserts: a user can hold several projects with the same title."""
     async with database() as conn:

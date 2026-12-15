@@ -1,26 +1,52 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { ArrowDown, ArrowUp, LoaderCircle, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, LoaderCircle, Plus, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
-import { NOT_SURE, score, type Concept, type ConceptState, type Probe } from "@/lib/probe";
+import {
+  blockedReason,
+  topicsFrom,
+  type Answer,
+  type Clarify,
+  type Conclusion,
+  type Confidence,
+  type Quiz,
+  type Reply,
+  type Row,
+  type Turn,
+} from "@/lib/probe";
 
 const SUGGESTIONS = ["Photosynthesis", "TCP handshakes", "Bayes' theorem"];
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const CONFIDENCE: [value: Confidence, label: string][] = [
+  [25, "Guessing"],
+  [50, "Leaning"],
+  [75, "Fairly sure"],
+  [95, "Certain"],
+];
 
 const RING = "outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
 const CHIP = `rounded-full border border-border px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground ${RING}`;
 const TEXT_BUTTON = `rounded-full text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline ${RING}`;
 const ICON_BUTTON = `flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted-foreground ${RING}`;
+const PRIMARY = `rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-[background-color,transform] hover:opacity-90 active:scale-95 disabled:bg-muted disabled:text-muted-foreground/60 disabled:active:scale-100 ${RING}`;
+const NUMBER =
+  "flex size-6 shrink-0 items-center justify-center rounded-full border border-border text-xs tabular-nums text-muted-foreground";
+const FIELD = `mt-2 w-full rounded-2xl border border-border bg-card px-3 py-2 text-sm transition-colors placeholder:text-muted-foreground/70 focus-visible:border-foreground/25 ${RING}`;
 
-type Row = { id: string; title: string; body: string; known: boolean; reason: string };
+type Probing = {
+  kind: "probe";
+  turns: Turn[];
+  skip: boolean;
+  next: Reply | "pending" | "failed";
+  reveal: boolean;
+};
 type Phase =
-  | { kind: "goal"; failed: boolean }
-  | { kind: "loading" }
-  | { kind: "quiz"; probe: Probe; chosen: number[] }
-  | { kind: "review"; probe: Probe; chosen: number[] };
+  | { kind: "goal" }
+  | Probing
+  | { kind: "review"; turns: Turn[]; conclusion: Conclusion };
 
 async function post<T>(token: string | null, path: string, body: unknown): Promise<T> {
   if (!token) throw new Error("Not authenticated");
@@ -36,63 +62,68 @@ async function post<T>(token: string | null, path: string, body: unknown): Promi
   return res.json();
 }
 
-function headingFor(phase: Phase): [eyebrow: string, title: string] {
-  switch (phase.kind) {
-    case "goal":
-      return ["New project", "What do you want to learn?"];
-    case "loading":
-      return ["New project", "Writing your questions"];
-    case "quiz":
-      return [
-        `Question ${phase.chosen.length + 1} of ${phase.probe.concepts.length}`,
-        phase.probe.concepts[phase.chosen.length].question,
-      ];
-    case "review":
-      return ["Draft roadmap", phase.probe.title];
-  }
+function settle(phase: Probing): Phase {
+  const { turns, next, reveal } = phase;
+  if (reveal || typeof next === "string" || next.kind !== "conclusion") return phase;
+  return { kind: "review", turns, conclusion: next };
 }
 
-function reasonFor(state: ConceptState, choice: number) {
-  if (state === "uncertain") return "Not tested";
-  if (state === "known") return "Answered correctly";
-  return choice === NOT_SURE ? "Weren't sure" : "Missed";
+function headingFor(phase: Phase): [eyebrow: string, title: string] {
+  if (phase.kind === "goal") return ["New project", "What do you want to learn?"];
+  if (phase.kind === "review") return ["Draft roadmap", phase.conclusion.title];
+  const { turns, skip, next, reveal } = phase;
+  const asked = turns.filter((turn) => turn.kind === "quiz").length;
+  if (reveal) return [`Question ${asked}`, turns[turns.length - 1].question];
+  if (typeof next === "string" || next.kind === "conclusion") {
+    if (skip) return ["New project", "Drafting your roadmap"];
+    return ["New project", asked ? "Working out what comes next" : "Finding where to start"];
+  }
+  return [next.kind === "quiz" ? `Question ${asked + 1}` : "Before we start", next.question];
 }
 
 export function NewProject() {
   const { getToken } = useAuth();
   const [goal, setGoal] = useState("");
-  const [phase, setPhase] = useState<Phase>({ kind: "goal", failed: false });
+  const [phase, setPhase] = useState<Phase>({ kind: "goal" });
   const textarea = useRef<HTMLTextAreaElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const request = useRef(0);
 
-  const focusKey = phase.kind === "quiz" ? `quiz-${phase.chosen.length}` : phase.kind;
+  const view =
+    phase.kind !== "probe"
+      ? phase.kind
+      : phase.reveal
+        ? "reveal"
+        : typeof phase.next === "string"
+          ? phase.next
+          : phase.next.kind;
+  const focusKey = phase.kind === "probe" ? `${view}-${phase.turns.length}` : view;
   const focused = useRef(focusKey);
   useEffect(() => {
     if (focused.current === focusKey) return;
     focused.current = focusKey;
-    heading.current?.focus();
-  }, [focusKey]);
+    if (view !== "reveal") return heading.current?.focus();
+    document.getElementById("continue")?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView();
+  }, [focusKey, view]);
 
-  async function start() {
-    const value = goal.trim();
-    if (!value) return;
-    setPhase({ kind: "loading" });
+  async function ask(turns: Turn[], skip: boolean, reveal: boolean) {
+    const id = ++request.current;
+    setPhase({ kind: "probe", turns, skip, next: "pending", reveal });
+    let next: Reply | "failed";
     try {
-      const probe = await post<Probe>(await getToken(), "/api/probe", { goal: value });
-      if (!probe.concepts?.length) throw new Error("Probe has no concepts");
-      setPhase({ kind: "quiz", probe, chosen: [] });
+      next = await post<Reply>(await getToken(), "/api/probe", { goal: goal.trim(), turns, skip });
+      if (!["clarify", "quiz", "conclusion"].includes(next?.kind)) next = "failed";
     } catch {
-      setPhase({ kind: "goal", failed: true });
+      next = "failed";
     }
+    if (id !== request.current) return;
+    setPhase((current) => (current.kind === "probe" ? settle({ ...current, next }) : current));
   }
 
-  function answer(choice: number) {
-    setPhase((current) => {
-      if (current.kind !== "quiz") return current;
-      const chosen = [...current.chosen, choice];
-      const { done } = score(current.probe.concepts, chosen);
-      return { kind: done ? "review" : "quiz", probe: current.probe, chosen };
-    });
+  function startOver() {
+    request.current++;
+    setPhase({ kind: "goal" });
   }
 
   const [eyebrow, title] = headingFor(phase);
@@ -113,7 +144,9 @@ export function NewProject() {
           aria-describedby="new-project-eyebrow"
           tabIndex={-1}
           className={`mt-3 text-balance wrap-break-word font-semibold tracking-tight outline-none ${
-            phase.kind === "quiz" ? "text-xl md:text-2xl" : "text-3xl md:text-4xl"
+            view === "reveal" || view === "quiz" || view === "clarify"
+              ? "text-xl md:text-2xl"
+              : "text-3xl md:text-4xl"
           }`}
         >
           {title}
@@ -122,14 +155,14 @@ export function NewProject() {
         {phase.kind === "goal" && (
           <>
             <p className="mt-3 text-pretty text-sm text-muted-foreground">
-              Name one topic. A few quick questions find what you already know,
-              then you get a draft path to edit.
+              Name one topic. A short quiz finds where to start, then you get a
+              draft path to edit.
             </p>
 
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                void start();
+                if (goal.trim()) void ask([], false, false);
               }}
               className="mt-8 rounded-3xl border border-border bg-card p-2 shadow-[0_2px_10px_rgba(0,0,0,0.04)] transition-[border-color,box-shadow] focus-within:border-foreground/25 focus-within:shadow-[0_4px_20px_rgba(0,0,0,0.06)]"
             >
@@ -168,17 +201,6 @@ export function NewProject() {
               </div>
             </form>
 
-            {phase.failed && (
-              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                <p role="alert" className="text-destructive">
-                  Could not write your questions.
-                </p>
-                <button type="button" onClick={() => void start()} className={TEXT_BUTTON}>
-                  Try again
-                </button>
-              </div>
-            )}
-
             <div className="mt-4 flex flex-wrap gap-2">
               {SUGGESTIONS.map((suggestion) => (
                 <button
@@ -197,27 +219,25 @@ export function NewProject() {
           </>
         )}
 
-        {phase.kind === "loading" && (
-          <p role="status" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
-            <LoaderCircle aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
-            Reading your goal to find where to start. This takes a few seconds.
-          </p>
-        )}
-
-        {phase.kind === "quiz" && (
-          <Quiz
-            concept={phase.probe.concepts[phase.chosen.length]}
-            onPick={answer}
-            onSkip={() => setPhase({ kind: "review", probe: phase.probe, chosen: [] })}
+        {phase.kind === "probe" && (
+          <Probe
+            phase={phase}
+            onAsk={(turns, skip, reveal) => void ask(turns, skip, reveal)}
+            onContinue={() =>
+              setPhase((current) =>
+                current.kind === "probe" ? settle({ ...current, reveal: false }) : current,
+              )
+            }
+            onStartOver={startOver}
           />
         )}
 
         {phase.kind === "review" && (
           <Review
             goal={goal.trim()}
-            probe={phase.probe}
-            chosen={phase.chosen}
-            onStartOver={() => setPhase({ kind: "goal", failed: false })}
+            turns={phase.turns}
+            conclusion={phase.conclusion}
+            onStartOver={startOver}
           />
         )}
       </div>
@@ -225,51 +245,274 @@ export function NewProject() {
   );
 }
 
-function Quiz({
-  concept,
-  onPick,
+function Probe({
+  phase: { turns, skip, next, reveal },
+  onAsk,
+  onContinue,
+  onStartOver,
+}: {
+  phase: Probing;
+  onAsk: (turns: Turn[], skip: boolean, reveal: boolean) => void;
+  onContinue: () => void;
+  onStartOver: () => void;
+}) {
+  const last = turns[turns.length - 1];
+  if (reveal) return last.kind === "quiz" ? <Reveal turn={last} onContinue={onContinue} /> : null;
+
+  if (next === "pending")
+    return (
+      <p role="status" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+        <LoaderCircle aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
+        This takes a few seconds.
+      </p>
+    );
+
+  if (next === "failed")
+    return (
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+        <p role="alert" className="text-destructive">
+          Could not load the next step.
+        </p>
+        <button type="button" onClick={() => onAsk(turns, skip, false)} className={TEXT_BUTTON}>
+          Try again
+        </button>
+        <button type="button" onClick={onStartOver} className={TEXT_BUTTON}>
+          Start over
+        </button>
+      </div>
+    );
+
+  if (next.kind === "conclusion") return null;
+
+  return (
+    <Question
+      key={turns.length}
+      next={next}
+      onAnswer={(turn) => onAsk([...turns, turn], false, turn.kind === "quiz")}
+      onSkip={() => onAsk(turns.filter((turn) => turn.kind === "clarify"), true, false)}
+    />
+  );
+}
+
+function Question({
+  next,
+  onAnswer,
   onSkip,
 }: {
-  concept: Concept;
-  onPick: (choice: number) => void;
+  next: Clarify | Quiz;
+  onAnswer: (turn: Turn) => void;
   onSkip: () => void;
 }) {
+  const [chosen, setChosen] = useState<number | null>(null);
+  const [confidence, setConfidence] = useState<Confidence | null>(null);
+  const [words, setWords] = useState("");
+  const form = useRef<HTMLFormElement>(null);
+  const count = next.options.length;
+
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      const number = Number(event.key);
-      if (number >= 1 && number <= NOT_SURE + 1) onPick(number - 1);
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("textarea, select, [contenteditable], input:not([type=radio])")) return;
+      const digit = Number(event.key);
+      if (digit >= 1 && digit <= count) setChosen(digit - 1);
+      else if (event.key === "Enter" && !target?.closest("form, a, button"))
+        form.current?.requestSubmit();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onPick]);
+  }, [count]);
+
+  const typed = words.trim();
+  let turn: Turn | null = null;
+  if (next.kind === "clarify") {
+    const reply = typed || (chosen === null ? "" : next.options[chosen]);
+    if (reply) turn = { ...next, reply };
+  } else if (chosen !== null && confidence !== null) {
+    turn = { ...next, chosen, confidence, reasoning: typed };
+  }
 
   return (
-    <>
-      <div role="group" aria-labelledby="new-project-heading" className="mt-6 space-y-2">
-        {[...concept.options, "I'm not sure"].map((option, index) => (
-          <button
+    <form
+      ref={form}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (turn) onAnswer(turn);
+      }}
+      className="mt-6"
+    >
+      <div role="radiogroup" aria-labelledby="new-project-heading" className="space-y-2">
+        {next.options.map((option, index) => (
+          <label
             key={index}
-            type="button"
-            // The next question's option lands under the same pointer, so the
-            // second click of a double-click must not answer it.
-            onClick={(event) => {
-              if (event.detail <= 1) onPick(index);
-            }}
-            className={`flex w-full items-center gap-3 rounded-2xl border border-border bg-card px-3 py-2.5 text-left text-sm transition-colors hover:border-foreground/25 ${RING}`}
+            className="relative flex cursor-pointer items-center gap-3 rounded-2xl border border-border bg-card px-3 py-2.5 text-sm transition-colors hover:border-foreground/25 has-checked:border-foreground/40 has-focus-visible:ring-3 has-focus-visible:ring-ring/50"
           >
-            <span className="flex size-6 shrink-0 items-center justify-center rounded-full border border-border text-xs tabular-nums text-muted-foreground">
+            <input
+              type="radio"
+              name="option"
+              checked={chosen === index}
+              onChange={() => setChosen(index)}
+              className="peer sr-only"
+            />
+            <span
+              className={`${NUMBER} peer-checked:border-primary peer-checked:bg-primary peer-checked:text-primary-foreground`}
+            >
               {index + 1}
             </span>
             <span className="min-w-0 wrap-break-word">{option}</span>
-          </button>
+          </label>
         ))}
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-xs">
-        <span className="text-muted-foreground/70">Press 1 to 5 to answer</span>
-        <button type="button" onClick={onSkip} className={TEXT_BUTTON}>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-xs">
+        <span className="text-muted-foreground/70">Press 1 to {count} to pick</span>
+        {next.kind === "quiz" && (
+          <button
+            type="button"
+            onClick={() => {
+              const unknown: Answer = { chosen: null, confidence: null, reasoning: "" };
+              onAnswer({ ...next, ...unknown });
+            }}
+            className={CHIP}
+          >
+            I don&apos;t know
+          </button>
+        )}
+      </div>
+
+      {next.kind === "quiz" ? (
+        <>
+          <fieldset
+            disabled={chosen === null}
+            className="mt-6 min-w-0 transition-opacity disabled:pointer-events-none disabled:opacity-50"
+          >
+            <legend className="text-sm font-medium">
+              How sure are you that your pick is right?
+            </legend>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {CONFIDENCE.map(([value, label]) => (
+                <label
+                  key={value}
+                  className="relative cursor-pointer rounded-full border border-border px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground has-checked:border-primary has-checked:bg-primary has-checked:text-primary-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring/50"
+                >
+                  <input
+                    type="radio"
+                    name="confidence"
+                    checked={confidence === value}
+                    onChange={() => setConfidence(value)}
+                    className="sr-only"
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          <label htmlFor="reasoning" className="mt-6 block text-sm font-medium">
+            Think out loud{" "}
+            <span className="font-normal text-muted-foreground">(optional)</span>
+          </label>
+          <textarea
+            id="reasoning"
+            value={words}
+            onChange={(event) => setWords(event.target.value)}
+            maxLength={1000}
+            placeholder="How did you get to your pick?"
+            className={`field-sizing-content max-h-[30dvh] min-h-16 resize-none [scrollbar-width:thin] ${FIELD}`}
+          />
+        </>
+      ) : (
+        <>
+          <label htmlFor="own-words" className="mt-6 block text-sm font-medium">
+            Or answer in your own words
+          </label>
+          <input
+            id="own-words"
+            value={words}
+            onChange={(event) => setWords(event.target.value)}
+            maxLength={500}
+            className={FIELD}
+          />
+        </>
+      )}
+
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+        <button type="button" onClick={onSkip} className={`text-sm ${TEXT_BUTTON}`}>
           Skip, I&apos;m starting from zero
+        </button>
+        <button type="submit" disabled={!turn} className={PRIMARY}>
+          {next.kind === "quiz" ? "Check answer" : "Continue"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function Reveal({ turn, onContinue }: { turn: Quiz & Answer; onContinue: () => void }) {
+  const right = turn.chosen === turn.answer;
+  const Verdict = right ? Check : X;
+
+  return (
+    <>
+      <p id="verdict" role="status" className="mt-6 flex items-center gap-2 text-sm font-medium">
+        {turn.chosen !== null && (
+          <>
+            <Verdict aria-hidden="true" className="size-4 shrink-0" />
+            {right ? "Correct" : "Not quite"}
+          </>
+        )}
+        <span className="sr-only">
+          {turn.chosen !== null && ". "}The answer is {turn.options[turn.answer]}.
+        </span>
+      </p>
+
+      <ul className="mt-3 space-y-2">
+        {turn.options.map((option, index) => {
+          const answer = index === turn.answer;
+          const picked = index === turn.chosen;
+          const Mark = answer ? Check : X;
+          return (
+            <li
+              key={index}
+              className={`flex items-start gap-3 rounded-2xl border bg-card px-3 py-2.5 text-sm ${
+                answer ? "border-foreground/40" : "border-border text-muted-foreground"
+              }`}
+            >
+              <span className={NUMBER}>{index + 1}</span>
+              <div className="min-w-0 flex-1">
+                <p className="wrap-break-word">{option}</p>
+                {(answer || picked) && (
+                  <p className="mt-1 flex items-center gap-1 text-xs font-medium text-foreground">
+                    <Mark aria-hidden="true" className="size-3.5 shrink-0" />
+                    {answer ? (picked ? "Your pick, correct" : "Correct answer") : "Your pick"}
+                  </p>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+
+      <p
+        id="explanation"
+        className="mt-4 text-pretty wrap-break-word text-sm text-muted-foreground"
+      >
+        {turn.explanation}
+      </p>
+
+      <div className="mt-6 flex justify-end">
+        <button
+          id="continue"
+          type="button"
+          aria-describedby="verdict explanation"
+          // Continue lands where the answer button was, so the second click of
+          // a double-click must not skip the explanation.
+          onClick={(event) => {
+            if (event.detail <= 1) onContinue();
+          }}
+          className={PRIMARY}
+        >
+          Continue
         </button>
       </div>
     </>
@@ -278,30 +521,28 @@ function Quiz({
 
 function Review({
   goal,
-  probe,
-  chosen,
+  turns,
+  conclusion,
   onStartOver,
 }: {
   goal: string;
-  probe: Probe;
-  chosen: number[];
+  turns: Turn[];
+  conclusion: Conclusion;
   onStartOver: () => void;
 }) {
   const router = useRouter();
   const { getToken } = useAuth();
-  const { states } = score(probe.concepts, chosen);
   const [rows, setRows] = useState<Row[]>(() =>
-    probe.concepts.map((concept, index) => ({
+    conclusion.roadmap.map((topic, index) => ({
       id: `step-${index + 1}`,
-      title: concept.title,
-      body: concept.objective,
-      known: states[index] === "known",
-      reason: reasonFor(states[index], chosen[index]),
+      title: topic.title,
+      body: topic.objective,
+      known: topic.known,
     })),
   );
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
-  const nextId = useRef(probe.concepts.length + 1);
+  const nextId = useRef(conclusion.roadmap.length + 1);
   const focusAfter = useRef<string | null>(null);
 
   useEffect(() => {
@@ -309,10 +550,6 @@ function Review({
     document.getElementById(focusAfter.current)?.focus();
     focusAfter.current = null;
   }, [rows]);
-
-  function update(id: string, patch: Partial<Row>) {
-    setRows(rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
-  }
 
   function move(index: number, direction: "up" | "down") {
     const to = direction === "up" ? index - 1 : index + 1;
@@ -334,30 +571,18 @@ function Review({
   function add() {
     const id = `step-${nextId.current++}`;
     focusAfter.current = `${id}-title`;
-    setRows([...rows, { id, title: "", body: "", known: false, reason: "Added by you" }]);
+    setRows([...rows, { id, title: "", body: "", known: false }]);
   }
 
   async function save() {
     setSaving(true);
     setFailed(false);
     try {
-      const current = rows.findIndex((row) => !row.known);
       const project = await post<{ id: string }>(await getToken(), "/api/projects", {
-        title: probe.title,
+        title: conclusion.title,
         goal,
-        roadmap: rows.map((row, index) => ({
-          id: row.id,
-          title: row.title.trim(),
-          body: row.body,
-          status: row.known ? "done" : index === current ? "current" : "todo",
-        })),
-        diagnostic: probe.concepts.map((concept, index) => ({
-          title: concept.title,
-          question: concept.question,
-          options: concept.options,
-          chosen: chosen[index] ?? null,
-          state: states[index],
-        })),
+        roadmap: topicsFrom(rows),
+        diagnostic: { summary: conclusion.summary, strands: conclusion.strands, turns },
       });
       router.push(`/dashboard/projects/${project.id}`);
       router.refresh();
@@ -367,20 +592,34 @@ function Review({
     }
   }
 
-  let blocked: string | null = null;
-  if (rows.length === 0) blocked = "Add at least one topic to start.";
-  else if (rows.every((row) => row.known))
-    blocked = "No gaps found. Switch at least one topic to Need it to start.";
-  else if (rows.some((row) => !row.title.trim())) blocked = "Every topic needs a title.";
+  const blocked = blockedReason(rows);
 
   return (
     <>
       <p className="mt-3 text-pretty text-sm text-muted-foreground">
-        This is a draft. Rename, reorder, or remove topics, and mark what you
-        already know. Nothing is saved until you start.
+        This is a draft. Nothing is saved until you start.
       </p>
 
-      <ol className="mt-8 space-y-2">
+      <h2 className="mt-8 text-sm font-medium">What the quiz found</h2>
+      <p className="mt-2 text-pretty wrap-break-word text-sm text-muted-foreground">
+        {conclusion.summary}
+      </p>
+      <dl className="mt-4 space-y-3">
+        {conclusion.strands.map((strand, index) => (
+          <div key={index}>
+            <dt className="wrap-break-word text-sm font-medium">{strand.strand}</dt>
+            <dd className="mt-0.5 text-pretty wrap-break-word text-sm text-muted-foreground">
+              {strand.assessment}
+            </dd>
+          </div>
+        ))}
+      </dl>
+
+      <h2 className="mt-8 text-sm font-medium">Your roadmap</h2>
+      <p className="mt-2 text-pretty text-sm text-muted-foreground">
+        Rename, reorder, remove, or add topics.
+      </p>
+      <ol className="mt-4 space-y-2">
         {rows.map((row, index) => {
           const name = row.title.trim() || `topic ${index + 1}`;
           return (
@@ -392,7 +631,13 @@ function Review({
                 <input
                   id={`${row.id}-title`}
                   value={row.title}
-                  onChange={(event) => update(row.id, { title: event.target.value })}
+                  onChange={(event) =>
+                    setRows(
+                      rows.map((other) =>
+                        other.id === row.id ? { ...other, title: event.target.value } : other,
+                      ),
+                    )
+                  }
                   maxLength={200}
                   placeholder="Topic title"
                   aria-label={`Title of topic ${index + 1}`}
@@ -428,29 +673,12 @@ function Review({
                 </button>
               </div>
 
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pr-1 pl-2">
-                <span className="text-xs text-muted-foreground">{row.reason}</span>
-                <div
-                  role="radiogroup"
-                  aria-label={`Know it or need it: ${name}`}
-                  className="flex rounded-full border border-border p-0.5 text-xs"
-                >
-                  {[true, false].map((known) => (
-                    <label
-                      key={String(known)}
-                      className="relative cursor-pointer rounded-full px-2.5 py-1 text-muted-foreground transition-colors has-checked:bg-primary has-checked:text-primary-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring/50"
-                    >
-                      <input
-                        type="radio"
-                        name={`${row.id}-known`}
-                        checked={row.known === known}
-                        onChange={() => update(row.id, { known })}
-                        className="sr-only"
-                      />
-                      {known ? "Know it" : "Need it"}
-                    </label>
-                  ))}
-                </div>
+              <div className="mt-1 flex flex-wrap items-start justify-between gap-x-3 gap-y-1 px-2 pb-1 text-xs text-muted-foreground">
+                <p className="min-w-0 flex-1 basis-56 wrap-break-word">{row.body}</p>
+                <span className="flex shrink-0 items-center gap-1 font-medium">
+                  {row.known && <Check aria-hidden="true" className="size-3.5" />}
+                  {row.known ? "Already solid" : "To learn"}
+                </span>
               </div>
             </li>
           );
@@ -476,7 +704,7 @@ function Review({
           disabled={blocked !== null || saving}
           aria-describedby={blocked ? "start-hint" : undefined}
           onClick={() => void save()}
-          className={`rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-[background-color,transform] hover:opacity-90 active:scale-95 disabled:bg-muted disabled:text-muted-foreground/60 disabled:active:scale-100 ${RING}`}
+          className={PRIMARY}
         >
           Start this project
         </button>

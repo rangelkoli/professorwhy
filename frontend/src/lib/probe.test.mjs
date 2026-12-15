@@ -1,49 +1,52 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { NOT_SURE, score } from "./probe.ts";
+import { blockedReason, topicsFrom } from "./probe.ts";
 
-const concepts = [{ answer: 0 }, { answer: 1 }, { answer: 2 }, { answer: 3 }, { answer: 0 }];
+const row = (id, known, title = `Topic ${id}`) => ({ id, title, body: `Objective ${id}`, known });
+const statuses = (rows) => topicsFrom(rows).map((topic) => topic.status);
 
-test("all correct is all known and done", () => {
-  assert.deepEqual(score(concepts, [0, 1, 2, 3, 0]), {
-    states: ["known", "known", "known", "known", "known"],
-    done: true,
-  });
+test("a mixed list marks known rows done and the first gap current", () => {
+  assert.deepEqual(statuses([row("a", false), row("b", true), row("c", false), row("d", true)]), [
+    "current",
+    "done",
+    "todo",
+    "done",
+  ]);
 });
 
-test("two misses in a row stop early and leave the rest uncertain", () => {
-  assert.deepEqual(score(concepts, [3, 1, 0, 0]), {
-    states: ["missing", "known", "missing", "missing", "uncertain"],
-    done: true,
-  });
+test("a known first row leaves the next gap current", () => {
+  assert.deepEqual(statuses([row("a", true), row("b", true), row("c", false), row("d", false)]), [
+    "done",
+    "done",
+    "current",
+    "todo",
+  ]);
 });
 
-test("not sure counts as a miss", () => {
-  assert.deepEqual(score(concepts, [NOT_SURE, NOT_SURE]), {
-    states: ["missing", "missing", "uncertain", "uncertain", "uncertain"],
-    done: true,
-  });
+test("nothing known starts at the first row", () => {
+  assert.deepEqual(statuses([row("a", false), row("b", false), row("c", false)]), [
+    "current",
+    "todo",
+    "todo",
+  ]);
 });
 
-test("misses that are not consecutive do not stop", () => {
-  assert.deepEqual(score(concepts, [3, 1, 0]), {
-    states: ["missing", "known", "missing", "uncertain", "uncertain"],
-    done: false,
-  });
+test("titles are trimmed and the rest is carried over", () => {
+  assert.deepEqual(topicsFrom([row("step-1", false, "  DNS records \n")]), [
+    { id: "step-1", title: "DNS records", body: "Objective step-1", status: "current" },
+  ]);
 });
 
-test("the last question ends the quiz", () => {
-  assert.equal(score(concepts, [0, 1, 2, 3]).done, false);
-  assert.deepEqual(score(concepts, [0, 1, 2, 3, 1]), {
-    states: ["known", "known", "known", "known", "missing"],
-    done: true,
-  });
+test("each blocked case has its own reason, checked in order", () => {
+  const empty = blockedReason([]);
+  const untitled = blockedReason([row("a", true), row("b", true, "   ")]);
+  const allKnown = blockedReason([row("a", true), row("b", true)]);
+  for (const reason of [empty, untitled, allKnown]) assert.equal(typeof reason, "string");
+  assert.equal(new Set([empty, untitled, allKnown]).size, 3);
+  assert.equal(blockedReason([row("a", false, "")]), untitled);
 });
 
-test("skip leaves everything uncertain", () => {
-  assert.deepEqual(score(concepts, []), {
-    states: ["uncertain", "uncertain", "uncertain", "uncertain", "uncertain"],
-    done: false,
-  });
+test("titled rows with a gap are not blocked", () => {
+  assert.equal(blockedReason([row("a", true), row("b", false)]), null);
 });

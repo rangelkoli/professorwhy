@@ -58,7 +58,7 @@ async def seed(user_id: str) -> None:
     for project in PROJECTS:
         exists = project["title"] in existing
         if not exists:
-            await db.add_project(user_id, project["title"], project["goal"], project["roadmap"], [])
+            await db.add_project(user_id, project["title"], project["goal"], project["roadmap"], {})
         print(f"{'exists' if exists else 'added'}: {project['title']}")
 
 
