@@ -29,6 +29,7 @@ import {
   SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarMenuSkeleton,
   SidebarMenuSub,
   SidebarMenuSubButton,
   SidebarMenuSubItem,
@@ -68,14 +69,14 @@ function TopicMark({ status }: { status: Topic["status"] }) {
   }
 
   return (
-    <span className="flex size-4 shrink-0 items-center justify-center rounded-full border border-sidebar-border bg-sidebar">
-      <span className="size-1 rounded-full bg-sidebar-foreground/25" />
+    <span className="flex size-4 shrink-0 items-center justify-center rounded-full border border-sidebar-foreground/30 bg-sidebar">
+      <span className="size-1 rounded-full bg-sidebar-foreground/40" />
     </span>
   );
 }
 
 export function ProjectSidebar() {
-  const { state, isMobile, setOpen, toggleSidebar } = useSidebar();
+  const { state, isMobile, setOpen, setOpenMobile, toggleSidebar } = useSidebar();
   const sidebarId = useId();
   const isCollapsed = !isMobile && state === "collapsed";
   const toggleLabel = isMobile ? "Close sidebar" : isCollapsed ? "Expand sidebar" : "Collapse sidebar";
@@ -83,6 +84,11 @@ export function ProjectSidebar() {
   const { getToken } = useAuth();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const currentProjectId = pathname.match(/^\/dashboard\/projects\/([^/]+)/)?.[1];
+
+  useEffect(() => {
+    setOpenMobile(false);
+  }, [pathname, searchParams, setOpenMobile]);
 
   useEffect(() => {
     let cancelled = false;
@@ -110,12 +116,12 @@ export function ProjectSidebar() {
     <Sidebar id={sidebarId} collapsible="icon">
       <SidebarHeader>
         <SidebarMenu>
-          <SidebarMenuItem className="flex items-center gap-1">
+          <SidebarMenuItem className="flex h-12 items-center gap-1">
             <SidebarMenuButton
               asChild
               size="lg"
               tooltip="professorwhy"
-              className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden"
+              className="h-10 min-w-0 flex-1 group-data-[collapsible=icon]:hidden"
             >
               <Link href="/dashboard" aria-label="professorwhy">
                 <Image src="/logo.svg" alt="" width={26} height={26} />
@@ -127,7 +133,7 @@ export function ProjectSidebar() {
             <SidebarMenuButton
               onClick={toggleSidebar}
               aria-label={toggleLabel}
-              tooltip={toggleLabel}
+              tooltip={{ children: toggleLabel, hidden: false }}
               className="size-8 shrink-0 p-2"
             >
               {isCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
@@ -160,30 +166,47 @@ export function ProjectSidebar() {
           <SidebarGroupLabel>Projects</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
+              {projects === null && (
+                <>
+                  <SidebarMenuSkeleton showIcon />
+                  <SidebarMenuSkeleton showIcon />
+                  <SidebarMenuSkeleton showIcon />
+                </>
+              )}
+              {projects?.length === 0 && (
+                <p className="px-2 py-1.5 text-xs text-sidebar-foreground/70 group-data-[collapsible=icon]:hidden">
+                  No projects yet
+                </p>
+              )}
               {projects?.map((project, projectIndex) => {
                 const done = project.topics.filter(
                   (topic) => topic.status === "done",
                 ).length;
+                const isCurrentProject = currentProjectId === project.id;
 
                 return (
                   <Collapsible
-                    key={project.id}
+                    key={`${project.id}-${isCurrentProject}`}
                     asChild
-                    defaultOpen={projectIndex === 0}
+                    defaultOpen={
+                      isCurrentProject ||
+                      (projectIndex === 0 && !currentProjectId)
+                    }
                     className="group/project"
                   >
                     <SidebarMenuItem>
                       <SidebarMenuButton
                         asChild
                         isActive={
-                          pathname === `/dashboard/projects/${project.id}` &&
-                          !searchParams.get("topic")
+                          isCurrentProject &&
+                          (!searchParams.get("topic") || isCollapsed)
                         }
                         tooltip={project.title}
                         className="font-medium"
                       >
                         <Link
                           href={`/dashboard/projects/${project.id}`}
+                          title={project.title}
                           aria-label={`Open ${project.title} dashboard`}
                           onClick={(event) => {
                             if (isCollapsed) {
@@ -194,7 +217,7 @@ export function ProjectSidebar() {
                         >
                           <BookOpen />
                           <span className="truncate">{project.title}</span>
-                          <span className="ml-auto shrink-0 text-xs tabular-nums text-sidebar-foreground/55 group-data-[collapsible=icon]:hidden">
+                          <span className="ml-auto shrink-0 text-[11px] tabular-nums text-sidebar-foreground/65 group-data-[collapsible=icon]:hidden">
                             {done}/{project.topics.length}
                           </span>
                         </Link>
@@ -216,20 +239,21 @@ export function ProjectSidebar() {
                               <SidebarMenuSubButton
                                 asChild
                                 isActive={
-                                  pathname === `/dashboard/projects/${project.id}` &&
+                                  currentProjectId === project.id &&
                                   searchParams.get("topic") === topic.id
                                 }
-                                className="w-full pr-1.5"
+                                className="w-full pr-2"
                               >
                                 <Link
                                   href={`/dashboard/projects/${project.id}?topic=${topic.id}`}
+                                  title={topic.title}
                                   aria-label={`Open ${topic.title} on the whiteboard`}
                                 >
                                   <TopicMark status={topic.status} />
                                   <span className="min-w-0 flex-1 truncate">
                                     {topic.title}
                                   </span>
-                                  <span className="shrink-0 font-mono text-[11px] text-sidebar-foreground/45">
+                                  <span className="shrink-0 font-mono text-[11px] text-sidebar-foreground/65">
                                     {String(index + 1).padStart(2, "0")}
                                   </span>
                                 </Link>
@@ -237,9 +261,9 @@ export function ProjectSidebar() {
                             </SidebarMenuSubItem>
                           ))}
                           <SidebarMenuSubItem>
-                            <SidebarMenuSubButton asChild>
+                            <SidebarMenuSubButton asChild className="w-full">
                               <button type="button">
-                                <ListChecks className="text-sidebar-foreground/55" />
+                                <ListChecks className="!text-sidebar-foreground/55" />
                                 <span>Review quiz</span>
                               </button>
                             </SidebarMenuSubButton>
@@ -255,10 +279,14 @@ export function ProjectSidebar() {
         </SidebarGroup>
       </SidebarContent>
 
-      <SidebarFooter>
+      <SidebarFooter className="border-t border-sidebar-border">
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton asChild tooltip="General chat">
+            <SidebarMenuButton
+              asChild
+              tooltip="General chat"
+              isActive={pathname === "/dashboard"}
+            >
               <Link href="/dashboard" aria-label="General chat">
                 <MessageSquare />
                 <span className="group-data-[collapsible=icon]:hidden">
@@ -268,8 +296,8 @@ export function ProjectSidebar() {
             </SidebarMenuButton>
           </SidebarMenuItem>
           <SidebarMenuItem>
-            <div className="flex items-center gap-2 px-2 py-1 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
-              <UserButton />
+            <div className="flex h-8 items-center gap-1 px-1 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
+              <UserButton appearance={{ elements: { avatarBox: "size-6!" } }} />
               <span className="text-sm text-sidebar-foreground/70 group-data-[collapsible=icon]:hidden">
                 Account
               </span>

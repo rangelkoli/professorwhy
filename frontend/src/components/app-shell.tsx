@@ -16,7 +16,7 @@ export async function AppShell({ children }: { children: ReactNode }) {
       <ProjectSidebar />
       <SidebarInset className="has-data-[project-canvas]:h-dvh has-data-[project-canvas]:overflow-hidden">
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 md:hidden">
-          <SidebarTrigger />
+          <SidebarTrigger className="size-10" />
           <span className="text-sm font-medium">professorwhy</span>
         </header>
         <div className="flex w-full flex-1 flex-col p-6 has-data-[project-canvas]:min-h-0 has-data-[project-canvas]:p-0">{children}</div>
