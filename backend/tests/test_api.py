@@ -839,6 +839,45 @@ def test_projects_create_persist_and_isolate(chat_users, monkeypatch):
     assert client.get("/api/projects").json() == {"projects": []}
 
 
+LOGO = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="#7251FA"/></svg>'
+
+
+def test_usable_logo_keeps_a_safe_svg_and_drops_the_rest():
+    assert main.usable_logo(f"```svg\n{LOGO}\n```") == LOGO
+    assert main.usable_logo("no svg here") is None
+    assert main.usable_logo("<svg><circle>") is None
+    assert main.usable_logo('<svg><script>alert(1)</script></svg>') is None
+    assert main.usable_logo('<svg><foreignObject><p>hi</p></foreignObject></svg>') is None
+    circles = '<circle r="1"/>' * 2000
+    assert main.usable_logo(f"<svg>{circles}</svg>") is None
+
+
+def test_project_logo_is_drawn_once_and_kept(chat_users, monkeypatch):
+    user_id, other_user = chat_users
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
+    payload = {"title": "Bayes' theorem", "roadmap": [{"id": "step-1", "title": "The core idea"}]}
+    project_id = client.post("/api/projects", json=payload).json()["id"]
+
+    calls = []
+
+    async def logo_turn(title, goal):
+        calls.append((title, goal))
+        return LOGO
+
+    monkeypatch.setattr(main, "logo_turn", logo_turn)
+    drawn = client.post(f"/api/projects/{project_id}/logo")
+    assert drawn.status_code == 200
+    assert drawn.json() == {"logo": LOGO}
+    assert calls == [("Bayes' theorem", "")]
+    assert client.get("/api/projects").json()["projects"][0]["logo"] == LOGO
+
+    assert client.post(f"/api/projects/{project_id}/logo").json() == {"logo": LOGO}
+    assert len(calls) == 1
+
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": other_user})
+    assert client.post(f"/api/projects/{project_id}/logo").status_code == 404
+
+
 def test_project_diagnostic_round_trips(chat_users, monkeypatch):
     user_id, _ = chat_users
     monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})

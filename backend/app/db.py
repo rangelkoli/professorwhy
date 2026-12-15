@@ -93,6 +93,10 @@ async def migrate():
             ADD COLUMN IF NOT EXISTS lessons jsonb NOT NULL DEFAULT '{}'::jsonb
             """)
         await conn.execute("""
+            ALTER TABLE projects
+            ADD COLUMN IF NOT EXISTS logo text
+            """)
+        await conn.execute("""
             CREATE INDEX IF NOT EXISTS projects_user_id_id_idx
             ON projects (user_id, id)
             """)
@@ -114,11 +118,11 @@ async def history(user_id: str) -> list[dict]:
 async def projects(user_id: str) -> list[dict]:
     async with database() as conn:
         rows = await conn.execute(
-            "SELECT id, title, goal, roadmap FROM projects WHERE user_id = %s ORDER BY id",
+            "SELECT id, title, goal, roadmap, logo FROM projects WHERE user_id = %s ORDER BY id",
             (user_id,),
         )
         return [
-            {"id": str(row[0]), "title": row[1], "goal": row[2], "topics": row[3]}
+            {"id": str(row[0]), "title": row[1], "goal": row[2], "topics": row[3], "logo": row[4]}
             for row in await rows.fetchall()
         ]
 
@@ -142,11 +146,28 @@ async def add_project(
 async def project(user_id: str, project_id: int) -> dict:
     async with database() as conn:
         rows = await conn.execute(
-            "SELECT id, title, goal, roadmap FROM projects WHERE user_id = %s AND id = %s",
+            "SELECT id, title, goal, roadmap, logo FROM projects WHERE user_id = %s AND id = %s",
             (user_id, project_id),
         )
         row = await rows.fetchone()
-        return {"id": str(row[0]), "title": row[1], "goal": row[2], "topics": row[3]}
+        return {
+            "id": str(row[0]),
+            "title": row[1],
+            "goal": row[2],
+            "topics": row[3],
+            "logo": row[4],
+        }
+
+
+async def write_logo(user_id: str, project_id: int, logo: str) -> str | None:
+    """The logo now stored, or None when the user has no such project."""
+    async with database() as conn:
+        rows = await conn.execute(
+            "UPDATE projects SET logo = %s WHERE user_id = %s AND id = %s RETURNING logo",
+            (logo, user_id, project_id),
+        )
+        row = await rows.fetchone()
+        return row and row[0]
 
 
 async def topic_ids(user_id: str, project_id: int) -> list[str] | None:

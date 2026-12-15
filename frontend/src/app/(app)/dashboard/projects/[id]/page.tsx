@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
 import { LessonStage } from "@/components/lesson-stage";
+import { ProjectLogo } from "@/components/project-logo";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { loadProjects, type Project, type TopicStatus } from "@/lib/projects";
@@ -44,7 +45,16 @@ function ProjectDashboard({ project }: { project: Project }) {
   return (
     <div className="mx-auto w-full max-w-3xl flex-1">
       <div className="pb-6">
-        <h1 className="text-lg font-semibold">{project.title}</h1>
+        <h1 className="flex items-center gap-2 text-lg font-semibold">
+          <ProjectLogo
+            projectId={project.id}
+            title={project.title}
+            logo={project.logo}
+            className="size-6"
+            draw
+          />
+          {project.title}
+        </h1>
         <p className="text-sm text-muted-foreground">
           {remaining.length === 0
             ? "Every topic is complete."

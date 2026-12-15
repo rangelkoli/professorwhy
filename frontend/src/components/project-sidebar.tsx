@@ -2,7 +2,6 @@
 
 import { UserAvatar, useClerk } from "@clerk/nextjs";
 import {
-  BookOpen,
   Check,
   ChevronRight,
   ListChecks,
@@ -17,6 +16,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useId } from "react";
 
 import type { Project, Topic } from "@/lib/projects";
+import { ProjectLogo } from "@/components/project-logo";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Sidebar,
@@ -187,7 +187,11 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                             }
                           }}
                         >
-                          <BookOpen />
+                          <ProjectLogo
+                            projectId={project.id}
+                            title={project.title}
+                            logo={project.logo}
+                          />
                           <span className="truncate">{project.title}</span>
                           <span className="ml-auto shrink-0 text-[11px] tabular-nums text-sidebar-foreground/65 group-data-[collapsible=icon]:hidden">
                             {done}/{project.topics.length}
