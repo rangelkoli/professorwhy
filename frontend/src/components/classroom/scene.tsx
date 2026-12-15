@@ -72,6 +72,33 @@ function Clock({ className }: { className?: string }) {
   );
 }
 
+function Poster({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 200 240" className={className} aria-hidden="true">
+      <rect x="6" y="8" width="188" height="226" rx="3" fill="#3b2a1a" opacity="0.1" />
+      <rect x="2" y="2" width="188" height="226" rx="3" fill="#fdf9ee" stroke="#d8c8ab" strokeWidth="3" />
+      <circle cx="96" cy="62" r="26" fill="#f2d06b" />
+      {[0, 45, 90, 135, 180, 225, 270, 315].map((angle) => (
+        <rect
+          key={angle}
+          x="95"
+          y="22"
+          width="2.4"
+          height="9"
+          rx="1.2"
+          fill="#e0a43a"
+          transform={`rotate(${angle} 96 62)`}
+        />
+      ))}
+      <path d="M96,214 L96,132" stroke="#5f8f63" strokeWidth="5" strokeLinecap="round" />
+      <path d="M96,170 C74,166 62,152 60,134 C80,136 92,148 96,164 Z" fill="#74a477" />
+      <path d="M96,156 C118,152 130,138 132,120 C112,122 100,134 96,150 Z" fill="#5f8f63" />
+      <rect x="24" y="210" width="144" height="7" rx="3.5" fill="#c99a63" />
+      <circle cx="96" cy="16" r="4" fill="#c0553f" />
+    </svg>
+  );
+}
+
 function Notice({ title, className }: { title: string; className?: string }) {
   const lines = wrap(title, 16);
   return (
@@ -218,7 +245,8 @@ export function Scene({ students, title }: { students: Classmate[]; title: strin
       <div className="absolute inset-x-0 top-[calc(60%+24px)] h-px bg-[#cdb896]" />
 
       <Window className="absolute top-[6%] left-[3.5%] w-[27%] max-w-[360px] min-w-[150px] max-sm:top-[7%] max-sm:left-[4%] max-sm:w-[52%]" />
-      <Clock className="absolute top-[6%] left-[36%] w-[clamp(48px,6.2vw,88px)] max-sm:hidden" />
+      <Clock className="absolute top-[6%] left-[34%] w-[clamp(48px,6.2vw,88px)] max-sm:hidden" />
+      <Poster className="absolute top-[12%] left-[43%] w-[clamp(70px,9vw,130px)] max-sm:hidden" />
       <Notice
         title={title}
         className="absolute top-[7%] right-[4%] w-[26%] max-w-[330px] min-w-[150px] max-sm:hidden"

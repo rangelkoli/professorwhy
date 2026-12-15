@@ -68,23 +68,23 @@ export function Board({
             </span>
           </div>
 
-          <h2 className="mt-2 font-marker text-[21px] leading-6 text-[#26211c]">{topic.title}</h2>
-          <p className="mt-1 text-[12.5px] leading-[1.45] text-[#6b5f50]">{topic.body}</p>
+          <h2 className="mt-2 font-marker text-[22px] leading-7 text-[#26211c]">{topic.title}</h2>
+          <p className="mt-1 text-[13px] leading-[1.5] text-[#6b5f50]">{topic.body}</p>
 
-          <ul className="mt-3 space-y-1.5">
+          <ul className="mt-3.5 space-y-2">
             {points.map((point) => {
               const has = landed.includes(point.id);
               return (
                 <li key={point.id} className="flex items-start gap-2">
                   <span
-                    className={`mt-px flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                    className={`mt-px flex size-[18px] shrink-0 items-center justify-center rounded-full border transition-colors ${
                       has ? "border-emerald-600 bg-emerald-600 text-white" : "border-[#c9bda9] bg-white"
                     }`}
                   >
-                    {has && <Check className="size-2.5" strokeWidth={3} />}
+                    {has && <Check className="size-3" strokeWidth={3} />}
                   </span>
                   <span
-                    className={`text-[12.5px] leading-4 ${
+                    className={`text-[13px] leading-5 ${
                       has ? "text-[#4d4438]" : "text-[#8a7d6b]"
                     }`}
                   >
@@ -111,11 +111,11 @@ export function Board({
                 disabled={done}
                 placeholder={done ? "Landed — reset to run it again" : "Explain it in your own words…"}
                 aria-label="Your explanation"
-                className="block w-full resize-none bg-transparent text-[12.5px] leading-[1.45] text-[#2b2320] outline-none placeholder:text-[#a89b88]"
+                className="block w-full resize-none bg-transparent text-[13px] leading-[1.5] text-[#2b2320] outline-none placeholder:text-[#a89b88]"
               />
-              <div className="mt-1 flex items-center justify-between gap-2">
+              <div className="mt-1.5 flex items-center justify-between gap-2">
                 <span className="text-[10.5px] text-[#a89b88]">Enter to teach</span>
-                <Button type="submit" size="xs" disabled={done || !text.trim()} className="rounded-md">
+                <Button type="submit" size="xs" disabled={done || !text.trim()} className="rounded-md disabled:opacity-40">
                   Teach
                   <ArrowUp />
                 </Button>

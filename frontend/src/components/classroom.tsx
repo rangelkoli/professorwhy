@@ -46,15 +46,15 @@ function RosterCard({
 
   return (
     <li
-      className={`rounded-2xl border bg-white/70 p-2.5 transition-colors ${
+      className={`rounded-2xl border bg-white/70 p-3 transition-colors ${
         urgent ? "border-amber-400/70 bg-amber-50/60" : "border-[#e6dcc9]"
       }`}
     >
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center gap-3">
         <Avatar look={student.look} />
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[13px] font-semibold text-[#2b2320]">{student.name}</p>
-          <p className="flex items-center gap-1.5 text-[11px] text-[#8a7d6b]">
+          <p className="truncate text-[13.5px] font-semibold text-[#2b2320]">{student.name}</p>
+          <p className="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-[#8a7d6b]">
             <span className={`size-1.5 rounded-full ${DOT[state]}`} />
             {STATE_LABEL[state]}
             <span className="text-[#c9bda9]">·</span>
@@ -64,12 +64,12 @@ function RosterCard({
       </div>
 
       {state === "speaking" && (
-        <p className="mt-2 rounded-lg bg-white px-2 py-1.5 text-[11.5px] leading-4 text-[#5d5346] ring-1 ring-[#e6dcc9]">
+        <p className="mt-2 rounded-lg bg-white px-2.5 py-2 text-[12px] leading-4 text-[#5d5346] ring-1 ring-[#e6dcc9]">
           “{student.question}”
         </p>
       )}
 
-      <div className="mt-2 flex flex-wrap gap-1.5">
+      <div className="mt-2.5 flex flex-wrap gap-1.5">
         {state === "listening" && (
           <>
             <Button size="xs" variant="outline" onClick={() => onState("hand")}>
@@ -137,7 +137,6 @@ export function Classroom({
 
   const done = points.length > 0 && landed.length === points.length;
   const hands = students.filter((student) => student.state === "hand").length;
-  const notes = students.filter((student) => student.state === "notes").length;
   const asking = students.find((student) => student.state === "speaking");
   const pulse = done
     ? "Lesson landed"
@@ -214,11 +213,11 @@ export function Classroom({
             <h2 className="text-[13px] font-semibold text-[#2b2320]">Your class</h2>
             <span className="text-[11px] text-[#8a7d6b]">{pulse}</span>
           </div>
-          <p className="mt-1 text-[11.5px] leading-4 text-[#8a7d6b]">
+          <p className="mt-1 text-[12px] leading-[1.5] text-[#8a7d6b]">
             They react as you teach. A hand up means a point did not land.
           </p>
 
-          <ul className="mt-3 space-y-2">
+          <ul className="mt-3.5 space-y-2.5">
             {students.map((student) => (
               <RosterCard
                 key={student.id}
@@ -241,12 +240,6 @@ export function Classroom({
 
         <div className="relative row-start-1 min-h-0 overflow-hidden lg:col-start-2 lg:row-start-1">
           <Scene students={students} title={topic.title} />
-          <div className="absolute bottom-3 left-3 z-10 hidden items-center gap-2 rounded-full bg-[#2b2320]/70 px-3 py-1.5 text-[11px] font-medium text-[#fbf7ef] backdrop-blur-sm lg:flex">
-            <span className="size-1.5 rounded-full bg-emerald-400" />
-            {pulse}
-            <span className="text-[#fbf7ef]/50">·</span>
-            {notes} taking notes
-          </div>
         </div>
 
         <div className="row-start-2 px-3 pt-3 pb-4 lg:col-start-2 lg:row-start-1 lg:z-20 lg:m-4 lg:w-[min(410px,35%)] lg:self-end lg:justify-self-end lg:px-0 lg:pt-0 lg:pb-3">
