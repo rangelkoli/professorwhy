@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app import db, main, seed
 from app.auth import require_auth
@@ -73,14 +74,19 @@ def quiz(**overrides):
     }
 
 
-def conclusion(known=(True, False, False, False), **overrides):
+def conclusion(known=(True, False, False, False), requires=None, **overrides):
     return {
         "kind": "conclusion",
         "title": "Understand DNS",
         "summary": "You reason well about caching. The course starts at delegation.",
         "strands": [{"strand": "Caching", "assessment": "You traced a TTL expiry. Negative caching is untested."}],
         "roadmap": [
-            {"title": f"Topic {i}", "objective": f"Explain idea {i}.", "known": is_known}
+            {
+                "title": f"Topic {i}",
+                "objective": f"Explain idea {i}.",
+                "known": is_known,
+                "requires": requires[i] if requires is not None else ([] if i == 0 else [i - 1]),
+            }
             for i, is_known in enumerate(known)
         ],
         **overrides,
@@ -161,6 +167,54 @@ def test_probe_passes_an_allowed_reply_through(signed_in, monkeypatch, turns, sk
         assert any(topic["known"] for topic in reply["roadmap"])
         reply = {**reply, "roadmap": [{**topic, "known": False} for topic in reply["roadmap"]]}
     assert res.json() == reply
+
+
+def with_requires(*rows):
+    reply = conclusion(known=[False] * len(rows))
+    reply["roadmap"] = [
+        {"title": f"Topic {i}", "objective": f"Explain idea {i}.", "known": False, **extra}
+        for i, extra in enumerate(rows)
+    ]
+    return reply
+
+
+def test_probe_keeps_valid_requires_and_sorts_dedupes(signed_in, monkeypatch):
+    reply = with_requires({}, {"requires": [0]}, {"requires": [0, 0]}, {"requires": [1, 0]})
+    serve_replies(monkeypatch, reply)
+    res = post_probe(THREE)
+    assert res.status_code == 200
+    assert [topic["requires"] for topic in res.json()["roadmap"]] == [[], [0], [0], [0, 1]]
+
+
+def test_probe_falls_back_to_linear_for_each_bad_topic(signed_in, monkeypatch):
+    reply = with_requires(
+        {},
+        {"requires": [2]},
+        {"requires": [2]},
+        {"requires": [5]},
+        {"requires": "0"},
+        {"requires": [0]},
+        {"requires": []},
+    )
+    serve_replies(monkeypatch, reply)
+    res = post_probe(THREE)
+    assert res.status_code == 200
+    assert [topic["requires"] for topic in res.json()["roadmap"]] == [
+        [],
+        [0],
+        [1],
+        [2],
+        [3],
+        [0],
+        [],
+    ]
+
+
+def test_probe_untested_keeps_requires():
+    reply = with_requires({}, {"requires": [0]}, {"requires": [0]}, {"requires": []})
+    untested = main.Conclusion.model_validate(reply).untested()
+    assert [topic.requires for topic in untested.roadmap] == [[], [0], [0], []]
+    assert all(not topic.known for topic in untested.roadmap)
 
 
 def unusable(id, reply, turns=(answered(),), usable=quiz()):
@@ -255,6 +309,68 @@ def test_projects_validate_before_touching_the_database(monkeypatch, bad):
     assert client.post("/api/projects", json=bare).status_code == 503
     assert client.post("/api/projects", json=valid).status_code == 503
     assert client.post("/api/projects", json={**valid, **bad}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "roadmap",
+    [
+        pytest.param(
+            [{"id": "step-1", "title": "A"}, {"id": "step-1", "title": "B"}],
+            id="duplicate topic ids",
+        ),
+        pytest.param(
+            [{"id": "step-1", "title": "A"}, {"id": "step-2", "title": "B", "requires": ["step-1", "step-1"]}],
+            id="duplicate ref",
+        ),
+        pytest.param(
+            [{"id": "step-1", "title": "A"}, {"id": "step-2", "title": "B", "requires": ["step-3"]}],
+            id="unknown id",
+        ),
+        pytest.param(
+            [
+                {"id": "step-1", "title": "A"},
+                {"id": "step-2", "title": "B", "requires": ["step-3"]},
+                {"id": "step-3", "title": "C"},
+            ],
+            id="forward ref",
+        ),
+    ],
+)
+def test_project_create_rejects_bad_requires(monkeypatch, roadmap):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": "user"})
+    res = client.post("/api/projects", json={"title": "Understand DNS", "roadmap": roadmap})
+    assert res.status_code == 422
+
+
+def test_project_create_fills_missing_requires_linear():
+    project = main.ProjectCreate.model_validate(
+        {
+            "title": "Understand DNS",
+            "roadmap": [
+                {"id": "a", "title": "A"},
+                {"id": "b", "title": "B"},
+                {"id": "c", "title": "C"},
+            ],
+        }
+    )
+    assert [topic.requires for topic in project.roadmap] == [[], ["a"], ["b"]]
+
+
+def test_project_read_normalizes_legacy_requires():
+    project = main.Project.model_validate(
+        {
+            "id": "1",
+            "title": "Legacy",
+            "topics": [
+                {"id": "a", "title": "A"},
+                {"id": "b", "title": "B"},
+                {"id": "c", "title": "C", "requires": ["a", "zzz"]},
+                {"id": "d", "title": "D", "requires": ["c", "a", "c"]},
+            ],
+        }
+    )
+    assert [topic.requires for topic in project.topics] == [[], ["a"], ["a"], ["c", "a"]]
 
 
 OBJECTIVE = "You will be able to say when a resolver asks upstream again."
@@ -366,10 +482,41 @@ def test_lesson_round_trips_as_the_frontend_reads_it(reply):
     assert main.Lesson.model_validate(reply).stored() == reply
 
 
+def graph(**overrides):
+    return {
+        "ideas": [
+            {
+                "id": "resolver",
+                "kind": "concept",
+                "label": "Resolver",
+                "summary": "A resolver asks on your behalf.",
+                "parts": [0],
+            },
+            {
+                "id": "ttl",
+                "kind": "concept",
+                "label": "TTL",
+                "summary": "An answer carries a lifetime.",
+                "parts": [1],
+            },
+            {
+                "id": "stale",
+                "kind": "misconception",
+                "label": "Stale answers",
+                "summary": "A resolver keeps answers forever.",
+                "parts": [2],
+            },
+        ],
+        "links": [{"from": "resolver", "to": "ttl", "relation": "leads to"}],
+        **overrides,
+    }
+
+
 @pytest.fixture
 def lessons(signed_in, monkeypatch):
     """Stand in for the projects table: project 1 exists and belongs to the signed-in user."""
     stored = {}
+    graphs = {}
 
     async def topic_ids(user_id, project_id):
         if (user_id, project_id) != ("user", 1):
@@ -384,6 +531,14 @@ def lessons(signed_in, monkeypatch):
             return None
         return stored.setdefault((user_id, project_id, topic_id), lesson)
 
+    async def read_graph(user_id, project_id, topic_id):
+        return graphs.get((user_id, project_id, topic_id))
+
+    async def write_graph(user_id, project_id, topic_id, graph_data):
+        if project_id != 1:
+            return None
+        return graphs.setdefault((user_id, project_id, topic_id), graph_data)
+
     async def project(user_id, project_id):
         if (user_id, project_id) != ("user", 1):
             return None
@@ -397,11 +552,34 @@ def lessons(signed_in, monkeypatch):
             ],
         }
 
+    async def default_graph(title, lesson_data):
+        return graph()
+
     monkeypatch.setattr(db, "topic_ids", topic_ids)
     monkeypatch.setattr(db, "read_lesson", read_lesson)
     monkeypatch.setattr(db, "write_lesson", write_lesson)
+    monkeypatch.setattr(db, "read_graph", read_graph)
+    monkeypatch.setattr(db, "write_graph", write_graph)
     monkeypatch.setattr(db, "project", project)
+    monkeypatch.setattr(main, "graph_turn", default_graph)
     return stored
+
+
+@pytest.fixture
+def graphs(lessons, monkeypatch):
+    store = {}
+
+    async def read_graph(user_id, project_id, topic_id):
+        return store.get((user_id, project_id, topic_id))
+
+    async def write_graph(user_id, project_id, topic_id, graph_data):
+        if project_id != 1:
+            return None
+        return store.setdefault((user_id, project_id, topic_id), graph_data)
+
+    monkeypatch.setattr(db, "read_graph", read_graph)
+    monkeypatch.setattr(db, "write_graph", write_graph)
+    return store
 
 
 def serve_lessons(monkeypatch, *replies):
@@ -669,6 +847,205 @@ def test_a_lesson_stored_before_suggestions_still_validates(lessons, monkeypatch
     assert calls == []
 
 
+def serve_graphs(monkeypatch, *replies):
+    calls = []
+
+    async def graph_turn(title, lesson_data):
+        calls.append((title, lesson_data))
+        result = replies[min(len(calls), len(replies)) - 1]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(main, "graph_turn", graph_turn)
+    return calls
+
+
+def post_graph(project_id=1, topic_id="step-2"):
+    return client.post(f"/api/projects/{project_id}/graphs/{topic_id}")
+
+
+def test_graph_requires_auth():
+    assert post_graph().status_code == 401
+
+
+def test_topic_graph_round_trips_with_from_alias():
+    stored = main.TopicGraph.model_validate(graph()).stored()
+    assert stored == graph()
+    assert stored["links"][0]["from"] == "resolver"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param(
+            graph(links=[{"from": "resolver", "to": "ghost", "relation": "leads to"}]),
+            id="dangling endpoint",
+        ),
+        pytest.param(
+            graph(ideas=[graph()["ideas"][0], graph()["ideas"][0], graph()["ideas"][2]]),
+            id="duplicate id",
+        ),
+        pytest.param(
+            graph(links=[{"from": "ttl", "to": "ttl", "relation": "leads to"}]),
+            id="self link",
+        ),
+        pytest.param(
+            graph(links=[{"from": "resolver", "to": "ttl", "relation": "causes"}]),
+            id="bad relation",
+        ),
+        pytest.param(
+            graph(
+                ideas=[
+                    {"id": f"idea-{i}", "kind": "concept", "label": f"Idea {i}", "summary": "One idea."}
+                    for i in range(15)
+                ]
+            ),
+            id="15 ideas",
+        ),
+        pytest.param(
+            graph(
+                ideas=[
+                    graph()["ideas"][0],
+                    {**graph()["ideas"][1], "kind": "misconception"},
+                    graph()["ideas"][2],
+                ]
+            ),
+            id="two misconceptions",
+        ),
+    ],
+)
+def test_topic_graph_rejects_bad_shape(bad):
+    with pytest.raises(ValidationError):
+        main.TopicGraph.model_validate(bad)
+
+
+def test_topic_graph_rejects_parts_outside_the_lesson():
+    reply = graph(ideas=[{**graph()["ideas"][0], "parts": [4]}, *graph()["ideas"][1:]])
+    parsed = main.TopicGraph.model_validate(reply)
+    assert parsed.fits(5) is parsed
+    with pytest.raises(ValueError):
+        parsed.fits(4)
+
+
+def test_graph_route_404s(lessons, monkeypatch):
+    calls = serve_graphs(monkeypatch, graph())
+    assert post_graph(project_id=2).status_code == 404
+    res = post_graph(topic_id="step-3")
+    assert (res.status_code, res.json()) == (404, {"detail": "No such topic"})
+    res = post_graph()
+    assert (res.status_code, res.json()) == (404, {"detail": "No lesson for this topic"})
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": "someone-else"})
+    assert post_graph().status_code == 404
+    assert calls == []
+
+
+def test_graph_is_extracted_once_then_served_from_storage(lessons, graphs, monkeypatch):
+    stored_lesson = main.Lesson.model_validate(lesson()).stored()
+    lessons[("user", 1, "step-2")] = stored_lesson
+    calls = serve_graphs(monkeypatch, graph())
+
+    res = post_graph()
+    assert res.status_code == 200
+    assert res.headers["Cache-Control"] == "no-store"
+    assert res.json() == graph()
+    assert calls == [("Caching and TTLs", stored_lesson)]
+    assert graphs[("user", 1, "step-2")] == main.TopicGraph.model_validate(graph()).stored()
+
+    assert post_graph().json() == graph()
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param(
+            graph(links=[{"from": "resolver", "to": "ghost", "relation": "leads to"}]),
+            id="dangling endpoint",
+        ),
+        pytest.param(
+            graph(ideas=[{**graph()["ideas"][0], "parts": [4]}, *graph()["ideas"][1:]]),
+            id="part outside the lesson",
+        ),
+        pytest.param(RuntimeError("model unavailable"), id="call raises"),
+    ],
+)
+def test_graph_retries_an_unusable_reply_once(lessons, graphs, monkeypatch, caplog, bad):
+    lessons[("user", 1, "step-2")] = main.Lesson.model_validate(lesson()).stored()
+    calls = serve_graphs(monkeypatch, bad)
+
+    res = post_graph()
+    assert (res.status_code, res.json()) == (502, {"detail": "Could not map this lesson"})
+    assert len(calls) == 2
+    assert len(caplog.records) == 2
+    assert OBJECTIVE not in caplog.text
+    assert graphs == {}
+
+    calls = serve_graphs(monkeypatch, bad, graph())
+    assert post_graph().status_code == 200
+    assert len(calls) == 2
+
+
+def test_graph_race_first_writer_wins(lessons, graphs, monkeypatch):
+    lessons[("user", 1, "step-2")] = main.Lesson.model_validate(lesson()).stored()
+    replies = [
+        graph(),
+        graph(ideas=[{**graph()["ideas"][0], "label": "Other"}, *graph()["ideas"][1:]]),
+    ]
+    calls = []
+
+    async def graph_turn(title, lesson_data):
+        calls.append(title)
+        result = replies[min(len(calls), 2) - 1]
+        await asyncio.sleep(0)
+        return result
+
+    monkeypatch.setattr(main, "graph_turn", graph_turn)
+
+    async def both():
+        return await asyncio.gather(
+            main.ensure_graph("user", 1, "step-2"),
+            main.ensure_graph("user", 1, "step-2"),
+        )
+
+    first, second = asyncio.run(both())
+    assert first == second
+    assert len(calls) == 2
+    assert graphs[("user", 1, "step-2")] == first.model_dump(mode="json", by_alias=True)
+
+
+def test_lesson_draft_schedules_graph_extraction(lessons, graphs, monkeypatch):
+    serve_lessons(monkeypatch, lesson())
+    calls = serve_graphs(monkeypatch, graph())
+    res = post_lesson()
+    assert res.status_code == 200
+    assert len(calls) == 1
+    assert calls[0][0] == "Caching and TTLs"
+    assert ("user", 1, "step-2") in graphs
+
+
+def test_lesson_stream_schedules_graph_extraction(lessons, graphs, monkeypatch):
+    serve_streams(monkeypatch, lesson())
+    calls = serve_graphs(monkeypatch, graph())
+    res = post_lesson_stream()
+    assert res.status_code == 200
+    assert len(calls) == 1
+    assert ("user", 1, "step-2") in graphs
+
+
+def test_background_graph_failure_is_quiet(lessons, monkeypatch, caplog):
+    serve_lessons(monkeypatch, lesson())
+
+    async def boom(title, lesson_data):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(main, "graph_turn", boom)
+    res = post_lesson()
+    assert res.status_code == 200
+    assert "RuntimeError" in caplog.text
+    assert "secret detail" not in caplog.text
+
+
 def post_ask(**body):
     return client.post(
         "/api/lessons/ask",
@@ -847,12 +1224,16 @@ def test_projects_create_persist_and_isolate(chat_users, monkeypatch):
         {"id": "step-2", "title": "Check yourself", "body": "Quiz.", "status": "todo"},
     ]
     payload = {"title": "Bayes' theorem", "goal": "Learn Bayes' theorem", "roadmap": roadmap}
+    expected = [
+        {**roadmap[0], "requires": []},
+        {**roadmap[1], "requires": ["step-1"]},
+    ]
 
     created = client.post("/api/projects", json=payload)
     assert created.status_code == 200
     project = created.json()
     assert project["title"] == "Bayes' theorem"
-    assert project["topics"] == roadmap
+    assert project["topics"] == expected
     project_id = project["id"]
 
     listed = client.get("/api/projects")
@@ -907,6 +1288,48 @@ def test_project_logo_is_drawn_once_and_kept(chat_users, monkeypatch):
 
     monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": other_user})
     assert client.post(f"/api/projects/{project_id}/logo").status_code == 404
+
+
+def test_project_read_normalizes_legacy_roadmap_from_storage(chat_users, monkeypatch):
+    user_id, _ = chat_users
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
+
+    async def add():
+        return await db.add_project(
+            user_id,
+            "Legacy",
+            GOAL,
+            [{"id": "step-1", "title": "A"}, {"id": "step-2", "title": "B"}],
+            {},
+        )
+
+    project_id = asyncio.run(add())
+    listed = client.get("/api/projects").json()["projects"]
+    project = next(item for item in listed if item["id"] == str(project_id))
+    assert [topic["requires"] for topic in project["topics"]] == [[], ["step-1"]]
+
+
+def test_graph_is_kept_until_overwritten(chat_users):
+    user_id, other_user = chat_users
+
+    async def run():
+        project_id = await db.add_project(
+            user_id, "Understand DNS", GOAL, [{"id": "step-1", "title": "Caching"}], {}
+        )
+        first = main.TopicGraph.model_validate(graph()).stored()
+        second = main.TopicGraph.model_validate(
+            graph(ideas=[{**graph()["ideas"][0], "label": "Other"}, *graph()["ideas"][1:]])
+        ).stored()
+
+        assert await db.read_graph(user_id, project_id, "step-1") is None
+        assert await db.write_graph(user_id, project_id, "step-1", first) == first
+        assert await db.write_graph(user_id, project_id, "step-1", second) == first
+        assert await db.read_graph(user_id, project_id, "step-1") == first
+        assert await db.write_graph(other_user, project_id, "step-1", first) is None
+        assert await db.read_graph(other_user, project_id, "step-1") is None
+        assert await db.write_graph(user_id, project_id + 1_000_000, "step-1", first) is None
+
+    asyncio.run(run())
 
 
 def test_project_diagnostic_round_trips(chat_users, monkeypatch):

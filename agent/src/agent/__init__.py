@@ -1,6 +1,7 @@
 from .graph import (
     ask_turn_stream,
     build_graph,
+    graph_turn,
     lesson_turn,
     lesson_turn_stream,
     logo_turn,
@@ -11,6 +12,7 @@ from .graph import (
 __all__ = [
     "ask_turn_stream",
     "build_graph",
+    "graph_turn",
     "lesson_turn",
     "lesson_turn_stream",
     "logo_turn",

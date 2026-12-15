@@ -12,7 +12,7 @@ export type Conclusion = {
   title: string;
   summary: string;
   strands: { strand: string; assessment: string }[];
-  roadmap: { title: string; objective: string; known: boolean }[];
+  roadmap: { title: string; objective: string; known: boolean; requires: number[] }[];
 };
 export type Reply = Clarify | Quiz | Conclusion;
 export type Confidence = 25 | 50 | 75 | 95;
@@ -20,22 +20,30 @@ export type Answer =
   | { chosen: number; confidence: Confidence; reasoning: string }
   | { chosen: null; confidence: null; reasoning: "" };
 export type Turn = (Clarify & { reply: string }) | (Quiz & Answer);
-export type Row = { id: string; title: string; body: string; known: boolean };
+export type Row = { id: string; title: string; body: string; known: boolean; requires: string[] };
 export type Topic = {
   id: string;
   title: string;
   body: string;
   status: "done" | "current" | "todo";
+  requires: string[];
 };
 
 export function topicsFrom(rows: Row[]): Topic[] {
   const current = rows.findIndex((row) => !row.known);
-  return rows.map((row, index) => ({
-    id: row.id,
-    title: row.title.trim(),
-    body: row.body,
-    status: row.known ? "done" : index === current ? "current" : "todo",
-  }));
+  const seen = new Set<string>();
+  return rows.map((row, index) => {
+    const earlier = new Set(seen);
+    seen.add(row.id);
+    const requires = [...new Set(row.requires ?? [])].filter((id) => earlier.has(id));
+    return {
+      id: row.id,
+      title: row.title.trim(),
+      body: row.body,
+      status: row.known ? "done" : index === current ? "current" : "todo",
+      requires,
+    };
+  });
 }
 
 export type Segment =

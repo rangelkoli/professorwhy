@@ -8,13 +8,14 @@ from xml.etree import ElementTree
 
 from agent import (
     ask_turn_stream,
+    graph_turn,
     lesson_turn,
     lesson_turn_stream,
     logo_turn,
     probe_turn,
     run_agent,
 )
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg import Error as PostgresError
@@ -28,6 +29,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from starlette.background import BackgroundTask
 
 from app import db
 from app.auth import require_auth
@@ -68,6 +70,29 @@ class Topic(BaseModel):
     title: str
     body: str = ""
     status: Literal["done", "current", "todo"] = "todo"
+    requires: list[str] | None = None
+
+
+def chained(topics: list[Topic], strict: bool = False) -> list[Topic]:
+    ids = [topic.id for topic in topics]
+    if strict and len(set(ids)) != len(ids):
+        raise ValueError("topic ids must be unique")
+    out = []
+    for index, topic in enumerate(topics):
+        earlier = ids[:index]
+        if topic.requires is None:
+            requires = [ids[index - 1]] if index else []
+        elif strict:
+            if any(ref not in earlier for ref in topic.requires):
+                raise ValueError("requires must point to an earlier topic")
+            if len(set(topic.requires)) != len(topic.requires):
+                raise ValueError("requires must not repeat")
+            requires = list(topic.requires)
+        else:
+            allowed = set(earlier)
+            requires = list(dict.fromkeys(ref for ref in topic.requires if ref in allowed))
+        out.append(topic.model_copy(update={"requires": requires}))
+    return out
 
 
 class Project(BaseModel):
@@ -76,6 +101,11 @@ class Project(BaseModel):
     goal: str = ""
     topics: list[Topic]
     logo: str | None = None
+
+    @field_validator("topics")
+    @classmethod
+    def linked(cls, topics: list[Topic]) -> list[Topic]:
+        return chained(topics)
 
 
 class Logo(BaseModel):
@@ -138,6 +168,14 @@ class DraftTopic(BaseModel):
     title: Title
     objective: Sentence
     known: bool
+    requires: list[int] | None = None
+
+    @field_validator("requires", mode="before")
+    @classmethod
+    def list_of_ints(cls, value):
+        if isinstance(value, list) and all(type(item) is int for item in value):
+            return value
+        return None
 
 
 class Conclusion(BaseModel):
@@ -152,6 +190,16 @@ class Conclusion(BaseModel):
     def leaves_something_to_learn(cls, roadmap: list[DraftTopic]) -> list[DraftTopic]:
         if all(topic.known for topic in roadmap):
             raise ValueError("at least one topic must not be known")
+        return roadmap
+
+    @field_validator("roadmap")
+    @classmethod
+    def linked(cls, roadmap: list[DraftTopic]) -> list[DraftTopic]:
+        for index, topic in enumerate(roadmap):
+            if topic.requires is not None and all(0 <= ref < index for ref in topic.requires):
+                topic.requires = sorted(set(topic.requires))
+            else:
+                topic.requires = [index - 1] if index else []
         return roadmap
 
     def untested(self) -> "Conclusion":
@@ -232,6 +280,11 @@ class ProjectCreate(BaseModel):
     goal: Sentence = ""
     roadmap: Annotated[list[Topic], Field(min_length=1, max_length=50)]
     diagnostic: Diagnostic | None = None
+
+    @field_validator("roadmap")
+    @classmethod
+    def linked(cls, roadmap: list[Topic]) -> list[Topic]:
+        return chained(roadmap, strict=True)
 
 
 MAX_LEAVES, MAX_EDGES = 12, 16
@@ -455,6 +508,57 @@ class Lesson(BaseModel):
         return self.model_dump(mode="json", by_alias=True, exclude_none=True)
 
 
+NodeId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
+Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Relation = Literal["leads to", "requires", "is a", "part of", "example of", "contrasts with"]
+MAX_IDEAS, MAX_LINKS = 14, 24
+
+
+class Idea(BaseModel):
+    id: NodeId
+    kind: Literal["concept", "claim", "misconception"]
+    label: Label
+    summary: Sentence
+    parts: Annotated[list[Annotated[int, Field(ge=0)]], Field(max_length=8)] = []
+
+
+class Link(BaseModel):
+    from_: Annotated[NodeId, Field(alias="from")]
+    to: NodeId
+    relation: Relation
+
+
+class TopicGraph(BaseModel):
+    ideas: Annotated[list[Idea], Field(min_length=3, max_length=MAX_IDEAS)]
+    links: Annotated[list[Link], Field(max_length=MAX_LINKS)]
+
+    @model_validator(mode="after")
+    def consistent(self) -> Self:
+        ids = [idea.id for idea in self.ideas]
+        if len(set(ids)) != len(ids):
+            raise ValueError("idea ids must be unique")
+        if sum(idea.kind == "misconception" for idea in self.ideas) > 1:
+            raise ValueError("at most one misconception")
+        seen = set()
+        for link in self.links:
+            if link.from_ == link.to:
+                raise ValueError("an idea cannot link to itself")
+            if link.from_ not in ids or link.to not in ids:
+                raise ValueError("link endpoints must be ideas")
+            if (link.from_, link.to) in seen:
+                raise ValueError("links must not repeat")
+            seen.add((link.from_, link.to))
+        return self
+
+    def fits(self, parts: int) -> Self:
+        if any(index >= parts for idea in self.ideas for index in idea.parts):
+            raise ValueError("idea references a missing part")
+        return self
+
+    def stored(self) -> dict:
+        return self.model_dump(mode="json", by_alias=True)
+
+
 class LessonRequest(BaseModel):
     project_id: int
     topic_id: Title
@@ -523,7 +627,10 @@ async def create_project(req: ProjectCreate, user_id: str = Depends(chat_owner))
         [t.model_dump() for t in req.roadmap],
         req.diagnostic.model_dump() if req.diagnostic else {},
     )
-    return Project.model_validate(await db.project(user_id, project_id))
+    project = await db.project(user_id, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    return Project.model_validate(project)
 
 
 def log_unusable(what: str, exc: Exception) -> None:
@@ -568,6 +675,8 @@ async def draw_logo(project_id: int, user_id: str = Depends(chat_owner)) -> Logo
     if await db.topic_ids(user_id, project_id) is None:
         raise HTTPException(status_code=404, detail="No such project")
     project = await db.project(user_id, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="No such project")
     if project["logo"]:
         return Logo(logo=project["logo"])
     for _ in range(2):
@@ -618,10 +727,67 @@ async def get_lesson(
     return Lesson.model_validate(lesson)
 
 
+async def ensure_graph(user_id: str, project_id: int, topic_id: str) -> TopicGraph | None:
+    """Stored graph, or extract and store one from the saved lesson. None when there is no lesson yet."""
+    stored = await db.read_graph(user_id, project_id, topic_id)
+    if stored is not None:
+        return TopicGraph.model_validate(stored)
+    lesson = await db.read_lesson(user_id, project_id, topic_id)
+    if lesson is None:
+        return None
+    lesson = Lesson.model_validate(lesson)
+    project = await db.project(user_id, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    topic = next((item for item in project["topics"] if item.get("id") == topic_id), {})
+    title = topic.get("title", "")
+    # ponytail: a background task and an open can race and both call the model; write-if-absent
+    # keeps the first. A per-topic advisory lock removes the duplicate call when it matters.
+    for _ in range(2):
+        try:
+            graph = TopicGraph.model_validate(
+                await graph_turn(title, lesson.stored())
+            ).fits(len(lesson.parts))
+        except Exception as exc:
+            log_unusable("Graph", exc)
+            continue
+        written = await db.write_graph(user_id, project_id, topic_id, graph.stored())
+        if written is None:
+            raise HTTPException(status_code=404, detail="No such project")
+        return TopicGraph.model_validate(written)
+    raise HTTPException(status_code=502, detail="Could not map this lesson")
+
+
+async def quiet_graph(user_id: str, project_id: int, topic_id: str) -> None:
+    try:
+        await ensure_graph(user_id, project_id, topic_id)
+    except Exception as exc:
+        logger.warning("Graph extraction failed: %s", type(exc).__name__)
+
+
+@app.post("/api/projects/{project_id}/graphs/{topic_id}")
+async def get_graph(
+    project_id: int, topic_id: str, response: Response, user_id: str = Depends(chat_owner)
+) -> TopicGraph:
+    topics = await db.topic_ids(user_id, project_id)
+    if topics is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    if topic_id not in topics:
+        raise HTTPException(status_code=404, detail="No such topic")
+    graph = await ensure_graph(user_id, project_id, topic_id)
+    if graph is None:
+        raise HTTPException(status_code=404, detail="No lesson for this topic")
+    response.headers["Cache-Control"] = "no-store"
+    return graph
+
+
 @app.post("/api/lessons", response_model_exclude_none=True)
-async def draft_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) -> Lesson:
+async def draft_lesson(
+    req: LessonRequest, background_tasks: BackgroundTasks, user_id: str = Depends(chat_owner)
+) -> Lesson:
     lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
     if lesson is not None:
+        background_tasks.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
         return Lesson.model_validate(lesson)
     topics = await db.topic_ids(user_id, req.project_id)
     if topics is None:
@@ -630,7 +796,7 @@ async def draft_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) -
         raise HTTPException(status_code=404, detail="No such topic")
     for _ in range(2):
         try:
-            drafted = Lesson.model_validate(await lesson_turn(req.goal, req.topic.model_dump()))
+            drafted = Lesson.model_validate(await lesson_turn(req.goal, req.topic.model_dump(exclude_none=True)))
         except Exception as exc:
             log_unusable("Lesson", exc)
         else:
@@ -640,6 +806,7 @@ async def draft_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) -
             )
             if lesson is None:
                 raise HTTPException(status_code=404, detail="No such project")
+            background_tasks.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
             return Lesson.model_validate(lesson)
     raise HTTPException(status_code=502, detail="Could not draft this lesson")
 
@@ -670,7 +837,7 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
                     yield sse("reset", {})
                 pieces = []
                 try:
-                    async for piece in lesson_turn_stream(req.goal, req.topic.model_dump()):
+                    async for piece in lesson_turn_stream(req.goal, req.topic.model_dump(exclude_none=True)):
                         pieces.append(piece)
                         yield sse("delta", {"text": piece})
                     drafted = Lesson.model_validate(json.loads("".join(pieces)))
@@ -695,6 +862,7 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
         events(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        background=BackgroundTask(quiet_graph, user_id, req.project_id, req.topic_id),
     )
 
 
@@ -707,6 +875,8 @@ async def ask_lesson(req: AskRequest, user_id: str = Depends(chat_owner)) -> Str
     if req.topic_id not in topics:
         raise HTTPException(status_code=404, detail="No such topic")
     project = await db.project(user_id, req.project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="No such project")
     topic = next((t for t in project["topics"] if t.get("id") == req.topic_id), {})
 
     async def events():

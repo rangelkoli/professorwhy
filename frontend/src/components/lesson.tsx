@@ -501,7 +501,9 @@ function Board({
     );
   }
   const showRef = useRef(show);
-  showRef.current = show;
+  useEffect(() => {
+    showRef.current = show;
+  });
 
   // The first look jumps into place. A new card glides in, and the same card re-aims when it grows or
   // shrinks: instantly while the model is still writing, so each card measuring doesn't stutter the
@@ -724,7 +726,9 @@ export function LessonView({
 
   // The newest card is where the learner already is; Back still steps away until the next one lands.
   useEffect(() => {
-    if (writing || asking) setPosition(Math.max(0, last));
+    if (!writing && !asking) return;
+    const frame = requestAnimationFrame(() => setPosition(Math.max(0, last)));
+    return () => cancelAnimationFrame(frame);
   }, [writing, asking, asks.length, last]);
 
   const back = useCallback(() => setPosition((p) => Math.max(0, p - 1)), []);

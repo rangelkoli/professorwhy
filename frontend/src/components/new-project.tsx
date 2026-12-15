@@ -600,6 +600,7 @@ function Review({
       title: topic.title,
       body: topic.objective,
       known: topic.known,
+      requires: topic.requires.map((ref) => `step-${ref + 1}`),
     })),
   );
   const [saving, setSaving] = useState(false);
@@ -624,7 +625,16 @@ function Review({
   }
 
   function remove(index: number) {
-    const next = rows.filter((_, position) => position !== index);
+    const removed = rows[index];
+    const next = rows
+      .filter((_, position) => position !== index)
+      .map((row) => {
+        if (!row.requires.includes(removed.id)) return row;
+        const requires = [
+          ...new Set(row.requires.flatMap((id) => (id === removed.id ? removed.requires : [id]))),
+        ];
+        return { ...row, requires };
+      });
     const neighbour = next[index] ?? next[index - 1];
     focusAfter.current = neighbour ? `${neighbour.id}-title` : "add-topic";
     setRows(next);
@@ -632,8 +642,9 @@ function Review({
 
   function add() {
     const id = `step-${nextId.current++}`;
+    const last = rows[rows.length - 1];
     focusAfter.current = `${id}-title`;
-    setRows([...rows, { id, title: "", body: "", known: false }]);
+    setRows([...rows, { id, title: "", body: "", known: false, requires: last ? [last.id] : [] }]);
   }
 
   async function save() {
@@ -687,6 +698,14 @@ function Review({
         {rows.map((row, index) => {
           const name = row.title.trim() || `topic ${index + 1}`;
           const last = index === rows.length - 1;
+          const buildsOn = [
+            ...new Set(
+              row.requires
+                .map((id) => rows.findIndex((other) => other.id === id))
+                .filter((position) => position >= 0 && position < index)
+                .map((position) => position + 1),
+            ),
+          ].sort((a, b) => a - b);
           return (
             <li key={row.id} className="flex gap-3">
               <div aria-hidden="true" className="flex w-6 shrink-0 flex-col items-center">
@@ -783,6 +802,11 @@ function Review({
                     </span>
                   )}
                 </div>
+                {buildsOn.length > 0 && (
+                  <p className="px-2 pb-1 text-xs text-muted-foreground">
+                    Builds on {buildsOn.join(", ")}
+                  </p>
+                )}
               </div>
             </li>
           );
