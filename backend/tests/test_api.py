@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from uuid import uuid4
 
@@ -243,6 +244,503 @@ def test_projects_validate_before_touching_the_database(monkeypatch, bad):
     assert client.post("/api/projects", json={**valid, **bad}).status_code == 422
 
 
+OBJECTIVE = "You will be able to say when a resolver asks upstream again."
+TOPIC = {"title": "Caching and TTLs", "objective": "Predict when a cached answer is dropped.", "known": False}
+
+
+def scene(leaves=2, edges=1):
+    nodes = [{"t": "node", "id": f"n{i}", "label": f"Node {i}"} for i in range(leaves)]
+    return {
+        "root": {"t": "row", "kids": [nodes[0], {"t": "column", "kids": nodes[1:]}]},
+        "edges": [{"from": "n0", "to": "n1"}] * edges,
+    }
+
+
+def root(*kids):
+    return {"root": {"t": "row", "kids": list(kids)}}
+
+
+def check(**overrides):
+    return {key: value for key, value in quiz(**overrides).items() if key not in ("kind", "strand")}
+
+
+def lesson(parts=4, checks=2, **overrides):
+    return {
+        "objective": OBJECTIVE,
+        "misconception": "A resolver keeps an answer for as long as it is running.",
+        "parts": [
+            {"prose": "An answer arrives with a lifetime attached.", "scene": scene()},
+            *[{"prose": f"Idea {i}."} for i in range(parts - 2)],
+            {"prose": "When the lifetime ends the answer is dropped.", "teachBack": "Explain a TTL in your own words."},
+        ],
+        "check": [check(question=f"Question {i}?") for i in range(checks)],
+        **overrides,
+    }
+
+
+def drawn(drawing, **part):
+    part = {"prose": "An answer arrives with a lifetime attached.", "scene": drawing, **part}
+    return {**lesson(), "parts": [part] * 4}
+
+
+EVERY_KIND = {
+    "title": "A cached answer",
+    "root": {
+        "t": "free", "w": 320, "h": 200, "step": 0,
+        "kids": [
+            {"t": "grid", "cols": 2, "gap": 8, "kids": [
+                {"t": "node", "id": "a", "label": "Resolver", "shape": "pill", "tone": 1,
+                 "motion": {"kind": "swap", "with": "b", "at": 1.5}},
+                {"t": "dot", "id": "b", "tone": "muted",
+                 "motion": {"kind": "along", "from": "a", "to": "b", "dur": 2.0, "loop": True}},
+            ]},
+            {"t": "ring", "r": 60.0, "kids": [
+                {"t": "node", "id": "c", "label": "Cache", "motion": {"kind": "pulse", "period": 1.0}},
+            ]},
+            {"t": "overlay", "kids": [{"t": "text", "text": "TTL", "at": [10.0, 20.0], "small": True}]},
+            {"t": "chart", "w": 120.0, "h": 80.0, "at": [60.0, 40.0], "data": [{"label": "hits", "value": 3.0}]},
+            {"t": "shape", "shape": "line", "at": [0.0, 0.0], "to": [10.0, 10.0], "arrow": True, "weight": 2.0},
+            {"t": "shape", "shape": "rect", "at": [0.0, 0.0], "w": 10.0, "h": 5.0, "rx": 2.0, "fill": True},
+            {"t": "shape", "shape": "circle", "at": [5.0, 5.0], "r": 3.0, "dash": True, "alpha": 0.5},
+            {"t": "shape", "shape": "ellipse", "at": [5.0, 5.0], "rx": 3.0, "ry": 2.0, "tone": 5},
+            {"t": "shape", "shape": "polygon", "points": [[0.0, 0.0], [4.0, 0.0], [2.0, 3.0]]},
+            {"t": "shape", "shape": "path", "d": "M 0 0 L 10 10", "step": 2},
+        ],
+    },
+    "edges": [{"from": "a", "to": "c", "label": "asks", "kind": "line", "curve": True, "step": 1}],
+}
+
+TREE = {
+    "title": "A recursion",
+    "root": {
+        "t": "tree",
+        "node": {"t": "node", "id": "n", "label": "T(n)"},
+        "kids": [
+            {
+                "t": "tree",
+                "node": {"t": "node", "id": "a", "label": "T(n-1)"},
+                "kids": [{"t": "node", "id": "a1", "label": "..."}],
+            },
+            {"t": "node", "id": "b", "label": "T(n-1)"},
+        ],
+    },
+    "edges": [{"from": "n", "to": "a"}, {"from": "n", "to": "b"}, {"from": "a", "to": "a1"}],
+}
+
+PLACED = {
+    "root": {
+        "t": "free", "w": 320, "h": 200,
+        "kids": [
+            {"t": "node", "id": "a", "label": "Resolver", "at": [40.0, 100.0]},
+            {"t": "dot", "id": "b", "at": [280.0, 100.0]},
+        ],
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param(lesson(parts=4, checks=2), id="fewest parts and checks"),
+        pytest.param(lesson(parts=8, checks=3), id="most parts and checks"),
+        pytest.param(drawn(scene(leaves=12, edges=16)), id="largest scene"),
+        pytest.param(drawn(EVERY_KIND), id="every container, leaf, shape and motion"),
+        pytest.param(drawn(PLACED), id="node and dot placed in free"),
+        pytest.param(drawn(TREE), id="a tree of nodes"),
+    ],
+)
+def test_lesson_round_trips_as_the_frontend_reads_it(reply):
+    assert main.Lesson.model_validate(reply).stored() == reply
+
+
+@pytest.fixture
+def lessons(signed_in, monkeypatch):
+    """Stand in for the projects table: project 1 exists and belongs to the signed-in user."""
+    stored = {}
+
+    async def topic_ids(user_id, project_id):
+        if (user_id, project_id) != ("user", 1):
+            return None
+        return ["step-1", "step-2"]
+
+    async def read_lesson(user_id, project_id, topic_id):
+        return stored.get((user_id, project_id, topic_id))
+
+    async def write_lesson(user_id, project_id, topic_id, lesson):
+        if project_id != 1:
+            return None
+        return stored.setdefault((user_id, project_id, topic_id), lesson)
+
+    async def project(user_id, project_id):
+        if (user_id, project_id) != ("user", 1):
+            return None
+        return {
+            "id": "1",
+            "title": "Linear Algebra",
+            "goal": GOAL,
+            "topics": [
+                {"id": "step-1", "title": "Names to numbers"},
+                {"id": "step-2", "title": "Caching and TTLs"},
+            ],
+        }
+
+    monkeypatch.setattr(db, "topic_ids", topic_ids)
+    monkeypatch.setattr(db, "read_lesson", read_lesson)
+    monkeypatch.setattr(db, "write_lesson", write_lesson)
+    monkeypatch.setattr(db, "project", project)
+    return stored
+
+
+def serve_lessons(monkeypatch, *replies):
+    calls = []
+
+    async def lesson_turn(goal, topic):
+        calls.append((goal, topic))
+        result = replies[min(len(calls), len(replies)) - 1]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    return calls
+
+
+def post_lesson(**body):
+    return client.post(
+        "/api/lessons", json={"project_id": 1, "topic_id": "step-2", "goal": GOAL, "topic": TOPIC, **body}
+    )
+
+
+def test_lessons_require_auth():
+    assert post_lesson().status_code == 401
+    assert post_lesson_stream().status_code == 401
+    assert post_ask().status_code == 401
+    assert client.get("/api/projects/1/lessons/step-2").status_code == 401
+
+
+def test_lesson_is_drafted_once_then_served_from_the_project(lessons, monkeypatch):
+    sent = drawn(EVERY_KIND, teachBack="Explain a TTL in your own words.")
+    calls = serve_lessons(monkeypatch, sent)
+    assert client.get("/api/projects/1/lessons/step-2").status_code == 404
+
+    res = post_lesson(goal=f"  {GOAL}  ", project_id="1")
+    assert res.status_code == 200
+    assert calls == [(GOAL, TOPIC)]
+    got = res.json()
+    assert lessons == {("user", 1, "step-2"): got}
+    assert {**got, "check": sent["check"]} == sent
+    for shuffled, original in zip(got["check"], sent["check"], strict=True):
+        assert sorted(shuffled["options"]) == sorted(original["options"])
+        assert shuffled["options"][shuffled["answer"]] == original["options"][original["answer"]]
+
+    saved = client.get("/api/projects/1/lessons/step-2")
+    assert saved.headers["Cache-Control"] == "no-store"
+    assert saved.json() == got
+    assert post_lesson().json() == got
+    assert len(calls) == 1
+    assert client.get("/api/projects/1/lessons/step-3").status_code == 404
+    assert client.get("/api/projects/2/lessons/step-2").status_code == 404
+
+
+def test_lesson_for_a_project_the_user_does_not_have(lessons, monkeypatch):
+    calls = serve_lessons(monkeypatch, lesson())
+    assert post_lesson(project_id=2).status_code == 404
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": "someone-else"})
+    assert post_lesson().status_code == 404
+    assert calls == []
+    assert lessons == {}
+
+
+def test_lesson_for_a_topic_not_on_the_roadmap(lessons, monkeypatch):
+    calls = serve_lessons(monkeypatch, lesson())
+    res = post_lesson(topic_id="step-3")
+    assert (res.status_code, res.json()) == (404, {"detail": "No such topic"})
+    assert calls == []
+    assert lessons == {}
+
+
+def test_placed_node_and_dot_are_stored(lessons, monkeypatch):
+    sent = drawn(PLACED)
+    serve_lessons(monkeypatch, sent)
+    got = post_lesson().json()
+    assert got["parts"] == sent["parts"]
+    assert lessons[("user", 1, "step-2")]["parts"] == sent["parts"]
+    assert client.get("/api/projects/1/lessons/step-2").json() == got
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param(lesson(parts=3), id="three parts"),
+        pytest.param(lesson(parts=9), id="nine parts"),
+        pytest.param(lesson(checks=1), id="one check"),
+        pytest.param(lesson(checks=4), id="four checks"),
+        pytest.param(lesson(next=["only one"]), id="one suggestion"),
+        pytest.param(lesson(next=["a", "b", "c", "d"]), id="four suggestions"),
+        pytest.param(lesson(check=[check(answer=4)] * 2), id="answer out of range"),
+        pytest.param(lesson(check=[check(options=["a", "a", "b", "c"])] * 2), id="duplicate options"),
+        pytest.param(lesson(check=[check(options=["a", "b", "c"])] * 2), id="three options"),
+        pytest.param(drawn([scene(), scene()]), id="two scenes on one part"),
+        pytest.param(drawn(scene(leaves=13)), id="13 leaves"),
+        pytest.param(drawn(scene(edges=17)), id="17 edges"),
+        pytest.param(drawn(root({"t": OBJECTIVE})), id="unknown leaf"),
+        pytest.param(drawn({"root": {"t": "node", "id": "a", "label": "A"}}), id="leaf as the root"),
+        pytest.param(drawn(root({"t": "free", "kids": []})), id="free without a size"),
+        pytest.param(drawn(root({"t": "grid", "cols": 0, "kids": []})), id="grid without columns"),
+        pytest.param(drawn(root({"t": "shape", "shape": "line", "at": [0, 0]})), id="line without an end"),
+        pytest.param(drawn(root({"t": "shape", "shape": "blob"})), id="unknown shape"),
+        pytest.param(drawn(root({"t": "text", "text": "x", "at": [0, float("nan")]})), id="coordinate is not a number"),
+        pytest.param(drawn(root({"t": "node", "id": "a", "label": "A", "tone": 6})), id="tone 6"),
+        pytest.param(drawn(root({"t": "dot", "id": "a", "motion": {"kind": "along", "to": "b", "dur": 1}})), id="motion from nowhere"),
+        pytest.param(drawn({**scene(), "edges": [{"to": "n1"}]}), id="edge from nowhere"),
+        pytest.param(lesson(objective=" "), id="blank string"),
+        pytest.param([GOAL, OBJECTIVE], id="not an object"),
+        pytest.param(RuntimeError(f"{GOAL} {OBJECTIVE}"), id="call raises"),
+    ],
+)
+def test_lesson_retries_an_unusable_reply_once(lessons, monkeypatch, caplog, reply):
+    calls = serve_lessons(monkeypatch, reply)
+    res = post_lesson()
+    assert (res.status_code, res.json()) == (502, {"detail": "Could not draft this lesson"})
+    assert len(calls) == 2
+    assert len(caplog.records) == 2
+    assert GOAL not in caplog.text
+    assert OBJECTIVE not in caplog.text
+    assert lessons == {}
+
+    calls = serve_lessons(monkeypatch, reply, lesson())
+    assert post_lesson().status_code == 200
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param({"project_id": "one"}, id="project id is not a number"),
+        pytest.param({"topic_id": " "}, id="blank topic id"),
+        pytest.param({"goal": "g" * 501}, id="over-long goal"),
+        pytest.param({"topic": {"title": "Caching"}}, id="topic without an objective"),
+    ],
+)
+def test_lesson_rejects_a_malformed_request(lessons, monkeypatch, bad):
+    calls = serve_lessons(monkeypatch, lesson())
+    assert post_lesson(**bad).status_code == 422
+    assert calls == []
+
+
+def post_lesson_stream(**body):
+    return client.post(
+        "/api/lessons/stream",
+        json={"project_id": 1, "topic_id": "step-2", "goal": GOAL, "topic": TOPIC, **body},
+    )
+
+
+def serve_streams(monkeypatch, *drafts):
+    """Replace the streamed model call: hand out each draft in small pieces, raise the exceptions."""
+    calls = []
+
+    async def lesson_turn_stream(goal, topic):
+        calls.append((goal, topic))
+        result = drafts[min(len(calls), len(drafts)) - 1]
+        if isinstance(result, Exception):
+            raise result
+        text = json.dumps(result)
+        for start in range(0, len(text), 7):
+            yield text[start : start + 7]
+
+    monkeypatch.setattr(main, "lesson_turn_stream", lesson_turn_stream)
+    return calls
+
+
+def read_events(text):
+    """(event, data) for each SSE block."""
+    events = []
+    for block in text.split("\n\n"):
+        if not block.strip():
+            continue
+        event, data = "message", None
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                event = line.removeprefix("event:").strip()
+            elif line.startswith("data:"):
+                data = json.loads(line.removeprefix("data:").strip())
+        events.append((event, data))
+    return events
+
+
+def test_lesson_streams_the_draft_then_the_stored_lesson(lessons, monkeypatch):
+    sent = lesson()
+    calls = serve_streams(monkeypatch, sent)
+
+    res = post_lesson_stream(goal=f"  {GOAL}  ")
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/event-stream")
+    assert res.headers["cache-control"] == "no-store"
+
+    events = read_events(res.text)
+    assert calls == [(GOAL, TOPIC)]
+    assert {event for event, _ in events[:-1]} == {"delta"}
+    assert json.loads("".join(data["text"] for _, data in events[:-1])) == sent
+
+    assert events[-1][0] == "done"
+    done = events[-1][1]
+    assert lessons == {("user", 1, "step-2"): done}
+    assert {**done, "check": sent["check"]} == sent
+    for shuffled, original in zip(done["check"], sent["check"], strict=True):
+        assert sorted(shuffled["options"]) == sorted(original["options"])
+        assert shuffled["options"][shuffled["answer"]] == original["options"][original["answer"]]
+
+    assert read_events(post_lesson_stream().text)[-1] == ("done", done)
+    assert len(calls) == 1
+
+
+def test_lesson_stream_serves_a_stored_lesson_without_drafting(lessons, monkeypatch):
+    stored = main.Lesson.model_validate(lesson()).stored()
+    lessons[("user", 1, "step-2")] = stored
+    calls = serve_streams(monkeypatch, lesson())
+
+    events = read_events(post_lesson_stream().text)
+    assert events == [("done", stored)]
+    assert calls == []
+
+
+def test_lesson_stream_checks_ownership_before_streaming(lessons, monkeypatch):
+    calls = serve_streams(monkeypatch, lesson())
+    assert post_lesson_stream(project_id=2).status_code == 404
+    assert post_lesson_stream(topic_id="step-3").status_code == 404
+    assert calls == []
+    assert lessons == {}
+
+
+def test_lesson_stream_resets_and_retries_an_unusable_draft(lessons, monkeypatch):
+    calls = serve_streams(monkeypatch, lesson(parts=3), lesson())
+
+    events = read_events(post_lesson_stream().text)
+    kinds = [event for event, _ in events]
+    assert kinds.count("reset") == 1
+    assert kinds[0] == "delta"
+    assert kinds[-1] == "done"
+    assert kinds.index("reset") < kinds.index("done")
+    assert len(calls) == 2
+    assert lessons[("user", 1, "step-2")]["parts"] == lesson()["parts"]
+
+
+def test_lesson_stream_errors_after_two_unusable_drafts(lessons, monkeypatch, caplog):
+    calls = serve_streams(monkeypatch, RuntimeError(f"{GOAL} {OBJECTIVE}"), lesson(parts=3))
+
+    events = read_events(post_lesson_stream().text)
+    kinds = [event for event, _ in events]
+    assert kinds.count("reset") == 1
+    assert events[-1] == ("error", {"message": "Could not draft this lesson"})
+    assert len(calls) == 2
+    assert lessons == {}
+    assert len(caplog.records) == 2
+    assert GOAL not in caplog.text
+    assert OBJECTIVE not in caplog.text
+
+
+def test_a_lesson_with_suggestions_round_trips():
+    reply = lesson(next=["What does a stale answer look like?", "How is a TTL chosen?"])
+    assert main.Lesson.model_validate(reply).stored() == reply
+
+
+def test_a_lesson_stored_before_suggestions_still_validates(lessons, monkeypatch):
+    stored = main.Lesson.model_validate(lesson()).stored()
+    assert "next" not in stored
+    lessons[("user", 1, "step-2")] = stored
+    calls = serve_streams(monkeypatch, lesson())
+
+    events = read_events(post_lesson_stream().text)
+    assert events == [("done", stored)]
+    assert post_lesson().json() == stored
+    assert calls == []
+
+
+def post_ask(**body):
+    return client.post(
+        "/api/lessons/ask",
+        json={"project_id": 1, "topic_id": "step-2", "question": "Why does a TTL expire?", **body},
+    )
+
+
+def serve_asks(monkeypatch, *answers):
+    """Replace the tutor call: hand out each answer in small pieces, raise the exceptions."""
+    calls = []
+
+    async def ask_turn_stream(goal, topic_title, part, question):
+        calls.append((goal, topic_title, part, question))
+        result = answers[min(len(calls), len(answers)) - 1]
+        if isinstance(result, Exception):
+            raise result
+        for start in range(0, len(result), 5):
+            yield result[start : start + 5]
+
+    monkeypatch.setattr(main, "ask_turn_stream", ask_turn_stream)
+    return calls
+
+
+def test_ask_checks_ownership_before_streaming(lessons, monkeypatch):
+    calls = serve_asks(monkeypatch, "Because it expired.")
+    assert post_ask(project_id=2).status_code == 404
+    assert post_ask(topic_id="step-3").status_code == 404
+    assert calls == []
+
+
+def test_ask_streams_the_answer(lessons, monkeypatch):
+    answer = "An answer is dropped once its lifetime runs out."
+    calls = serve_asks(monkeypatch, answer)
+
+    res = post_ask(part="An answer arrives with a lifetime attached.", context="A TTL caps staleness.")
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/event-stream")
+    assert res.headers["cache-control"] == "no-store"
+
+    events = read_events(res.text)
+    assert calls == [
+        (
+            GOAL,
+            "Caching and TTLs",
+            "An answer arrives with a lifetime attached.\nA TTL caps staleness.",
+            "Why does a TTL expire?",
+        )
+    ]
+    assert {event for event, _ in events} == {"delta", "done"}
+    assert "".join(data["text"] for event, data in events if event == "delta") == answer
+    assert events[-1] == ("done", {})
+
+
+def test_ask_without_a_picked_part_sends_none(lessons, monkeypatch):
+    calls = serve_asks(monkeypatch, "Start at the top.")
+    assert post_ask().status_code == 200
+    assert calls[0][2] is None
+
+
+def test_ask_stream_reports_a_failure(lessons, monkeypatch, caplog):
+    calls = serve_asks(monkeypatch, RuntimeError(f"{GOAL} {OBJECTIVE}"))
+    events = read_events(post_ask().text)
+
+    assert events == [("error", {"message": "Could not answer that question"})]
+    assert len(calls) == 1
+    assert GOAL not in caplog.text
+    assert OBJECTIVE not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param({"question": " "}, id="blank question"),
+        pytest.param({"question": "q" * 1001}, id="over-long question"),
+        pytest.param({"part": "p" * 501}, id="over-long part"),
+        pytest.param({"context": "c" * 2001}, id="over-long context"),
+        pytest.param({"topic_id": " "}, id="blank topic id"),
+    ],
+)
+def test_ask_rejects_a_malformed_request(lessons, monkeypatch, bad):
+    calls = serve_asks(monkeypatch, "Because.")
+    assert post_ask(**bad).status_code == 422
+    assert calls == []
+
+
 @pytest.fixture
 def chat_users(monkeypatch):
     url = os.getenv("TEST_DATABASE_URL")
@@ -359,6 +857,45 @@ def test_projects_create_persist_and_isolate(chat_users, monkeypatch):
     assert client.get("/api/projects").json() == {"projects": []}
 
 
+LOGO = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="#7251FA"/></svg>'
+
+
+def test_usable_logo_keeps_a_safe_svg_and_drops_the_rest():
+    assert main.usable_logo(f"```svg\n{LOGO}\n```") == LOGO
+    assert main.usable_logo("no svg here") is None
+    assert main.usable_logo("<svg><circle>") is None
+    assert main.usable_logo('<svg><script>alert(1)</script></svg>') is None
+    assert main.usable_logo('<svg><foreignObject><p>hi</p></foreignObject></svg>') is None
+    circles = '<circle r="1"/>' * 2000
+    assert main.usable_logo(f"<svg>{circles}</svg>") is None
+
+
+def test_project_logo_is_drawn_once_and_kept(chat_users, monkeypatch):
+    user_id, other_user = chat_users
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
+    payload = {"title": "Bayes' theorem", "roadmap": [{"id": "step-1", "title": "The core idea"}]}
+    project_id = client.post("/api/projects", json=payload).json()["id"]
+
+    calls = []
+
+    async def logo_turn(title, goal):
+        calls.append((title, goal))
+        return LOGO
+
+    monkeypatch.setattr(main, "logo_turn", logo_turn)
+    drawn = client.post(f"/api/projects/{project_id}/logo")
+    assert drawn.status_code == 200
+    assert drawn.json() == {"logo": LOGO}
+    assert calls == [("Bayes' theorem", "")]
+    assert client.get("/api/projects").json()["projects"][0]["logo"] == LOGO
+
+    assert client.post(f"/api/projects/{project_id}/logo").json() == {"logo": LOGO}
+    assert len(calls) == 1
+
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": other_user})
+    assert client.post(f"/api/projects/{project_id}/logo").status_code == 404
+
+
 def test_project_diagnostic_round_trips(chat_users, monkeypatch):
     user_id, _ = chat_users
     monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
@@ -387,3 +924,28 @@ def test_seed_twice_adds_each_project_once(chat_users, capsys):
     assert capsys.readouterr().out.splitlines() == [f"exists: {title}" for title in titles]
 
     assert [project["title"] for project in asyncio.run(db.projects(user_id))] == titles
+
+
+def test_lesson_is_kept_until_overwritten(chat_users):
+    user_id, other_user = chat_users
+
+    async def run():
+        project_id = await db.add_project(user_id, "Understand DNS", GOAL, [{"id": "step-1", "title": "Caching"}], {})
+        first, second = lesson(), lesson(objective="You will be able to read a TTL.")
+
+        assert await db.topic_ids(user_id, project_id) == ["step-1"]
+        assert await db.topic_ids(other_user, project_id) is None
+        assert await db.topic_ids(user_id, project_id + 1_000_000) is None
+        assert await db.read_lesson(user_id, project_id, "step-1") is None
+        assert await db.write_lesson(user_id, project_id, "step-1", first) == first
+        assert await db.write_lesson(user_id, project_id, "step-1", second) == first
+        assert await db.read_lesson(user_id, project_id, "step-1") == first
+        assert await db.write_lesson(user_id, project_id, "step-1", second, overwrite=True) == second
+        assert await db.write_lesson(user_id, project_id, "step-2", first) == first
+        assert await db.read_lesson(user_id, project_id, "step-1") == second
+
+        assert await db.write_lesson(other_user, project_id, "step-1", first) is None
+        assert await db.read_lesson(other_user, project_id, "step-1") is None
+        assert await db.write_lesson(user_id, project_id + 1_000_000, "step-1", first) is None
+
+    asyncio.run(run())

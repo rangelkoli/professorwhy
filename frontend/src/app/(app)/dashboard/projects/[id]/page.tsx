@@ -3,10 +3,10 @@ import { ArrowRight, Check } from "lucide-react";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
-import { ProjectChat } from "@/components/project-chat";
+import { LessonStage } from "@/components/lesson-stage";
+import { ProjectLogo } from "@/components/project-logo";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Whiteboard } from "@/components/whiteboard";
 import { loadProjects, type Project, type TopicStatus } from "@/lib/projects";
 
 // ponytail: auth() needs the request, so this route can't prerender
@@ -45,7 +45,16 @@ function ProjectDashboard({ project }: { project: Project }) {
   return (
     <div className="mx-auto w-full max-w-3xl flex-1">
       <div className="pb-6">
-        <h1 className="text-lg font-semibold">{project.title}</h1>
+        <h1 className="flex items-center gap-2 text-lg font-semibold">
+          <ProjectLogo
+            projectId={project.id}
+            title={project.title}
+            logo={project.logo}
+            className="size-6"
+            draw
+          />
+          {project.title}
+        </h1>
         <p className="text-sm text-muted-foreground">
           {remaining.length === 0
             ? "Every topic is complete."
@@ -147,16 +156,22 @@ export default async function ProjectPage({
     return <ProjectDashboard project={project} />;
   }
 
+  const opened = project.topics.find((item) => item.id === active);
+  if (!opened) notFound();
+
   return (
-    <section data-project-canvas className="relative min-h-0 flex-1" aria-labelledby="project-title">
-      <h1
-        id="project-title"
-        className="pointer-events-none absolute top-4 left-4 z-10 max-w-[calc(100%-2rem)] truncate rounded-lg border bg-background px-3 py-2 text-sm font-semibold shadow-xs"
-      >
-        {project.title}
-      </h1>
-      <Whiteboard key={`${project.id}:${active}`} steps={project.topics} active={active} />
-      <ProjectChat />
+    <section data-project-canvas className="relative min-h-0 flex-1">
+      <LessonStage
+        key={`${project.id}:${opened.id}`}
+        projectId={project.id}
+        topicId={opened.id}
+        goal={project.goal || project.title}
+        topic={{
+          title: opened.title,
+          objective: opened.body || opened.title,
+          known: opened.status === "done",
+        }}
+      />
     </section>
   );
 }

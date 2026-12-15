@@ -75,6 +75,16 @@
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
+  --figure-1: oklch(0.55 0.22 285);
+  --figure-2: oklch(0.6 0.13 215);
+  --figure-3: oklch(0.58 0.13 155);
+  --figure-4: oklch(0.68 0.15 75);
+  --figure-5: oklch(0.58 0.19 15);
+  --font-marker: var(--font-shantell-sans);
+  --marker-ink: oklch(0.25 0.01 260);
+  --marker-blue: oklch(0.5 0.18 258);
+  --marker-red: oklch(0.54 0.2 27);
+  --marker-green: oklch(0.5 0.13 150);
   --radius: 0.625rem;
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
@@ -110,6 +120,15 @@
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
+  --figure-1: oklch(0.72 0.16 285);
+  --figure-2: oklch(0.72 0.12 215);
+  --figure-3: oklch(0.72 0.13 155);
+  --figure-4: oklch(0.78 0.14 75);
+  --figure-5: oklch(0.7 0.17 15);
+  --marker-ink: oklch(0.94 0.008 95);
+  --marker-blue: oklch(0.8 0.1 240);
+  --marker-red: oklch(0.77 0.13 22);
+  --marker-green: oklch(0.83 0.12 150);
   --sidebar: oklch(0.205 0 0);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.488 0.243 264.376);
@@ -118,6 +137,207 @@
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.556 0 0);
+}
+
+/* The lesson whiteboard: flat ground, everything on it written in marker. */
+.react-flow {
+  --xy-background-color: var(--background);
+}
+
+.board-card {
+  padding-bottom: 8px;
+  color: var(--marker-ink);
+  font-family: var(--font-marker);
+  font-size: 21px;
+  line-height: 1.42;
+  transition: opacity 0.25s ease-out;
+}
+.board-card.is-faded {
+  opacity: 0.6;
+}
+.board-card.is-faded:hover {
+  opacity: 1;
+}
+
+.board-eyebrow {
+  margin-bottom: 4px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+}
+
+.board-question {
+  max-width: 100%;
+  margin-bottom: 28px;
+  font-size: 32px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.board-note {
+  max-width: 660px;
+  margin-top: 18px;
+}
+.board-note strong {
+  font-weight: 700;
+}
+.marker-blue {
+  color: var(--marker-blue);
+}
+.marker-red {
+  color: var(--marker-red);
+}
+.marker-green {
+  color: var(--marker-green);
+}
+
+.board-row {
+  max-width: 660px;
+}
+.board-row.has-drawing {
+  display: grid;
+  max-width: none;
+  grid-template-columns: minmax(0, 1fr) 520px;
+  gap: 48px;
+}
+.board-row.has-drawing .board-drawing {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+}
+
+.board-number {
+  display: block;
+  margin-bottom: 2px;
+  color: oklch(from var(--marker-ink) l c h / 0.55);
+  font-size: 15px;
+  letter-spacing: 0.06em;
+}
+
+/* Words the learner can pick to ask about. Clear of the words, so the loop doesn't touch them. */
+.board-part {
+  position: relative;
+  display: block;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.board-part:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--marker-blue);
+  outline-offset: 3px;
+}
+.board-loop {
+  position: absolute;
+  inset: -14px -22px;
+  width: calc(100% + 44px);
+  height: calc(100% + 28px);
+  overflow: visible;
+  pointer-events: none;
+}
+.board-loop path {
+  fill: none;
+  stroke: var(--marker-blue);
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.board-waiting {
+  color: oklch(from var(--marker-ink) l c h / 0.7);
+}
+
+.board-input {
+  width: 100%;
+  resize: vertical;
+  border: 0;
+  background: transparent;
+  color: var(--marker-ink);
+  caret-color: var(--marker-blue);
+  font-family: var(--font-marker);
+  font-size: 21px;
+  line-height: 1.42;
+  outline: none;
+}
+.board-input::placeholder {
+  color: oklch(from var(--marker-ink) l c h / 0.45);
+}
+.board-input:focus-visible {
+  outline: 2px solid var(--marker-blue);
+  outline-offset: 3px;
+}
+
+.board-option {
+  border-radius: 6px;
+  padding: 4px 0;
+  color: var(--marker-blue);
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 5px;
+  text-decoration-color: oklch(from var(--marker-blue) l c h / 0.35);
+  cursor: pointer;
+}
+.board-option:hover:not(:disabled) {
+  text-decoration-color: currentColor;
+}
+.board-option:focus-visible {
+  outline: 2px solid var(--marker-blue);
+  outline-offset: 3px;
+}
+.board-option:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.board-option.is-right,
+.board-option.is-wrong {
+  opacity: 1;
+}
+.board-option.is-right {
+  color: var(--marker-green);
+}
+.board-option.is-wrong {
+  color: var(--marker-red);
+}
+
+.board-edge path {
+  fill: none;
+  stroke: oklch(from var(--marker-ink) l c h / 0.45);
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@keyframes board-write {
+  from {
+    clip-path: inset(-10px 100% -10px -20px);
+  }
+  to {
+    clip-path: inset(-10px -20px -10px -20px);
+  }
+}
+@keyframes board-appear {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .board-card {
+    animation: board-write 0.5s linear both;
+  }
+  .whiteboard {
+    animation: board-appear 240ms ease-out;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-card {
+    transition: none;
+  }
 }
 
 @layer base {

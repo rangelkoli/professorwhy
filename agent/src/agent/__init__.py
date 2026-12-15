@@ -1,3 +1,19 @@
-from .graph import build_graph, probe_turn, run_agent
+from .graph import (
+    ask_turn_stream,
+    build_graph,
+    lesson_turn,
+    lesson_turn_stream,
+    logo_turn,
+    probe_turn,
+    run_agent,
+)
 
-__all__ = ["build_graph", "probe_turn", "run_agent"]
+__all__ = [
+    "ask_turn_stream",
+    "build_graph",
+    "lesson_turn",
+    "lesson_turn_stream",
+    "logo_turn",
+    "probe_turn",
+    "run_agent",
+]

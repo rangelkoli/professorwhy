@@ -9,13 +9,26 @@ import { Alert, AlertTitle } from "@/components/ui/alert";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
-export function ProjectChat() {
+export function ProjectChat({
+  onAsk,
+  askingAbout,
+}: {
+  onAsk?: (question: string) => void;
+  askingAbout?: string | null;
+} = {}) {
   const { getToken } = useAuth();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function send(content: string, attachments: Attachment[]) {
+    // With a part picked the question is about the lesson, so it stays on the board instead of the chat.
+    // ponytail: attachments go only to the chat; the ask endpoint takes words.
+    if (onAsk && askingAbout) {
+      onAsk(content);
+      return true;
+    }
+
     setBusy(true);
     setError(null);
 
@@ -48,14 +61,21 @@ export function ProjectChat() {
   }
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center px-4 pb-4 md:pb-6">
+    <div
+      data-slot="board-dock"
+      className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center px-4 pb-4 md:pb-6"
+    >
       <div className="pointer-events-auto flex w-full max-w-2xl flex-col gap-2">
         {error && (
           <Alert variant="destructive">
             <AlertTitle>{error}</AlertTitle>
           </Alert>
         )}
-        <ChatComposer onSubmit={send} busy={busy} placeholder="Ask about any topic" />
+        <ChatComposer
+          onSubmit={send}
+          busy={busy}
+          placeholder={askingAbout ? "Ask about this part…" : "Ask about any topic"}
+        />
       </div>
     </div>
   );

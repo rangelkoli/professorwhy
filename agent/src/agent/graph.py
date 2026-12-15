@@ -38,6 +38,7 @@ How to write a quiz question
 - Write the right answer first as a plain statement. Then write three wrong answers, each one what a learner holding one particular wrong picture would say. A wrong answer nobody would believe is wasted.
 - An option is a bare claim with no reason attached: no "because", "since" or "so that" in any of them. The four must look alike in length, level of detail and tone. Someone who does not know the subject must not be able to spot the right one from its wording.
 - Put all of the why in "explanation", two to four sentences the learner sees only after answering. Write "explanation" before "answer".
+- When a question or an option contains code, put the code on its own lines in a fenced block tagged with its language, for example ```python, and keep it out of the surrounding sentence.
 
 Clarifying question
 - Only as your very first reply, and only when the goal is so broad you could not choose strands, such as a whole field named in a word or two. Ask one short question with two to four options that would each lead to a different course. Otherwise go straight to the quiz.
@@ -53,6 +54,77 @@ Reply shapes. JSON only, no other text.
 {"kind": "quiz", "strand": "...", "question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}
 {"kind": "conclusion", "title": "short name for the subject, at most 6 words, no mention of a quiz", "summary": "two or three sentences to the learner on where they stand and where the course will start", "strands": [{"strand": "...", "assessment": "..."}], "roadmap": [{"title": "...", "objective": "one sentence saying what the learner will be able to do", "known": false}]}
 "answer" is the zero-based index of the correct option."""
+
+LESSON_PROMPT = """You write one short lesson for one topic of a learner's course. You are given their goal, the topic and what the lesson should leave them able to do. Reply with exactly one JSON object.
+
+How to plan the lesson
+- "objective" is one sentence starting "You will be able to".
+- "misconception" is the single wrong picture this lesson dismantles: what someone new to the idea believes that the lesson must replace. Build the parts so the learner meets that picture and sees it fail.
+
+How to write a part
+- Write four to eight parts. Each "prose" is at most 25 words and carries one idea. No introduction, no heading, and never repeat the topic title.
+- Exactly one part has a "teachBack", and it is the last one. It asks the learner to explain the idea in their own words. No other part has the key.
+
+When to draw
+- A part carries at most one "scene". Draw only when the relationship is not already in the prose: an order, a flow, a comparison, a shape. Most parts carry no scene, and those leave the key out.
+- A scene is a layout tree, not a diagram type. "root" is one container: row, column, grid, ring, tree, overlay or free. A container holds "kids", which are leaves or more containers. The leaves are node, text, dot, chart and shape.
+- Edges connect node ids and sit in "edges" beside "root", never inside the tree. A tree draws an arrow from each node to each kid on its own; list an edge only when it is something else, such as a labeled or return arrow.
+- Give no coordinates. The one exception is inside free, where every child carries "at".
+- Prefer row and column. Use tree for anything that branches downward: a recursion, a hierarchy, a family of cases. It centres each node over its children and spaces the levels, so never fake one with rows. Its "kids" are trees or bare nodes, and every node there still needs an id.
+- Use free only for geometry that composition cannot express, such as a triangle or a curve.
+- Keep a scene under 12 leaves and 16 edges.
+
+How to write a check question
+- Write two or three. Each has four options. Each wrong option is what a learner holding one specific misconception would say.
+- An option is a bare claim with no reason attached: no "because", "since" or "so that" in any of them. The four must look alike in length and tone.
+- "explanation" is two to four sentences the learner sees only after answering. Write "explanation" before "answer".
+
+Where to next
+- "next" is two or three short questions this lesson leaves the learner wanting to ask, each one sentence ending in a question mark. They are read at the end of the lesson as what to ask about it. Ask about this lesson's idea, not the whole course.
+
+Reply shape. JSON only, no other text.
+{"objective": "...", "misconception": "...", "parts": [{"prose": "..."}, {"prose": "...", "scene": {"root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b"}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}], "next": ["...", "..."]}
+"answer" is the zero-based index of the correct option.
+
+Scene parts. A key marked ? is optional.
+{"title"?: "...", "root": container, "edges"?: [{"from": "id", "to": "id", "label"?: "...", "kind"?: "arrow" or "line", "curve"?: true}]}
+Containers
+{"t": "row" or "column" or "overlay", "gap"?: 22, "kids": [...]}
+{"t": "grid", "cols"?: 2, "gap"?: 14, "kids": [...]}
+{"t": "ring", "r"?: 92, "kids": [...]}
+{"t": "tree", "node": {"t": "node", "id": "...", "label": "..."}, "kids"?: [tree or node, ...], "gap"?: 26, "level"?: 40}
+{"t": "free", "w": 320, "h": 200, "kids": [...]}
+Leaves
+{"t": "node", "id": "...", "label": "...", "shape"?: "box" or "pill" or "circle", "tone"?: 1, "at"?: [x, y]}
+{"t": "text", "text": "...", "small"?: true, "at"?: [x, y]}
+{"t": "dot", "id": "...", "tone"?: 1, "at"?: [x, y]}
+{"t": "chart", "w": 220, "h": 120, "data": [{"label": "...", "value": 3}], "at"?: [x, y]}
+{"t": "shape", "shape": "line", "at": [x, y], "to": [x, y], "arrow"?: true}
+{"t": "shape", "shape": "rect", "at": [x, y], "w": 80, "h": 40, "rx"?: 6}
+{"t": "shape", "shape": "circle", "at": [x, y], "r": 30, "dash"?: true}
+{"t": "shape", "shape": "ellipse", "at": [x, y], "rx": 40, "ry": 20}
+{"t": "shape", "shape": "polygon", "points": [[x, y], [x, y], [x, y]]}
+{"t": "shape", "shape": "path", "d": "M 0 0 L 10 10"}
+- "tone" is 1 to 5 or "muted". Give two things the same tone only when they are the same kind of thing. A shape also takes "fill", "alpha" and "weight".
+- Anything in the tree and any edge takes "step", a whole number from 0: the figure builds up in that order.
+- A node or a dot takes one "motion": {"kind": "along", "from": "id", "to": "id", "dur": 2, "loop"?: true} carries it between two nodes over that many seconds, {"kind": "swap", "with": "id", "at": 1} trades its place with another, {"kind": "pulse", "period": 1.5} makes it beat. Move something only when the idea is itself a movement."""
+
+ASK_PROMPT = """You are tutoring one learner who is reading a lesson. You are given the course goal, the lesson's topic, the part of the lesson they picked, and their question. Answer that question about that part.
+
+- Plain prose, two to four sentences. No headings, no lists, no markdown, no code fences unless the question is about code.
+- Stay with the part they picked. Say when the lesson has not covered something rather than inventing detail.
+- Be concrete: an example or a reason, not a restatement of the lesson.
+- If the question is not about the lesson, answer it briefly and bring it back to the topic."""
+
+LOGO_PROMPT = """You design the logo mark for a learner's course. You are given the course title and goal. Reply with one SVG document and nothing else.
+
+- A single abstract mark, no words or letters. It stands for the idea, not the title's literal words.
+- One shape or a tight cluster of shapes, readable at 16 pixels. No gradients, no shadows, no filters, no raster images.
+- A 64 by 64 viewBox, drawn to fill it with a little breathing room. Background transparent.
+- Two or three flat colors that suit the subject, drawn from a small palette.
+
+Reply shape. SVG only, no other text.
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">...</svg>"""
 
 PROBE_KINDS = {"clarify": "a clarifying question", "quiz": "a quiz question", "conclusion": "the conclusion"}
 PROBE_QUESTION = {
@@ -162,6 +234,48 @@ async def probe_turn(goal: str, turns: list[dict], allowed: list[str], skipped: 
     return json.loads(_text(reply.content))
 
 
+def _lesson_messages(goal: str, topic: dict) -> list[tuple[str, str]]:
+    said = f"Learner's goal: {goal}\nTopic: {topic['title']}\nAfter this lesson: {topic['objective']}"
+    if topic["known"]:
+        said += "\nThe learner already showed they understand this topic, so write it as a brisk review."
+    return [("system", LESSON_PROMPT), ("user", said)]
+
+
+async def lesson_turn(goal: str, topic: dict) -> dict:
+    """Ask for the lesson on one roadmap topic. Unvalidated: the caller checks the shape."""
+    llm = _llm().bind(response_format={"type": "json_object"})
+    reply = await llm.ainvoke(_lesson_messages(goal, topic))
+    return json.loads(_text(reply.content))
+
+
+async def lesson_turn_stream(goal: str, topic: dict):
+    """The same lesson draft as it is written, one text piece at a time. Unvalidated."""
+    llm = _llm().bind(response_format={"type": "json_object"})
+    async for chunk in llm.astream(_lesson_messages(goal, topic)):
+        yield _text(chunk.content)
+
+
+def _ask_messages(goal: str, topic_title: str, part: str | None, question: str) -> list[tuple[str, str]]:
+    said = f"Course goal: {goal}\nLesson: {topic_title}"
+    if part:
+        said += f"\nThe part they picked: {part}"
+    said += f"\nTheir question: {question}"
+    return [("system", ASK_PROMPT), ("user", said)]
+
+
+async def logo_turn(title: str, goal: str) -> str:
+    """Ask for the project's logo as an SVG document. Unvalidated: the caller checks the shape."""
+    said = f"Course title: {title}\nCourse goal: {goal or title}"
+    reply = await _llm().ainvoke([("system", LOGO_PROMPT), ("user", said)])
+    return _text(reply.content)
+
+
+async def ask_turn_stream(goal: str, topic_title: str, part: str | None, question: str):
+    """Answer a learner's question about one part of the lesson, one text piece at a time."""
+    async for chunk in _llm().astream(_ask_messages(goal, topic_title, part, question)):
+        yield _text(chunk.content)
+
+
 if __name__ == "__main__":
     # Self-check: no API key needed, exercises the graph wiring.
     g = build_graph()
@@ -177,4 +291,11 @@ if __name__ == "__main__":
     assert sent[-1][1].endswith("\nReply now with a quiz question or the conclusion.")
     assert "which is right" in sent[3][1] and "which is wrong" in sent[5][1]
     assert "I don't know" in sent[-1][1] and "which is" not in sent[-1][1]
+    topic = {"title": "Caching", "objective": "Explain a TTL.", "known": False}
+    assert "brisk review" not in _lesson_messages("goal", topic)[-1][1]
+    assert "brisk review" in _lesson_messages("goal", {**topic, "known": True})[-1][1]
+    assert hasattr(lesson_turn_stream("goal", topic), "__anext__")
+    asked = _ask_messages("goal", "Caching", "A TTL is a lifetime.", "Why does it expire?")
+    assert "A TTL is a lifetime." in asked[-1][1] and "Why does it expire?" in asked[-1][1]
+    assert "The part they picked" not in _ask_messages("goal", "Caching", None, "Why?")[-1][1]
     print("ok")

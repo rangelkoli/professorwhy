@@ -5,7 +5,13 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 export type TopicStatus = "done" | "current" | "todo";
 export type Topic = { id: string; title: string; body: string; status: TopicStatus };
-export type Project = { id: string; title: string; topics: Topic[] };
+export type Project = {
+  id: string;
+  title: string;
+  goal: string;
+  topics: Topic[];
+  logo?: string | null;
+};
 
 // ponytail: the sidebar and the page render in one pass, so they share a single request
 export const loadProjects = cache(async (): Promise<Project[]> => {

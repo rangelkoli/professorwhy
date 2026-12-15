@@ -1,12 +1,21 @@
+import json
 import logging
 import os
 import random
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
+from xml.etree import ElementTree
 
-from agent import probe_turn, run_agent
+from agent import (
+    ask_turn_stream,
+    lesson_turn,
+    lesson_turn_stream,
+    logo_turn,
+    probe_turn,
+    run_agent,
+)
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg import Error as PostgresError
 from pydantic import (
     AfterValidator,
@@ -63,7 +72,13 @@ class Topic(BaseModel):
 class Project(BaseModel):
     id: str
     title: str
+    goal: str = ""
     topics: list[Topic]
+    logo: str | None = None
+
+
+class Logo(BaseModel):
+    logo: str
 
 
 class ProjectList(BaseModel):
@@ -86,9 +101,7 @@ class Clarify(BaseModel):
     options: Annotated[list[Option], Field(min_length=2, max_length=4)]
 
 
-class Quiz(BaseModel):
-    kind: Literal["quiz"]
-    strand: Title
+class MultipleChoice(BaseModel):
     question: Question
     options: Annotated[list[Option], Field(min_length=4, max_length=4)]
     explanation: Passage
@@ -101,10 +114,15 @@ class Quiz(BaseModel):
             raise ValueError("options must be distinct")
         return options
 
-    def shuffled(self) -> "Quiz":
+    def shuffled(self) -> Self:
         correct = self.options[self.answer]
         options = random.sample(self.options, k=len(self.options))
         return self.model_copy(update={"options": options, "answer": options.index(correct)})
+
+
+class Quiz(MultipleChoice):
+    kind: Literal["quiz"]
+    strand: Title
 
 
 class Strand(BaseModel):
@@ -215,6 +233,242 @@ class ProjectCreate(BaseModel):
     diagnostic: Diagnostic | None = None
 
 
+MAX_LEAVES, MAX_EDGES = 12, 16
+
+# A NaN or an infinity parses as JSON here but cannot be stored as jsonb.
+Num = Annotated[float, Field(allow_inf_nan=False)]
+Point = tuple[Num, Num]
+Tone = Literal[1, 2, 3, 4, 5, "muted"]
+
+
+class Along(BaseModel):
+    kind: Literal["along"]
+    from_: Annotated[Title, Field(alias="from")]
+    to: Title
+    dur: Num
+    loop: bool | None = None
+
+
+class Swap(BaseModel):
+    kind: Literal["swap"]
+    with_: Annotated[Title, Field(alias="with")]
+    at: Num
+
+
+class Pulse(BaseModel):
+    kind: Literal["pulse"]
+    period: Num
+
+
+Motion = Annotated[Along | Swap | Pulse, Field(discriminator="kind")]
+
+
+class Timed(BaseModel):
+    step: Annotated[int, Field(ge=0)] | None = None
+
+
+class NodeLeaf(Timed):
+    t: Literal["node"]
+    id: Title
+    label: Title
+    at: Point | None = None
+    shape: Literal["box", "pill", "circle"] | None = None
+    tone: Tone | None = None
+    motion: Motion | None = None
+
+
+class TextLeaf(Timed):
+    t: Literal["text"]
+    text: Sentence
+    at: Point | None = None
+    small: bool | None = None
+
+
+class DotLeaf(Timed):
+    t: Literal["dot"]
+    id: Title
+    at: Point | None = None
+    tone: Tone | None = None
+    motion: Motion | None = None
+
+
+class Bar(BaseModel):
+    label: Title
+    value: Num
+
+
+class ChartLeaf(Timed):
+    t: Literal["chart"]
+    w: Num
+    h: Num
+    at: Point | None = None
+    data: list[Bar]
+
+
+class Shape(Timed):
+    t: Literal["shape"]
+    tone: Tone | None = None
+    fill: bool | None = None
+    alpha: Num | None = None
+    weight: Num | None = None
+
+
+class Line(Shape):
+    shape: Literal["line"]
+    at: Point
+    to: Point
+    arrow: bool | None = None
+
+
+class Rect(Shape):
+    shape: Literal["rect"]
+    at: Point
+    w: Num
+    h: Num
+    rx: Num | None = None
+
+
+class Circle(Shape):
+    shape: Literal["circle"]
+    at: Point
+    r: Num
+    dash: bool | None = None
+
+
+class Ellipse(Shape):
+    shape: Literal["ellipse"]
+    at: Point
+    rx: Num
+    ry: Num
+
+
+class Polygon(Shape):
+    shape: Literal["polygon"]
+    points: list[Point]
+
+
+class Path(Shape):
+    shape: Literal["path"]
+    d: Passage
+
+
+ShapeLeaf = Annotated[Line | Rect | Circle | Ellipse | Polygon | Path, Field(discriminator="shape")]
+SceneLeaf = Annotated[
+    NodeLeaf | TextLeaf | DotLeaf | ChartLeaf | ShapeLeaf, Field(discriminator="t")
+]
+
+
+class Flow(Timed):
+    t: Literal["row", "column", "overlay"]
+    gap: Num | None = None
+    kids: list["SceneChild"]
+
+
+class Grid(Timed):
+    t: Literal["grid"]
+    cols: Annotated[int, Field(ge=1)] | None = None
+    gap: Num | None = None
+    kids: list["SceneChild"]
+
+
+class Ring(Timed):
+    t: Literal["ring"]
+    r: Num | None = None
+    kids: list["SceneChild"]
+
+
+class Free(Timed):
+    t: Literal["free"]
+    w: Num
+    h: Num
+    kids: list["SceneChild"]
+
+
+class Tree(Timed):
+    t: Literal["tree"]
+    node: NodeLeaf
+    kids: list["TreeKid"] | None = None
+    gap: Num | None = None
+    level: Num | None = None
+
+
+TreeKid = Annotated[Tree | NodeLeaf, Field(discriminator="t")]
+SceneContainer = Annotated[Flow | Grid | Ring | Free | Tree, Field(discriminator="t")]
+SceneChild = Annotated[SceneContainer | SceneLeaf, Field(discriminator="t")]
+Tree.model_rebuild()
+
+
+class SceneEdge(Timed):
+    from_: Annotated[Title, Field(alias="from")]
+    to: Title
+    label: Title | None = None
+    kind: Literal["arrow", "line"] | None = None
+    curve: bool | None = None
+
+
+class Scene(BaseModel):
+    title: Title | None = None
+    root: SceneContainer
+    edges: Annotated[list[SceneEdge], Field(max_length=MAX_EDGES)] | None = None
+
+    @model_validator(mode="after")
+    def small_enough_to_read(self) -> Self:
+        pending: list[SceneChild] = [self.root]
+        leaves = 0
+        while pending:
+            child = pending.pop()
+            if isinstance(child, Tree):
+                pending.append(child.node)
+                pending.extend(child.kids or [])
+            elif isinstance(child, Flow | Grid | Ring | Free):
+                pending.extend(child.kids)
+            else:
+                leaves += 1
+        if leaves > MAX_LEAVES:
+            raise ValueError(f"at most {MAX_LEAVES} leaves")
+        return self
+
+
+class LessonPart(BaseModel):
+    prose: Sentence
+    scene: Scene | None = None
+    teachBack: Sentence | None = None
+
+
+LessonCheck = MultipleChoice
+
+
+class Lesson(BaseModel):
+    objective: Sentence
+    misconception: Sentence
+    parts: Annotated[list[LessonPart], Field(min_length=4, max_length=8)]
+    check: Annotated[list[LessonCheck], Field(min_length=2, max_length=3)]
+    # Lessons stored before the closing suggestions existed have none, so this stays optional.
+    next: Annotated[list[Sentence], Field(min_length=2, max_length=3)] | None = None
+
+    def shuffled(self) -> Self:
+        return self.model_copy(update={"check": [check.shuffled() for check in self.check]})
+
+    def stored(self) -> dict:
+        """As scene.ts reads it: reserved words under their own names, optional keys left out."""
+        return self.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+
+class LessonRequest(BaseModel):
+    project_id: int
+    topic_id: Title
+    goal: Sentence
+    topic: DraftTopic
+
+
+class AskRequest(BaseModel):
+    project_id: int
+    topic_id: Title
+    question: Question
+    part: Sentence | None = None
+    context: Passage | None = None
+
+
 async def chat_owner(user: dict = Depends(require_auth)) -> str:
     user_id = user.get("sub")
     if not isinstance(user_id, str) or not user_id:
@@ -270,23 +524,75 @@ async def create_project(req: ProjectCreate, user_id: str = Depends(chat_owner))
     return Project.model_validate(await db.project(user_id, project_id))
 
 
+def log_unusable(what: str, exc: Exception) -> None:
+    # A reply paraphrases the goal and the learner's answers, and pydantic's messages can quote it,
+    # so the logs carry the error kind and location only.
+    if isinstance(exc, ValidationError):
+        logger.warning(
+            "%s reply failed validation: %s",
+            what,
+            [(error["type"], error["loc"]) for error in exc.errors()],
+        )
+    else:
+        logger.warning("%s reply failed: %s", what, type(exc).__name__)
+
+
+LOGO_CAP = 20_000
+LOGO_BANNED = ("script", "foreignObject", "image")
+
+
+def usable_logo(reply: str) -> str | None:
+    """The SVG document inside a model reply, or None when the reply does not hold a safe one."""
+    start, end = reply.find("<svg"), reply.rfind("</svg>")
+    if start < 0 or end < start:
+        return None
+    svg = reply[start : end + len("</svg>")]
+    if len(svg) > LOGO_CAP:
+        return None
+    try:
+        root = ElementTree.fromstring(svg)
+    except ElementTree.ParseError:
+        return None
+    if not root.tag.endswith("svg"):
+        return None
+    if any(element.tag.endswith(LOGO_BANNED) for element in root.iter()):
+        return None
+    return svg
+
+
+@app.post("/api/projects/{project_id}/logo")
+async def draw_logo(project_id: int, user_id: str = Depends(chat_owner)) -> Logo:
+    """The project's logo, drawn once and then kept. A later call returns the stored one."""
+    if await db.topic_ids(user_id, project_id) is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    project = await db.project(user_id, project_id)
+    if project["logo"]:
+        return Logo(logo=project["logo"])
+    for _ in range(2):
+        try:
+            svg = usable_logo(await logo_turn(project["title"], project["goal"]))
+        except Exception as exc:
+            log_unusable("Logo", exc)
+            continue
+        if svg is None:
+            continue
+        stored = await db.write_logo(user_id, project_id, svg)
+        if stored is None:
+            raise HTTPException(status_code=404, detail="No such project")
+        return Logo(logo=stored)
+    raise HTTPException(status_code=502, detail="Could not draw this logo")
+
+
 @app.post("/api/probe")
 async def probe(req: ProbeRequest, user_id: str = Depends(chat_owner)) -> Reply:
     allowed = allowed_kinds(req.turns, req.skip)
     turns = [turn.model_dump() for turn in req.turns]
     # ponytail: one blind retry; feed the validation errors back to the model if replies keep failing
     for _ in range(2):
-        # A reply paraphrases the goal and the learner's answers, and pydantic's messages can quote it,
-        # so the logs carry the error kind and location only.
         try:
             reply = REPLY.validate_python(await probe_turn(req.goal, turns, allowed, req.skip))
-        except ValidationError as exc:
-            logger.warning(
-                "Probe reply failed validation: %s",
-                [(error["type"], error["loc"]) for error in exc.errors()],
-            )
         except Exception as exc:
-            logger.warning("Probe reply failed: %s", type(exc).__name__)
+            log_unusable("Probe", exc)
         else:
             if reply.kind not in allowed:
                 logger.warning("Probe reply was out of turn: %s", reply.kind)
@@ -297,6 +603,128 @@ async def probe(req: ProbeRequest, user_id: str = Depends(chat_owner)) -> Reply:
                 return reply.untested()
             return reply
     raise HTTPException(status_code=502, detail="Could not draft a diagnostic")
+
+
+@app.get("/api/projects/{project_id}/lessons/{topic_id}", response_model_exclude_none=True)
+async def get_lesson(
+    project_id: int, topic_id: str, response: Response, user_id: str = Depends(chat_owner)
+) -> Lesson:
+    lesson = await db.read_lesson(user_id, project_id, topic_id)
+    if lesson is None:
+        raise HTTPException(status_code=404, detail="No lesson for this topic")
+    response.headers["Cache-Control"] = "no-store"
+    return Lesson.model_validate(lesson)
+
+
+@app.post("/api/lessons", response_model_exclude_none=True)
+async def draft_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) -> Lesson:
+    lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
+    if lesson is not None:
+        return Lesson.model_validate(lesson)
+    topics = await db.topic_ids(user_id, req.project_id)
+    if topics is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    if req.topic_id not in topics:
+        raise HTTPException(status_code=404, detail="No such topic")
+    for _ in range(2):
+        try:
+            drafted = Lesson.model_validate(await lesson_turn(req.goal, req.topic.model_dump()))
+        except Exception as exc:
+            log_unusable("Lesson", exc)
+        else:
+            # The project can still be deleted while the model drafts.
+            lesson = await db.write_lesson(
+                user_id, req.project_id, req.topic_id, drafted.shuffled().stored()
+            )
+            if lesson is None:
+                raise HTTPException(status_code=404, detail="No such project")
+            return Lesson.model_validate(lesson)
+    raise HTTPException(status_code=502, detail="Could not draft this lesson")
+
+
+def sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+@app.post("/api/lessons/stream")
+async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) -> StreamingResponse:
+    """The same lesson draft as `/api/lessons`, written out as it arrives."""
+    lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
+    if lesson is None:
+        topics = await db.topic_ids(user_id, req.project_id)
+        if topics is None:
+            raise HTTPException(status_code=404, detail="No such project")
+        if req.topic_id not in topics:
+            raise HTTPException(status_code=404, detail="No such topic")
+
+    async def events():
+        try:
+            if lesson is not None:
+                yield sse("done", Lesson.model_validate(lesson).stored())
+                return
+            for attempt in range(2):
+                if attempt:
+                    # The client drops the cards it drew from the unusable draft.
+                    yield sse("reset", {})
+                pieces = []
+                try:
+                    async for piece in lesson_turn_stream(req.goal, req.topic.model_dump()):
+                        pieces.append(piece)
+                        yield sse("delta", {"text": piece})
+                    drafted = Lesson.model_validate(json.loads("".join(pieces)))
+                except Exception as exc:
+                    log_unusable("Lesson", exc)
+                    continue
+                # The project can still be deleted while the model drafts.
+                stored = await db.write_lesson(
+                    user_id, req.project_id, req.topic_id, drafted.shuffled().stored()
+                )
+                if stored is None:
+                    yield sse("error", {"message": "No such project"})
+                    return
+                yield sse("done", Lesson.model_validate(stored).stored())
+                return
+            yield sse("error", {"message": "Could not draft this lesson"})
+        except Exception as exc:
+            logger.error("Lesson stream failed: %s", type(exc).__name__)
+            yield sse("error", {"message": "Could not draft this lesson"})
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/lessons/ask")
+async def ask_lesson(req: AskRequest, user_id: str = Depends(chat_owner)) -> StreamingResponse:
+    """One question about one part of a lesson, answered as it is written."""
+    topics = await db.topic_ids(user_id, req.project_id)
+    if topics is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    if req.topic_id not in topics:
+        raise HTTPException(status_code=404, detail="No such topic")
+    project = await db.project(user_id, req.project_id)
+    topic = next((t for t in project["topics"] if t.get("id") == req.topic_id), {})
+
+    async def events():
+        try:
+            # ponytail: asks are ephemeral; store them with the lesson when the board keeps a transcript.
+            picked = "\n".join(part for part in (req.part, req.context) if part) or None
+            async for piece in ask_turn_stream(
+                project["goal"] or project["title"], topic.get("title", ""), picked, req.question
+            ):
+                yield sse("delta", {"text": piece})
+            yield sse("done", {})
+        except Exception as exc:
+            logger.error("Ask stream failed: %s", type(exc).__name__)
+            yield sse("error", {"message": "Could not answer that question"})
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/chat")
