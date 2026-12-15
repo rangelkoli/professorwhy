@@ -3,13 +3,16 @@ import json
 import logging
 import os
 import random
+import re
 from html import escape
 from typing import Annotated, Literal, Self
 from xml.etree import ElementTree
 
 from agent import (
+    GENERAL_CHAT_PROMPT,
     ask_turn_stream,
     expand_roadmap,
+    general_chat_stream,
     graph_turn,
     lesson_turn,
     lesson_turn_stream,
@@ -17,6 +20,7 @@ from agent import (
     probe_turn,
     run_agent,
 )
+from langchain_core.tools import tool
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -64,6 +68,26 @@ class ChatRequest(BaseModel):
 
 class ChatHistory(BaseModel):
     messages: list[Message]
+
+
+class MemoryOut(BaseModel):
+    id: int
+    fact: str
+
+
+class MemoryList(BaseModel):
+    memories: list[MemoryOut]
+
+
+class MasteryNodeOut(BaseModel):
+    id: str
+    title: str
+    summary: str = ""
+    requires: list[str] = []
+
+
+class MasteryNodeList(BaseModel):
+    nodes: list[MasteryNodeOut]
 
 
 class Topic(BaseModel):
@@ -797,7 +821,9 @@ async def get_chat(response: Response, user_id: str = Depends(chat_owner)) -> Ch
 def with_attachments(messages: list[dict], prompt: str, attachments: list[Attachment]) -> list[dict]:
     """Agent input: plain role/content turns, with file text folded into the last one."""
     files = "\n\n".join(
-        f'<file name="{escape(a.name)}">\n' + a.content.replace("</file>", "<\\/file>") + "\n</file>"
+        f'<file name="{escape(a.name)}">\n'
+        + re.sub(r"</\s*file\s*>", r"<\/file>", a.content, flags=re.IGNORECASE)
+        + "\n</file>"
         for a in attachments
     )
     content = f"{prompt}\n\n{files}".strip()
@@ -1410,6 +1436,171 @@ async def ask_lesson(req: AskRequest, user_id: str = Depends(chat_owner)) -> Str
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+def general_chat_context(memories: list[dict], projects: list[dict], nodes: list[dict]) -> str:
+    def q(value) -> str:
+        return json.dumps(value, ensure_ascii=False)
+
+    lines = ["Memories:"]
+    lines += [f"- [memory id {m['id']}] {q(m['fact'])}" for m in memories] or ["- none yet"]
+    lines.append("")
+    lines.append("Projects:")
+    project_lines = []
+    mastery_lines = []
+    for project in projects:
+        goal = f" (goal: {q(project['goal'])})" if project.get("goal") else ""
+        project_lines.append(f"- {q(project['title'])}{goal}")
+        for topic in project.get("topics", []):
+            status = topic.get("status", "todo")
+            project_lines.append(f"  - [{status}] {q(topic.get('title', ''))}")
+            if status == "done":
+                mastery_lines.append(
+                    f"- [{project['id']}:{topic.get('id', '')}] {q(topic.get('title', ''))} "
+                    f"(from project {q(project['title'])})"
+                )
+    lines += project_lines or ["- none yet"]
+    lines.append("")
+    lines.append("Mastery map:")
+    for node in nodes:
+        summary = f": {q(node['summary'])}" if node.get("summary") else ""
+        mastery_lines.append(f"- [{node['id']}] {q(node['title'])}{summary}")
+    lines += mastery_lines or ["- none yet"]
+    return "\n".join(lines)
+
+
+def clean_text(value: str, limit: int, label: str) -> tuple[str | None, str | None]:
+    text = " ".join(value.split())
+    if not text:
+        return None, f"{label} is empty; nothing saved."
+    if len(text) > limit:
+        return None, f"{label} is too long ({len(text)} chars; max {limit})."
+    return text, None
+
+
+def general_chat_tools(user_id: str, nodes: list[dict], projects: list[dict]):
+    known_ids = {node["id"] for node in nodes}
+    titles = {node["title"].lower(): node["id"] for node in nodes}
+    for project in projects:
+        for topic in project.get("topics", []):
+            if topic.get("status") == "done":
+                topic_id = f"{project['id']}:{topic.get('id', '')}"
+                known_ids.add(topic_id)
+                titles.setdefault(topic.get("title", "").lower(), topic_id)
+
+    @tool
+    async def remember(fact: str) -> str:
+        """Save a durable fact about the learner to persistent memory."""
+        cleaned, error = clean_text(fact, 500, "Fact")
+        if error:
+            return error
+        saved = await db.remember(user_id, cleaned)
+        if saved is None:
+            return f"Memory is full ({db.MEMORY_LIMIT} facts). Forget an outdated memory first."
+        return f"Saved memory {saved['id']}."
+
+    @tool
+    async def forget(memory_id: int) -> str:
+        """Remove one saved memory by its id."""
+        if await db.forget(user_id, memory_id):
+            return f"Forgot memory {memory_id}."
+        return f"No memory with id {memory_id}."
+
+    @tool
+    async def add_to_mastery(title: str, summary: str = "", requires: list[str] | None = None) -> str:
+        """Add a topic to the learner's mastery map."""
+        title, error = clean_text(title, 120, "Title")
+        if error:
+            return error
+        summary, error = clean_text(summary, 300, "Summary") if summary.strip() else ("", None)
+        if error:
+            return error
+        if title.lower() in titles:
+            return f"Already on the mastery map as {titles[title.lower()]}."
+        requires = list(dict.fromkeys(requires or []))
+        if len(requires) > 20:
+            return "Too many prerequisites (max 20)."
+        unknown = [ref for ref in requires if ref not in known_ids]
+        if unknown:
+            available = ", ".join(sorted(known_ids)) or "none"
+            return f"Unknown mastery ids: {', '.join(unknown)}. Use only these ids: {available}"
+        node = await db.add_mastery_node(user_id, title, summary, requires)
+        if node is None:
+            return f"Mastery map is full ({db.MASTERY_LIMIT} topics). Remove a topic first."
+        titles[title.lower()] = node["id"]
+        known_ids.add(node["id"])
+        return f"Added mastery node {node['id']}: {node['title']}."
+
+    return [remember, forget, add_to_mastery]
+
+
+@app.get("/api/general-chat")
+async def get_general_chat(response: Response, user_id: str = Depends(chat_owner)) -> ChatHistory:
+    response.headers["Cache-Control"] = "no-store"
+    return ChatHistory.model_validate({"messages": await db.general_history(user_id)})
+
+
+@app.post("/api/general-chat")
+async def general_chat(req: ChatRequest, user_id: str = Depends(chat_owner)) -> StreamingResponse:
+    prompt = req.content.strip()
+    if not prompt and not req.attachments:
+        raise HTTPException(status_code=422, detail="Add a message or a file")
+    attachments = [a.model_dump() for a in req.attachments]
+    memories = await db.memories(user_id)
+    projects = await db.projects(user_id)
+    nodes = await db.mastery_nodes(user_id)
+    turn_id, messages = await db.start_general_turn(user_id, prompt, attachments)
+    system_prompt = GENERAL_CHAT_PROMPT + general_chat_context(memories, projects, nodes)
+    tools = general_chat_tools(user_id, nodes, projects)
+    agent_messages = with_attachments(messages, prompt, req.attachments)
+
+    async def events():
+        pieces = []
+        try:
+            async for piece in general_chat_stream(agent_messages, system_prompt, tools):
+                pieces.append(piece)
+                yield sse("delta", {"text": piece})
+            reply = "".join(pieces)
+            if not reply.strip():
+                yield sse("error", {"message": "Could not generate a reply"})
+                return
+            await db.finish_general_turn(user_id, turn_id, reply)
+            yield sse("done", {})
+        except Exception as exc:
+            logger.error("General chat stream failed: %s", type(exc).__name__)
+            yield sse("error", {"message": "Could not generate a reply"})
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/memories")
+async def get_memories(response: Response, user_id: str = Depends(chat_owner)) -> MemoryList:
+    response.headers["Cache-Control"] = "no-store"
+    return MemoryList.model_validate({"memories": await db.memories(user_id)})
+
+
+@app.delete("/api/memories/{memory_id}", status_code=204)
+async def delete_memory(memory_id: int, user_id: str = Depends(chat_owner)) -> Response:
+    if not await db.forget(user_id, memory_id):
+        raise HTTPException(status_code=404, detail="No such memory")
+    return Response(status_code=204)
+
+
+@app.get("/api/mastery/nodes")
+async def get_mastery_nodes(response: Response, user_id: str = Depends(chat_owner)) -> MasteryNodeList:
+    response.headers["Cache-Control"] = "no-store"
+    return MasteryNodeList.model_validate({"nodes": await db.mastery_nodes(user_id)})
+
+
+@app.delete("/api/mastery/nodes/{node_id}", status_code=204)
+async def delete_mastery_node(node_id: int, user_id: str = Depends(chat_owner)) -> Response:
+    if not await db.delete_mastery_node(user_id, node_id):
+        raise HTTPException(status_code=404, detail="No such mastery node")
+    return Response(status_code=204)
 
 
 @app.post("/api/chat")

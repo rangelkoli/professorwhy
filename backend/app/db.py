@@ -108,6 +108,58 @@ async def migrate():
             CREATE INDEX IF NOT EXISTS projects_user_id_id_idx
             ON projects (user_id, id)
             """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS general_chat_turns (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id text NOT NULL,
+                prompt text NOT NULL,
+                reply text,
+                attachments jsonb NOT NULL DEFAULT '[]'::jsonb,
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+            """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS general_chat_turns_user_id_id_idx
+            ON general_chat_turns (user_id, id)
+            """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS memories (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id text NOT NULL,
+                fact text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+            """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS memories_user_id_idx
+            ON memories (user_id)
+            """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS mastery_nodes (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id text NOT NULL,
+                title text NOT NULL,
+                summary text NOT NULL DEFAULT '',
+                requires jsonb NOT NULL DEFAULT '[]'::jsonb,
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+            """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS mastery_nodes_user_id_idx
+            ON mastery_nodes (user_id)
+            """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS memories_user_id_id_idx
+            ON memories (user_id, id)
+            """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS mastery_nodes_user_id_id_idx
+            ON mastery_nodes (user_id, id)
+            """)
+        await conn.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS mastery_nodes_user_title_idx
+            ON mastery_nodes (user_id, lower(title))
+            """)
 
 
 async def read_history(conn: AsyncConnection, user_id: str) -> list[dict]:
@@ -403,6 +455,176 @@ async def finish_turn(user_id: str, turn_id: int, reply: str) -> list[dict]:
         )
         return messages_from_turns(await rows.fetchall())
 
+
+
+MEMORY_LIMIT = 100
+MASTERY_LIMIT = 200
+GENERAL_HISTORY_LIMIT = 100
+GENERAL_CONTEXT_TURNS = 20
+
+
+async def general_history(user_id: str) -> list[dict]:
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            SELECT prompt, reply,
+              COALESCE((
+                SELECT jsonb_agg(jsonb_build_object('name', a->>'name', 'content', ''))
+                FROM jsonb_array_elements(attachments) AS a
+              ), '[]'::jsonb)
+            FROM (
+                SELECT id, prompt, reply, attachments
+                FROM general_chat_turns
+                WHERE user_id = %s
+                ORDER BY id DESC
+                LIMIT %s
+            ) AS recent
+            ORDER BY id
+            """,
+            (user_id, GENERAL_HISTORY_LIMIT),
+        )
+        return messages_from_turns(await rows.fetchall())
+
+
+async def start_general_turn(
+    user_id: str, prompt: str, attachments: list[dict]
+) -> tuple[int, list[dict]]:
+    async with database() as conn:
+        inserted = await conn.execute(
+            """
+            INSERT INTO general_chat_turns (user_id, prompt, attachments)
+            VALUES (%s, %s, %s) RETURNING id
+            """,
+            (user_id, prompt, Jsonb(attachments)),
+        )
+        turn_id, = await inserted.fetchone()
+        rows = await conn.execute(
+            """
+            SELECT prompt, reply, '[]'::jsonb FROM (
+                SELECT id, prompt, reply
+                FROM general_chat_turns
+                WHERE user_id = %s AND id < %s AND reply IS NOT NULL
+                ORDER BY id DESC
+                LIMIT %s
+            ) AS recent
+            ORDER BY id
+            """,
+            (user_id, turn_id, GENERAL_CONTEXT_TURNS),
+        )
+        messages = messages_from_turns(await rows.fetchall())
+    messages.append({"role": "user", "content": prompt, "attachments": attachments})
+    return turn_id, messages
+
+
+async def finish_general_turn(user_id: str, turn_id: int, reply: str) -> None:
+    async with database() as conn:
+        await conn.execute(
+            "UPDATE general_chat_turns SET reply = %s WHERE user_id = %s AND id = %s",
+            (reply, user_id, turn_id),
+        )
+
+
+async def memories(user_id: str) -> list[dict]:
+    async with database() as conn:
+        rows = await conn.execute(
+            "SELECT id, fact FROM memories WHERE user_id = %s ORDER BY id",
+            (user_id,),
+        )
+        return [{"id": row[0], "fact": row[1]} for row in await rows.fetchall()]
+
+
+async def remember(user_id: str, fact: str) -> dict | None:
+    """The stored memory, or None when the user already holds the limit."""
+    async with database() as conn, conn.transaction():
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtext('memories:' || %s))", (user_id,)
+        )
+        rows = await conn.execute(
+            "SELECT count(*) FROM memories WHERE user_id = %s", (user_id,)
+        )
+        (count,) = await rows.fetchone()
+        if count >= MEMORY_LIMIT:
+            return None
+        inserted = await conn.execute(
+            "INSERT INTO memories (user_id, fact) VALUES (%s, %s) RETURNING id",
+            (user_id, fact),
+        )
+        memory_id, = await inserted.fetchone()
+        return {"id": memory_id, "fact": fact}
+
+
+async def forget(user_id: str, memory_id: int) -> bool:
+    async with database() as conn:
+        rows = await conn.execute(
+            "DELETE FROM memories WHERE user_id = %s AND id = %s RETURNING id",
+            (user_id, memory_id),
+        )
+        return await rows.fetchone() is not None
+
+
+async def mastery_nodes(user_id: str) -> list[dict]:
+    async with database() as conn:
+        rows = await conn.execute(
+            "SELECT id, title, summary, requires FROM mastery_nodes WHERE user_id = %s ORDER BY id",
+            (user_id,),
+        )
+        return [_node(row) for row in await rows.fetchall()]
+
+
+def _node(row) -> dict:
+    return {
+        "id": f"chat:{row[0]}",
+        "title": row[1],
+        "summary": row[2],
+        "requires": row[3],
+    }
+
+
+async def add_mastery_node(
+    user_id: str, title: str, summary: str, requires: list[str]
+) -> dict | None:
+    """The new or existing node with that title, or None when the user holds the limit."""
+    async with database() as conn, conn.transaction():
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtext('mastery:' || %s))", (user_id,)
+        )
+        existing = await conn.execute(
+            "SELECT id, title, summary, requires FROM mastery_nodes WHERE user_id = %s AND lower(title) = lower(%s)",
+            (user_id, title),
+        )
+        row = await existing.fetchone()
+        if row is not None:
+            return _node(row)
+        rows = await conn.execute(
+            "SELECT count(*) FROM mastery_nodes WHERE user_id = %s", (user_id,)
+        )
+        (count,) = await rows.fetchone()
+        if count >= MASTERY_LIMIT:
+            return None
+        inserted = await conn.execute(
+            """
+            INSERT INTO mastery_nodes (user_id, title, summary, requires)
+            VALUES (%s, %s, %s, %s) RETURNING id, title, summary, requires
+            """,
+            (user_id, title, summary, Jsonb(requires)),
+        )
+        return _node(await inserted.fetchone())
+
+
+async def delete_mastery_node(user_id: str, node_id: int) -> bool:
+    ref = f"chat:{node_id}"
+    async with database() as conn, conn.transaction():
+        rows = await conn.execute(
+            "DELETE FROM mastery_nodes WHERE user_id = %s AND id = %s RETURNING id",
+            (user_id, node_id),
+        )
+        if await rows.fetchone() is None:
+            return False
+        await conn.execute(
+            "UPDATE mastery_nodes SET requires = requires - %s::text WHERE user_id = %s AND requires ? %s::text",
+            (ref, user_id, ref),
+        )
+        return True
 
 if __name__ == "__main__":
     asyncio.run(migrate())
