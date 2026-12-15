@@ -1,6 +1,6 @@
 "use client";
 
-import { UserButton } from "@clerk/nextjs";
+import { UserAvatar, useClerk } from "@clerk/nextjs";
 import {
   BookOpen,
   Check,
@@ -63,6 +63,7 @@ function TopicMark({ status }: { status: Topic["status"] }) {
 
 export function ProjectSidebar({ projects }: { projects: Project[] }) {
   const { state, isMobile, setOpen, setOpenMobile, toggleSidebar } = useSidebar();
+  const { openUserProfile } = useClerk();
   const sidebarId = useId();
   const isCollapsed = !isMobile && state === "collapsed";
   const toggleLabel = isMobile ? "Close sidebar" : isCollapsed ? "Expand sidebar" : "Collapse sidebar";
@@ -253,12 +254,17 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
       <SidebarFooter className="border-t border-sidebar-border">
         <SidebarMenu>
           <SidebarMenuItem>
-            <div className="flex h-8 items-center gap-1 px-1 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
-              <UserButton appearance={{ elements: { avatarBox: "size-6!" } }} />
+            <button
+              type="button"
+              onClick={() => openUserProfile()}
+              aria-label="Open account settings"
+              className="flex h-8 w-full items-center gap-1 rounded-md px-1 text-left hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+            >
+              <UserAvatar appearance={{ elements: { avatarBox: "size-6!" } }} />
               <span className="text-sm text-sidebar-foreground/70 group-data-[collapsible=icon]:hidden">
                 Account
               </span>
-            </div>
+            </button>
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>
