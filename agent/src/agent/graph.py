@@ -45,7 +45,8 @@ def _text(content) -> str:
 
 
 def build_graph():
-    llm = ChatAnthropic(model_name=MODEL, temperature=0).bind_tools(TOOLS)
+    # ponytail: no temperature arg — current Claude models reject non-default values
+    llm = ChatAnthropic(model_name=MODEL).bind_tools(TOOLS)
 
     def call_model(state: State):
         messages = [("system", SYSTEM_PROMPT), *state["messages"]]
