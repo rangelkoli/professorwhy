@@ -1,7 +1,9 @@
-export function Start({ id, note }: { id?: string; note?: string }) {
+import Link from "next/link"
+
+export function Start({ note }: { note?: string }) {
   return (
-    <div className="waitlist" id={id}>
-      <a className="button" href="/sign-up">Start asking</a>
+    <div className="start">
+      <Link className="button" href="/sign-up">Start asking</Link>
       <p>{note}</p>
     </div>
   )

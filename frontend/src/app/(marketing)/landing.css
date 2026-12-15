@@ -33,6 +33,11 @@
 .landing h2 { font-size: clamp(36px,4.6vw,68px); line-height: 1.02; letter-spacing: -.025em }
 .landing p { text-wrap: pretty }
 .landing :focus-visible { outline: 3px solid var(--m-blue); outline-offset: 3px }
+/* Read by screen readers, never seen. */
+.landing .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+/* The page paints its own sky and night, so the browser's overscroll shows the same colours. */
+:root:has(.landing) { background: #06142f }
+:root:has(.landing) body { margin: 0; background: #b9d1f6 }
 .landing .wrap { width: min(100% - 48px,1240px); margin-inline: auto }
 .landing .defs { position: absolute; width: 0; height: 0 }
 .landing .brand { display: flex; align-items: center; gap: 10px; font-size: 21px; font-weight: 650; letter-spacing: -.02em }
@@ -47,17 +52,18 @@
 .landing .molecule { fill: currentColor; stroke: none }
 
 /* Sign-up call to action */
-.landing .waitlist { max-width: 470px; scroll-margin-top: 40vh }
-.landing .button { height: 52px; padding: 0 24px; border: 0; border-radius: 26px; background: var(--sun); color: var(--navy); font-weight: 650; white-space: nowrap; transition: background .2s }
+.landing .start { max-width: 470px }
+.landing .button { display: inline-flex; align-items: center; justify-content: center; width: fit-content; height: 64px; padding: 0 32px; border: 0; border-radius: 32px; background: var(--sun); color: var(--navy); font-weight: 650; white-space: nowrap; text-align: center; transition: background .2s }
 .landing .button:hover { background: #ffc871 }
-.landing .waitlist > .button { display: inline-flex; align-items: center; justify-content: center; width: fit-content; height: 64px; padding: 0 32px; border-radius: 32px; text-align: center }
-.landing .waitlist p { margin-top: 12px; font-size: 16px }
+/* On short laptop screens the peaks rise behind this line, so a halo of the dawn sky keeps it readable. */
+.landing .start p { margin-top: 12px; font-size: 16px; font-weight: 500; text-shadow: 0 0 3px #fff0d6, 0 0 8px #fff0d6, 0 0 14px #fff0d6 }
+.landing .night .start p { text-shadow: none }
 
 /* Hero: words on the left over the valley, the lesson drawn up the ridge on the right */
 .landing .hero { position: relative; isolation: isolate; display: flex; flex-direction: column; min-height: max(100svh,680px); overflow: clip; background: linear-gradient(#b9d1f6,#dfeafc 42%,#fff0d6 74%) }
 .landing .hero header { display: flex; justify-content: space-between; align-items: center; height: 84px }
-.landing .hero header > a:last-child { font-weight: 600 }
-.landing .hero header > a:last-child:hover,.landing footer nav a:hover { text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 2px }
+.landing .hero header nav { display: flex; gap: 28px; font-weight: 600 }
+.landing .hero header nav a:hover,.landing footer nav a:hover { text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 2px }
 .landing .pitch { padding-block: clamp(16px,4.4svh,56px) 40px }
 .landing .pitch > p { max-width: 500px; margin: clamp(16px,2.6svh,28px) 0 clamp(20px,3.2svh,36px); font-size: clamp(18px,1.4vw,22px); line-height: 1.42 }
 
@@ -85,6 +91,8 @@
 .landing .dock span { min-width: 60px; text-align: center; font-variant-numeric: tabular-nums }
 .landing .dock button,.landing .dock a { display: grid; place-items: center; min-width: 46px; height: 46px; padding: 0 14px; border: 0; border-radius: 23px; background: none }
 .landing .dock button:not(.go):hover { background: #ffffff26 }
+.landing .dock [aria-disabled=true] { opacity: .35; cursor: default }
+.landing .dock [aria-disabled=true]:hover { background: none }
 .landing .dock .go { padding: 0 22px; background: var(--chalk); color: var(--navy); font-weight: 650 }
 .landing .dock .go:hover { background: white }
 .landing .lesson :focus-visible,.landing .night a:focus-visible,.landing .night .button:focus-visible { outline-color: var(--sun) }
@@ -102,7 +110,7 @@
 /* The gap is longer than the path and the offset starts a little past it, so a round line cap never leaves a dot behind. */
 .landing .pick-ring rect { stroke-dasharray: 1 2; stroke-dashoffset: 1.1 }
 .landing [data-correct=true] .pick-ring { color: var(--m-green) }
-.landing [aria-pressed=true] .pick-ring rect { stroke-dashoffset: 0 }
+.landing [aria-checked=true] .pick-ring rect { stroke-dashoffset: 0 }
 .landing .check > p { min-height: 1.5em; max-width: 34em; margin-top: 28px; font-size: 20px; color: var(--ink-2) }
 
 /* The app */
@@ -123,14 +131,22 @@
 .landing .stars { position: relative; height: clamp(220px,30svh,320px); margin-top: 24px; font: 500 18px var(--hand) }
 .landing .stars svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; fill: none; stroke: #a8c8ff80; stroke-width: 1.5 }
 .landing .stars path { vector-effect: non-scaling-stroke }
-.landing .stars span { position: absolute; padding-top: 16px; translate: -50%; white-space: nowrap }
+.landing .stars span { position: absolute; left: var(--x); top: var(--y); padding-top: 16px; translate: -50%; white-space: nowrap }
 .landing .stars .up { padding: 0 0 16px; translate: -50% -100% }
-.landing .stars .up::before { top: auto !important; bottom: -5px }
+/* The labels on the container's edges anchor inward, so no viewport width can clip them. */
+.landing .stars .edge-start { translate: 0 }
+.landing .stars .edge-start.up { translate: 0 -100% }
+.landing .stars .edge-end { translate: -100% }
+.landing .stars .edge-end.up { translate: -100% -100% }
 .landing .stars span::before { content: ""; position: absolute; top: -5px; left: calc(50% - 5px); width: 10px; height: 10px; border-radius: 50%; background: white; box-shadow: 0 0 0 5px #ffffff26 }
+.landing .stars .up::before { top: auto; bottom: -5px }
 .landing .night h2 { margin-bottom: 32px; text-align: center }
-.landing .night .waitlist { margin-inline: auto; text-align: center }
-.landing footer { display: flex; justify-content: space-between; align-items: center; gap: 24px; margin-top: auto; padding-block: 28px; font-size: 17px }
+.landing .night .start { margin-inline: auto; text-align: center }
+/* Sits outside main so it carries the contentinfo landmark, and paints the night's last colour so the seam is invisible. */
+.landing footer { background: #2c57a6; color: var(--chalk) }
+.landing footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 24px; padding-block: 28px; font-size: 17px }
 .landing footer nav { display: flex; flex-wrap: wrap; gap: 8px 32px }
+.landing footer small { color: #dbe7fb }
 
 @media(max-width: 1200px) {
   .landing .hero { --scene: max(clamp(300px,88vw,340px),min(56vw,520px)); min-height: 0; background: linear-gradient(#b9d1f6,#dfeafc 46%,#fff0d6 68%) }
@@ -142,7 +158,7 @@
   .landing .hero .scene { right: calc(var(--scene) * -.255) }
   .landing .air text { font-size: 42px }
   .landing .lesson { display: grid; gap: 20px; width: 100%; padding: 4px 24px 40px; background: var(--navy); scroll-margin-top: 50svh }
-  .landing .lesson p { min-height: 6em }
+  .landing .lesson p { min-height: 8em }
   .landing .dock { justify-self: start }
 }
 /* Wide enough that the summit can rise beside the form instead of below it. */
@@ -150,9 +166,14 @@
 @media(max-width: 900px) {
   .landing .tour ol { grid-template-columns: 1fr 1fr }
 }
+/* Below this width six labels collide, so the sky keeps three, each on its own spot. */
+@media(max-width: 960px) {
+  .landing .stars svg,.landing .stars span:not(.sm) { display: none }
+  .landing .stars .sm { left: var(--mx); top: var(--my); translate: -50% }
+  .landing .stars .sm.up { translate: -50% -100% }
+}
 @media(max-width: 640px) {
-  .landing .waitlist > .button { width: 100% }
-  .landing .button { width: 100% }
+  .landing .start > .button { width: 100% }
   .landing .answers { grid-template-columns: 1fr; gap: 12px }
   .landing .answers button { flex-direction: row; gap: 20px; padding: 20px 24px; font-size: 18px; text-align: left; border-radius: 32px }
   .landing .sketch { flex: none; width: 112px; stroke-width: 4 }
@@ -163,16 +184,12 @@
   .landing .tour ol { grid-template-columns: 1fr; gap: 4px; margin-bottom: 28px }
   .landing .tour li button { padding: 10px 0 }
   .landing .tour li strong { margin: 0 }
-  .landing .tour li [aria-pressed=true] strong { color: var(--m-blue) }
-  .landing .tour li [aria-pressed=false] span { display: none }
-  /* Crop to the part that matters instead of shrinking the whole window. Tap to see all of it. */
+  .landing .tour li [aria-current] strong { color: var(--m-blue) }
+  /* The closed steps keep their text for screen readers, so each button's name never changes. */
+  .landing .tour li button:not([aria-current]) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
   .landing .night { min-height: 860px }
   .landing .stars { height: 250px; font-size: 16px }
-  .landing .stars svg,.landing .stars span:nth-of-type(odd) { display: none }
-  .landing .stars span:nth-of-type(2) { left: 32% !important; top: 24% !important }
-  .landing .stars span:nth-of-type(4) { left: 66% !important; top: 50% !important }
-  .landing .stars span:nth-of-type(6) { left: 30% !important; top: 76% !important }
-  .landing footer { flex-direction: column; align-items: start }
+  .landing footer .wrap { flex-direction: column; align-items: start }
   .landing footer nav a { padding-block: 10px }
 }
 
@@ -192,10 +209,14 @@
   .landing .peaks,.landing .air { --far: .8; --from: 15% }
   .landing .hero .sun { animation: lp-sunrise 2.4s var(--ease) .2s backwards }
 
-  /* The lesson draws itself, one pocket of air after another */
+  /* The lesson draws itself on load, one pocket of air after another.
+     The .now copy of each rule swaps the animation name, which restarts that one pocket when its step comes up. */
   .landing .air :is(path,.pocket) { stroke-dasharray: 1 2; animation: lp-ink .7s cubic-bezier(.5,0,.2,1) backwards; animation-delay: calc(var(--i) * .5s) }
   .landing .air .pocket { animation: lp-ink .7s cubic-bezier(.5,0,.2,1) backwards,lp-fill .5s backwards; animation-delay: calc(var(--i) * .5s + .25s) }
   .landing .air :is(text,.molecule) { animation: lp-fade .4s backwards; animation-delay: calc(var(--i) * .5s + .6s) }
+  .landing .air .now :is(path,.pocket) { animation-name: lp-ink-now; animation-delay: 0s }
+  .landing .air .now .pocket { animation-name: lp-ink-now,lp-fill-now; animation-delay: 0s,.25s }
+  .landing .air .now :is(text,.molecule) { animation-name: lp-fade-now; animation-delay: .15s }
   .landing .lesson p { animation: lp-fade .4s }
 
   .landing .pick-ring rect { transition: stroke-dashoffset .6s cubic-bezier(.5,0,.2,1) }
@@ -208,4 +229,7 @@
   @keyframes lp-ink { from { stroke-dashoffset: 1.1 } }
   @keyframes lp-fill { from { fill: #fff0 } }
   @keyframes lp-fade { from { opacity: 0 } }
+  @keyframes lp-ink-now { from { stroke-dashoffset: 1.1 } }
+  @keyframes lp-fill-now { from { fill: #fff0 } }
+  @keyframes lp-fade-now { from { opacity: 0 } }
 }
