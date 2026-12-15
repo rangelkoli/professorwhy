@@ -14,10 +14,11 @@ export const metadata: Metadata = {
   title: { absolute: "professorwhy — Ask why. See it drawn." },
   description:
     "professorwhy explains your question step by step on a whiteboard, then quizzes you on what stuck.",
-  alternates: { canonical: "/" },
+  // A relative canonical or og:url is invalid, so both appear only once the site's origin is known.
+  ...(process.env.NEXT_PUBLIC_SITE_URL && { alternates: { canonical: "/" } }),
   openGraph: {
     type: "website",
-    url: "/",
+    ...(process.env.NEXT_PUBLIC_SITE_URL && { url: "/" }),
     siteName: "professorwhy",
     title: "professorwhy — Ask why. See it drawn.",
     description:
