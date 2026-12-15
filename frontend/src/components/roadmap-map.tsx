@@ -1,7 +1,24 @@
+"use client";
+
+import {
+  Background,
+  BackgroundVariant,
+  Controls,
+  Handle,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  useNodesState,
+  useReactFlow,
+  type Edge,
+  type EdgeProps,
+  type Node,
+  type NodeProps,
+} from "@xyflow/react";
 import { Check, Network } from "lucide-react";
 import Link from "next/link";
+import { memo, useEffect, useRef } from "react";
 
-import { GraphCanvas, type CanvasNode } from "@/components/graph-canvas";
 import { layered, place, roadmapGraph } from "@/lib/graph";
 import type { Project, Topic, TopicStatus } from "@/lib/projects";
 
@@ -121,6 +138,129 @@ function TopicNode({
   );
 }
 
+type TopicData = {
+  projectId: string;
+  topic: Topic;
+  status: TopicStatus;
+  buildsOn: number[];
+};
+type TopicFlowNode = Node<TopicData, "topic">;
+type RoadmapEdgeData = { tone?: "done"; insetStart?: number; insetEnd?: number };
+type RoadmapFlowEdge = Edge<RoadmapEdgeData, "roadmap">;
+
+const TopicFlow = memo(function TopicFlow({ data }: NodeProps<TopicFlowNode>) {
+  return (
+    <div className="h-full w-full">
+      <Handle type="target" position={Position.Top} isConnectable={false} className="opacity-0!" />
+      <TopicNode
+        projectId={data.projectId}
+        topic={data.topic}
+        status={data.status}
+        buildsOn={data.buildsOn}
+      />
+      <Handle type="source" position={Position.Bottom} isConnectable={false} className="opacity-0!" />
+    </div>
+  );
+});
+
+const RoadmapEdge = memo(function RoadmapEdge({
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+  data,
+}: EdgeProps<RoadmapFlowEdge>) {
+  const sx = sourceX;
+  const sy = sourceY + (data?.insetStart ?? 0);
+  const tx = targetX;
+  const ty = targetY - (data?.insetEnd ?? 0);
+  const vertical = ty > sy;
+  const cx = vertical ? tx : (sx + tx) / 2;
+  const cy = vertical ? (sy + ty) / 2 : ty;
+  const path = vertical
+    ? `M ${sx} ${sy} C ${sx} ${cy} ${cx} ${cy} ${tx} ${ty}`
+    : `M ${sx} ${sy} C ${cx} ${sy} ${cx} ${ty} ${tx} ${ty}`;
+  const angle = Math.atan2(ty - cy, tx - cx);
+  const backX = tx - 6 * Math.cos(angle);
+  const backY = ty - 6 * Math.sin(angle);
+  const wingX = 3 * Math.sin(angle);
+  const wingY = -3 * Math.cos(angle);
+  const arrow = `${tx},${ty} ${backX + wingX},${backY + wingY} ${backX - wingX},${backY - wingY}`;
+  const done = data?.tone === "done";
+  return (
+    <g style={{ pointerEvents: "none" }}>
+      <path
+        d={path}
+        fill="none"
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className={done ? "stroke-emerald-600/70" : "stroke-foreground/30"}
+      />
+      <polygon points={arrow} className={done ? "fill-emerald-600/70" : "fill-foreground/40"} />
+    </g>
+  );
+});
+
+const nodeTypes = { topic: TopicFlow };
+const edgeTypes = { roadmap: RoadmapEdge };
+
+function RoadmapCanvas({
+  nodes: initialNodes,
+  edges,
+  focusId,
+}: {
+  nodes: TopicFlowNode[];
+  edges: RoadmapFlowEdge[];
+  focusId?: string;
+}) {
+  const [nodes, , onNodesChange] = useNodesState(initialNodes);
+  const flow = useReactFlow();
+  const container = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = container.current;
+    const focus = initialNodes.find((node) => node.id === focusId) ?? initialNodes[0];
+    if (!element || !focus) return;
+    const scale = 0.85;
+    void flow.setViewport(
+      {
+        x: element.clientWidth / 2 - (focus.position.x + NODE.w / 2) * scale,
+        y: 24 - focus.position.y * scale,
+        zoom: scale,
+      },
+      { duration: 0 },
+    );
+    // ponytail: initial framing only; resize keeps the user's pan and zoom.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <div ref={container} className="h-[70dvh] max-h-[760px] min-h-96 w-full overflow-hidden rounded-xl border border-border">
+      <ReactFlow
+        nodes={nodes}
+        edges={edges}
+        onNodesChange={onNodesChange}
+        nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
+        minZoom={0.2}
+        maxZoom={1.5}
+        fitViewOptions={{ padding: 0.15 }}
+        panOnScroll
+        zoomOnScroll={false}
+        zoomOnPinch
+        zoomOnDoubleClick={false}
+        panActivationKeyCode={null}
+        nodesConnectable={false}
+        nodesFocusable={false}
+        edgesFocusable={false}
+        elementsSelectable={false}
+      >
+        <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--color-border)" />
+        <Controls showInteractive={false} position="top-right" />
+      </ReactFlow>
+    </div>
+  );
+}
+
 export function RoadmapMap({ project }: { project: Project }) {
   const { ids, edges } = roadmapGraph(project.topics);
   const layout = layered(ids, edges);
@@ -170,47 +310,43 @@ export function RoadmapMap({ project }: { project: Project }) {
   }
 
   const positions = new Map(placed.nodes.map((node) => [node.id, node]));
-  const nodes: CanvasNode[] = project.topics.flatMap((topic) => {
+  const nodes: TopicFlowNode[] = project.topics.flatMap((topic) => {
     const pos = positions.get(topic.id);
     if (!pos) return [];
     return [
       {
         id: topic.id,
-        x: pos.x + PAD_X,
-        y: pos.y + PAD_Y,
-        w: NODE.w,
-        h: NODE.h,
-        content: (
-          <TopicNode
-            projectId={project.id}
-            topic={topic}
-            status={statusOf(topic.id)}
-            buildsOn={buildsOnOf(topic)}
-          />
-        ),
+        type: "topic",
+        position: { x: pos.x + PAD_X, y: pos.y + PAD_Y },
+        width: NODE.w,
+        height: NODE.h,
+        data: {
+          projectId: project.id,
+          topic,
+          status: statusOf(topic.id),
+          buildsOn: buildsOnOf(topic),
+        },
       },
     ];
   });
 
-  const canvasEdges = edges.map((edge) => ({
-    ...edge,
-    tone: byId.get(edge.from)?.status === "done" ? ("done" as const) : undefined,
-    insetStart: edge.from === current?.id ? 8 : undefined,
-    insetEnd: edge.to === current?.id ? 8 : undefined,
+  const canvasEdges: RoadmapFlowEdge[] = edges.map((edge) => ({
+    id: `${edge.from}-${edge.to}`,
+    source: edge.from,
+    target: edge.to,
+    type: "roadmap",
+    data: {
+      tone: byId.get(edge.from)?.status === "done" ? "done" : undefined,
+      insetStart: edge.from === current?.id ? 8 : undefined,
+      insetEnd: edge.to === current?.id ? 8 : undefined,
+    },
   }));
 
+  const signature = project.topics.map((topic) => `${topic.id}:${topic.status}`).join(",");
+
   return (
-    <div className="@container">
-      <div className="rounded-xl bg-[radial-gradient(var(--color-border)_1px,transparent_1px)] [background-size:20px_20px]">
-        <GraphCanvas
-          width={placed.width + PAD_X * 2}
-          height={placed.height + PAD_Y + 16}
-          nodes={nodes}
-          edges={canvasEdges}
-          idPrefix="roadmap"
-          scrollHint
-        />
-      </div>
-    </div>
+    <ReactFlowProvider key={signature}>
+      <RoadmapCanvas nodes={nodes} edges={canvasEdges} focusId={current?.id} />
+    </ReactFlowProvider>
   );
 }
