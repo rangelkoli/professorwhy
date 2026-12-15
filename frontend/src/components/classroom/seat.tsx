@@ -42,7 +42,10 @@ export function Seat({ student }: { student: Classmate }) {
       <rect x="90" y="120" width="80" height="10" rx="5" fill="#b5814c" opacity="0.7" />
 
       {/* body */}
-      <g className={raised ? "classroom-breathe" : undefined}>
+      <g
+        className="classroom-breathe"
+        style={{ animationDelay: student.id === "theo" ? "-2.4s" : student.id === "priya" ? "-4.8s" : "-1.2s" }}
+      >
         <path
           d="M80,212 C80,170 96,151 112,148 L148,148 C164,151 180,170 180,212 Z"
           fill={look.shirt}
@@ -99,6 +102,8 @@ export function Seat({ student }: { student: Classmate }) {
         <g className="classroom-eyes">
           <ellipse cx="117" cy="102" rx="3.4" ry="4.4" fill={INK} />
           <ellipse cx="143" cy="102" rx="3.4" ry="4.4" fill={INK} />
+          <circle cx="118.2" cy="100.4" r="1.1" fill="#fff" opacity="0.9" />
+          <circle cx="144.2" cy="100.4" r="1.1" fill="#fff" opacity="0.9" />
         </g>
         <path d="M112,92 Q117,89 122,92" fill="none" stroke={look.hair} strokeWidth="2" strokeLinecap="round" opacity="0.85" />
         <path d="M138,92 Q143,89 148,92" fill="none" stroke={look.hair} strokeWidth="2" strokeLinecap="round" opacity="0.85" />
@@ -125,6 +130,13 @@ export function Seat({ student }: { student: Classmate }) {
           {[201, 205, 209].map((y) => (
             <path key={y} d={`M178,${y} L232,${y - 1}`} stroke="#a9bdd2" strokeWidth="1.2" strokeLinecap="round" />
           ))}
+        </g>
+      )}
+      {!writing && (
+        <g transform="rotate(-3 124 204)">
+          <rect x="104" y="202" width="32" height="5" rx="2.5" fill="#e9c46a" />
+          <path d="M104,202 l-8,2.5 8,2.5 Z" fill="#e9d6b8" />
+          <rect x="130" y="202" width="6" height="5" rx="2.5" fill="#c0553f" />
         </g>
       )}
 
@@ -165,9 +177,11 @@ export function Seat({ student }: { student: Classmate }) {
       <path d="M18,238 C80,241 180,241 242,238" fill="none" stroke="#000" strokeWidth="1" opacity="0.06" />
       <path d="M18,276 C90,279 170,279 242,276" fill="none" stroke="#000" strokeWidth="1" opacity="0.05" />
       <g className="max-sm:hidden">
+      <rect x="76" y="241" width="108" height="30" rx="6" fill="#fffdf6" stroke={look.shirt} strokeOpacity="0.55" />
       <rect x="76" y="240" width="108" height="30" rx="6" fill="#fffdf6" stroke="#e7dcc9" />
+      <circle cx="93" cy="255" r="3" fill={look.shirt} />
       <text
-        x="130"
+        x="136"
         y="259"
         textAnchor="middle"
         fontSize="11"
