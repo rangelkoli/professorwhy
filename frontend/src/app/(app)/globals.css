@@ -209,6 +209,38 @@
   min-width: 0;
 }
 
+.scene-replay {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--background) 82%, transparent);
+  color: var(--muted-foreground);
+  opacity: 0.65;
+  transition: opacity 150ms ease-out, color 150ms ease-out;
+}
+.scene-replay:hover {
+  opacity: 1;
+  color: var(--foreground);
+}
+.scene-replay:focus-visible {
+  opacity: 1;
+  color: var(--foreground);
+  outline: 2px solid var(--marker-blue);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .scene-replay {
+    display: none;
+  }
+}
+
 .board-number {
   display: block;
   margin-bottom: 2px;
@@ -479,11 +511,6 @@
     clip-path: inset(-10px -20px -10px -20px);
   }
 }
-@keyframes board-appear {
-  from {
-    opacity: 0;
-  }
-}
 @keyframes board-stroke {
   from {
     stroke-dashoffset: 1;
@@ -496,13 +523,28 @@
   .board-choice-mark path {
     animation: board-stroke 280ms ease-out both;
   }
-  .whiteboard {
-    animation: board-appear 240ms ease-out;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .board-card {
     transition: none;
+  }
+}
+
+/* Switching lessons crossfades the old and new board. The root stays still so the sidebar doesn't fade. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-old(lesson),
+::view-transition-new(lesson) {
+  animation-duration: 240ms;
+  animation-timing-function: ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(lesson),
+  ::view-transition-new(lesson) {
+    animation: none;
   }
 }
 

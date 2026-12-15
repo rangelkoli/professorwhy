@@ -18,17 +18,41 @@ export function Motion() {
       seen.disconnect()
       return
     }
-    const onScroll = () => scrollY < 1400 && scene.style.setProperty("--scroll", String(scrollY))
+    let frame = 0
+    let pageScroll = scrollY
+    let scrollYValue = -1
+    let pointerX = 0
+    let pointerY = 0
+    const paint = () => {
+      frame = 0
+      if (scrollYValue >= 0) {
+        scene.style.setProperty("--scroll", String(scrollYValue))
+        scrollYValue = -1
+      }
+      scene.style.setProperty("--px", String(pointerX))
+      scene.style.setProperty("--py", String(pointerY))
+    }
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(paint)
+    }
+    const onScroll = () => {
+      pageScroll = scrollY
+      if (pageScroll > 1400) return
+      scrollYValue = pageScroll
+      schedule()
+    }
     // --px and --py run from -0.5 at the left and top edges of the window to 0.5 at the right and bottom.
     const onPointer = (event: PointerEvent) => {
-      if (event.pointerType !== "mouse" || scrollY > 1400) return
-      scene.style.setProperty("--px", String(event.clientX / innerWidth - .5))
-      scene.style.setProperty("--py", String(event.clientY / innerHeight - .5))
+      if (event.pointerType !== "mouse" || pageScroll > 1400) return
+      pointerX = event.clientX / innerWidth - .5
+      pointerY = event.clientY / innerHeight - .5
+      schedule()
     }
     addEventListener("scroll", onScroll, { passive: true })
     addEventListener("pointermove", onPointer, { passive: true })
     return () => {
       seen.disconnect()
+      cancelAnimationFrame(frame)
       removeEventListener("scroll", onScroll)
       removeEventListener("pointermove", onPointer)
     }

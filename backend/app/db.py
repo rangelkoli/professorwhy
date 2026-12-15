@@ -101,6 +101,10 @@ async def migrate():
             ADD COLUMN IF NOT EXISTS logo text
             """)
         await conn.execute("""
+            ALTER TABLE projects
+            ADD COLUMN IF NOT EXISTS depth text NOT NULL DEFAULT 'standard'
+            """)
+        await conn.execute("""
             CREATE INDEX IF NOT EXISTS projects_user_id_id_idx
             ON projects (user_id, id)
             """)
@@ -122,26 +126,38 @@ async def history(user_id: str) -> list[dict]:
 async def projects(user_id: str) -> list[dict]:
     async with database() as conn:
         rows = await conn.execute(
-            "SELECT id, title, goal, roadmap, logo FROM projects WHERE user_id = %s ORDER BY id",
+            "SELECT id, title, goal, roadmap, logo, depth FROM projects WHERE user_id = %s ORDER BY id",
             (user_id,),
         )
         return [
-            {"id": str(row[0]), "title": row[1], "goal": row[2], "topics": row[3], "logo": row[4]}
+            {
+                "id": str(row[0]),
+                "title": row[1],
+                "goal": row[2],
+                "topics": row[3],
+                "logo": row[4],
+                "depth": row[5],
+            }
             for row in await rows.fetchall()
         ]
 
 
 async def add_project(
-    user_id: str, title: str, goal: str, roadmap: list[dict], diagnostic: dict
+    user_id: str,
+    title: str,
+    goal: str,
+    roadmap: list[dict],
+    diagnostic: dict,
+    depth: str = "standard",
 ) -> int:
     """Always inserts: a user can hold several projects with the same title."""
     async with database() as conn:
         inserted = await conn.execute(
             """
-            INSERT INTO projects (user_id, title, goal, roadmap, diagnostic)
-            VALUES (%s, %s, %s, %s, %s) RETURNING id
+            INSERT INTO projects (user_id, title, goal, roadmap, diagnostic, depth)
+            VALUES (%s, %s, %s, %s, %s, %s) RETURNING id
             """,
-            (user_id, title, goal, Jsonb(roadmap), Jsonb(diagnostic)),
+            (user_id, title, goal, Jsonb(roadmap), Jsonb(diagnostic), depth),
         )
         project_id, = await inserted.fetchone()
         return project_id
@@ -150,7 +166,7 @@ async def add_project(
 async def project(user_id: str, project_id: int) -> dict | None:
     async with database() as conn:
         rows = await conn.execute(
-            "SELECT id, title, goal, roadmap, logo FROM projects WHERE user_id = %s AND id = %s",
+            "SELECT id, title, goal, roadmap, logo, depth FROM projects WHERE user_id = %s AND id = %s",
             (user_id, project_id),
         )
         row = await rows.fetchone()
@@ -162,6 +178,7 @@ async def project(user_id: str, project_id: int) -> dict | None:
             "goal": row[2],
             "topics": row[3],
             "logo": row[4],
+            "depth": row[5],
         }
 
 
@@ -187,11 +204,37 @@ async def topic_ids(user_id: str, project_id: int) -> list[str] | None:
         return row and [topic.get("id") for topic in row[0]]
 
 
+async def complete_topic(user_id: str, project_id: int, topic_id: str) -> list[dict] | None:
+    """The roadmap after marking the topic done, or None when the project or topic is missing."""
+    async with database() as conn, conn.transaction():
+        rows = await conn.execute(
+            "SELECT roadmap FROM projects WHERE user_id = %s AND id = %s FOR UPDATE",
+            (user_id, project_id),
+        )
+        row = await rows.fetchone()
+        if row is None:
+            return None
+        roadmap = [dict(topic) for topic in row[0]]
+        target = next((topic for topic in roadmap if topic.get("id") == topic_id), None)
+        if target is None:
+            return None
+        target["status"] = "done"
+        if not any(topic.get("status") == "current" for topic in roadmap):
+            upcoming = next((topic for topic in roadmap if topic.get("status") != "done"), None)
+            if upcoming is not None:
+                upcoming["status"] = "current"
+        await conn.execute(
+            "UPDATE projects SET roadmap = %s WHERE user_id = %s AND id = %s",
+            (Jsonb(roadmap), user_id, project_id),
+        )
+        return roadmap
+
+
 async def course(user_id: str, project_id: int) -> dict | None:
     async with database() as conn:
         rows = await conn.execute(
             """
-            SELECT roadmap, graphs, ARRAY(SELECT jsonb_object_keys(lessons))
+            SELECT roadmap, graphs, ARRAY(SELECT jsonb_object_keys(lessons)), depth
             FROM projects WHERE user_id = %s AND id = %s
             """,
             (user_id, project_id),
@@ -199,7 +242,20 @@ async def course(user_id: str, project_id: int) -> dict | None:
         row = await rows.fetchone()
         if row is None:
             return None
-        return {"topics": row[0], "graphs": row[1], "taught": row[2]}
+        return {"topics": row[0], "graphs": row[1], "taught": row[2], "depth": row[3]}
+
+
+async def all_lessons() -> list[tuple[str, int, str, dict]]:
+    """Every stored lesson as (user_id, project_id, topic_id, lesson)."""
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            SELECT projects.user_id, projects.id, lessons.key, lessons.value
+            FROM projects, jsonb_each(projects.lessons) AS lessons(key, value)
+            ORDER BY projects.id, lessons.key
+            """
+        )
+        return [tuple(row) for row in await rows.fetchall()]
 
 
 async def read_lesson(user_id: str, project_id: int, topic_id: str) -> dict | None:
@@ -292,30 +348,50 @@ def messages_from_turns(turns) -> list[dict]:
 
 async def start_turn(user_id: str, prompt: str, attachments: list[dict]) -> tuple[int, list[dict]]:
     async with database() as conn:
-        inserted = await conn.execute(
-            "INSERT INTO chat_turns (user_id, prompt, attachments) VALUES (%s, %s, %s) RETURNING id",
-            (user_id, prompt, Jsonb(attachments)),
-        )
-        turn_id, = await inserted.fetchone()
-        completed = await conn.execute(
+        rows = await conn.execute(
             """
-            SELECT prompt, reply, attachments FROM chat_turns
-            WHERE user_id = %s AND id < %s AND reply IS NOT NULL ORDER BY id
+            WITH inserted AS (
+                INSERT INTO chat_turns (user_id, prompt, attachments)
+                VALUES (%s, %s, %s)
+                RETURNING id
+            )
+            SELECT inserted.id, turns.prompt, turns.reply, turns.attachments
+            FROM inserted
+            LEFT JOIN chat_turns AS turns
+              ON turns.user_id = %s AND turns.id < inserted.id AND turns.reply IS NOT NULL
+            ORDER BY turns.id
             """,
-            (user_id, turn_id),
+            (user_id, prompt, Jsonb(attachments), user_id),
         )
-        messages = messages_from_turns(await completed.fetchall())
+        records = await rows.fetchall()
+    turn_id = records[0][0]
+    messages = messages_from_turns(
+        [record[1:] for record in records if record[1] is not None]
+    )
     messages.append({"role": "user", "content": prompt, "attachments": attachments})
     return turn_id, messages
 
 
 async def finish_turn(user_id: str, turn_id: int, reply: str) -> list[dict]:
     async with database() as conn:
-        await conn.execute(
-            "UPDATE chat_turns SET reply = %s WHERE user_id = %s AND id = %s",
-            (reply, user_id, turn_id),
+        rows = await conn.execute(
+            """
+            WITH updated AS (
+                UPDATE chat_turns SET reply = %s
+                WHERE user_id = %s AND id = %s
+                RETURNING id, prompt, reply, attachments
+            )
+            SELECT prompt, reply, attachments FROM (
+                SELECT id, prompt, reply, attachments FROM updated
+                UNION ALL
+                SELECT id, prompt, reply, attachments FROM chat_turns
+                WHERE user_id = %s AND id <> %s
+            ) AS turns
+            ORDER BY id
+            """,
+            (reply, user_id, turn_id, user_id, turn_id),
         )
-        return await read_history(conn, user_id)
+        return messages_from_turns(await rows.fetchall())
 
 
 if __name__ == "__main__":

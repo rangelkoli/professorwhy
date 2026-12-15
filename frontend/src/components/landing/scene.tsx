@@ -9,7 +9,7 @@ export function Scene({ children, eager, sizes }: { children?: ReactNode; eager?
   return (
     <div className="landscape">
       <div className="scene">
-        <img className="sun" src="/sun.webp" alt="" />
+        <img className="sun" src="/sun.webp" alt="" width={340} height={340} decoding="async" />
         {LAYERS.map(layer => (
           <Image
             key={layer}

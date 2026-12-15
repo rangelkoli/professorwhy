@@ -3,10 +3,19 @@ import json
 import os
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from agent.graph import (
+    DEEP_LESSON_PROMPT,
+    GRAPH_PROMPT,
+    LESSON_PROMPT,
+    ROADMAP_PROMPT,
+    _graph_messages,
+    _lesson_messages,
+)
 from app import db, main, seed
 from app.auth import require_auth
 
@@ -299,6 +308,10 @@ def diagnostic(**overrides):
         pytest.param({"diagnostic": diagnostic(strands=diagnostic()["strands"] * 11)}, id="11 strands"),
         pytest.param({"diagnostic": [answered()]}, id="a list"),
         pytest.param({"goal": "g" * 501}, id="over-long goal"),
+        pytest.param(
+            {"roadmap": [{"id": f"t{i}", "title": f"T{i}"} for i in range(501)]},
+            id="501 roadmap topics",
+        ),
     ],
 )
 def test_projects_validate_before_touching_the_database(monkeypatch, bad):
@@ -381,8 +394,12 @@ STEP_1_PRIOR = [
 
 
 def scene(leaves=2, edges=1):
-    nodes = [{"t": "node", "id": f"n{i}", "label": f"Node {i}"} for i in range(leaves)]
+    nodes = [
+        {"t": "node", "id": f"n{i}", "label": f"Node {i}", "motion": {"kind": "pulse", "period": 1.0}}
+        for i in range(leaves)
+    ]
     return {
+        "title": "A cached answer",
         "root": {"t": "row", "kids": [nodes[0], {"t": "column", "kids": nodes[1:]}]},
         "edges": [{"from": "n0", "to": "n1"}] * edges,
     }
@@ -402,7 +419,7 @@ def lesson(parts=4, checks=2, **overrides):
         "misconception": "A resolver keeps an answer for as long as it is running.",
         "parts": [
             {"prose": "An answer arrives with a lifetime attached.", "scene": scene()},
-            *[{"prose": f"Idea {i}."} for i in range(parts - 2)],
+            *[{"prose": f"Idea {i}.", "scene": scene()} for i in range(parts - 2)],
             {"prose": "When the lifetime ends the answer is dropped.", "teachBack": "Explain a TTL in your own words."},
         ],
         "check": [check(question=f"Question {i}?") for i in range(checks)],
@@ -428,9 +445,14 @@ EVERY_KIND = {
             ]},
             {"t": "ring", "r": 60.0, "kids": [
                 {"t": "node", "id": "c", "label": "Cache", "motion": {"kind": "pulse", "period": 1.0}},
+                {"t": "dot", "id": "d", "motion": [
+                    {"kind": "pulse", "period": 1.0, "at": 0.5, "dur": 1.0},
+                    {"kind": "along", "from": "c", "to": "d", "dur": 0.5, "at": 1.0},
+                ]},
             ]},
             {"t": "overlay", "kids": [{"t": "text", "text": "TTL", "at": [10.0, 20.0], "small": True}]},
-            {"t": "chart", "w": 120.0, "h": 80.0, "at": [60.0, 40.0], "data": [{"label": "hits", "value": 3.0}]},
+            {"t": "chart", "w": 120.0, "h": 80.0, "at": [60.0, 40.0], "data": [{"label": "hits", "value": 3.0}],
+             "motion": {"kind": "grow", "at": 0.0, "dur": 2.0}},
             {"t": "shape", "shape": "line", "at": [0.0, 0.0], "to": [10.0, 10.0], "arrow": True, "weight": 2.0},
             {"t": "shape", "shape": "rect", "at": [0.0, 0.0], "w": 10.0, "h": 5.0, "rx": 2.0, "fill": True},
             {"t": "shape", "shape": "circle", "at": [5.0, 5.0], "r": 3.0, "dash": True, "alpha": 0.5},
@@ -439,14 +461,15 @@ EVERY_KIND = {
             {"t": "shape", "shape": "path", "d": "M 0 0 L 10 10", "step": 2},
         ],
     },
-    "edges": [{"from": "a", "to": "c", "label": "asks", "kind": "line", "curve": True, "step": 1}],
+    "edges": [{"from": "a", "to": "c", "label": "asks", "kind": "line", "curve": True, "step": 1,
+               "motion": {"kind": "draw", "dur": 1.5, "at": 0.25}}],
 }
 
 TREE = {
     "title": "A recursion",
     "root": {
         "t": "tree",
-        "node": {"t": "node", "id": "n", "label": "T(n)"},
+        "node": {"t": "node", "id": "n", "label": "T(n)", "motion": {"kind": "pulse", "period": 1.0}},
         "kids": [
             {
                 "t": "tree",
@@ -460,14 +483,40 @@ TREE = {
 }
 
 PLACED = {
+    "title": "Placed nodes",
     "root": {
         "t": "free", "w": 320, "h": 200,
         "kids": [
-            {"t": "node", "id": "a", "label": "Resolver", "at": [40.0, 100.0]},
+            {"t": "node", "id": "a", "label": "Resolver", "at": [40.0, 100.0],
+             "motion": {"kind": "pulse", "period": 1.0}},
             {"t": "dot", "id": "b", "at": [280.0, 100.0]},
         ],
     },
 }
+
+MULTI_STEP = {
+    "title": "Builds in two steps",
+    "root": {"t": "row", "kids": [
+        {"t": "node", "id": "a", "label": "A", "step": 0},
+        {"t": "node", "id": "b", "label": "B", "step": 1},
+    ]},
+}
+
+
+def without_scene():
+    reply = lesson()
+    reply["parts"][0].pop("scene")
+    return reply
+
+
+def untitled():
+    return drawn({key: value for key, value in scene().items() if key != "title"})
+
+
+def static_scene():
+    return drawn({"title": "Still", "root": {"t": "row", "step": 0, "kids": [
+        {"t": "node", "id": "a", "label": "A", "step": 0},
+    ]}})
 
 
 @pytest.mark.parametrize(
@@ -479,6 +528,7 @@ PLACED = {
         pytest.param(drawn(EVERY_KIND), id="every container, leaf, shape and motion"),
         pytest.param(drawn(PLACED), id="node and dot placed in free"),
         pytest.param(drawn(TREE), id="a tree of nodes"),
+        pytest.param(drawn(MULTI_STEP), id="a scene that builds in two steps"),
     ],
 )
 def test_lesson_round_trips_as_the_frontend_reads_it(reply):
@@ -652,6 +702,7 @@ def lessons(signed_in, monkeypatch, lesson_stores):
                 for (user, project, topic_id) in stored
                 if (user, project) == (user_id, project_id)
             ],
+            "depth": "standard",
         }
 
     async def read_lesson(user_id, project_id, topic_id):
@@ -705,8 +756,8 @@ def graphs(lessons, lesson_stores):
 def serve_lessons(monkeypatch, *replies):
     calls = []
 
-    async def lesson_turn(goal, topic, prior=None):
-        calls.append((goal, topic, prior))
+    async def lesson_turn(goal, topic, prior=None, depth="standard"):
+        calls.append((goal, topic, prior, depth))
         result = replies[min(len(calls), len(replies)) - 1]
         if isinstance(result, Exception):
             raise result
@@ -736,7 +787,7 @@ def test_lesson_is_drafted_once_then_served_from_the_project(lessons, monkeypatc
 
     res = post_lesson(goal=f"  {GOAL}  ", project_id="1")
     assert res.status_code == 200
-    assert calls == [(GOAL, TOPIC, STEP_1_PRIOR)]
+    assert calls == [(GOAL, TOPIC, STEP_1_PRIOR, "standard")]
     got = res.json()
     assert lessons == {("user", 1, "step-2"): got}
     assert {**got, "check": sent["check"]} == sent
@@ -803,7 +854,14 @@ def test_placed_node_and_dot_are_stored(lessons, monkeypatch):
         pytest.param(drawn(root({"t": "text", "text": "x", "at": [0, float("nan")]})), id="coordinate is not a number"),
         pytest.param(drawn(root({"t": "node", "id": "a", "label": "A", "tone": 6})), id="tone 6"),
         pytest.param(drawn(root({"t": "dot", "id": "a", "motion": {"kind": "along", "to": "b", "dur": 1}})), id="motion from nowhere"),
+        pytest.param(drawn(root({"t": "dot", "id": "a", "motion": {"kind": "draw", "at": -1}})), id="motion before zero"),
+        pytest.param(drawn(root({"t": "node", "id": "a", "label": "A", "motion": {"kind": "grow", "dur": 1}})), id="grow on a node"),
+        pytest.param(drawn({**scene(), "edges": [{"from": "n0", "to": "n1", "motion": {"kind": "along", "from": "n0", "to": "n1", "dur": 1}}]}), id="along on an edge"),
+        pytest.param(drawn(root({"t": "dot", "id": "a", "motion": {"kind": "along", "from": "a", "to": "missing", "dur": 1}})), id="along to a missing node"),
         pytest.param(drawn({**scene(), "edges": [{"to": "n1"}]}), id="edge from nowhere"),
+        pytest.param(without_scene(), id="teaching part without a scene"),
+        pytest.param(untitled(), id="scene without a title"),
+        pytest.param(static_scene(), id="scene with no motion and one step"),
         pytest.param(lesson(objective=" "), id="blank string"),
         pytest.param([GOAL, OBJECTIVE], id="not an object"),
         pytest.param(RuntimeError(f"{GOAL} {OBJECTIVE}"), id="call raises"),
@@ -850,8 +908,8 @@ def serve_streams(monkeypatch, *drafts):
     """Replace the streamed model call: hand out each draft in small pieces, raise the exceptions."""
     calls = []
 
-    async def lesson_turn_stream(goal, topic, prior=None):
-        calls.append((goal, topic, prior))
+    async def lesson_turn_stream(goal, topic, prior=None, depth="standard"):
+        calls.append((goal, topic, prior, depth))
         result = drafts[min(len(calls), len(drafts)) - 1]
         if isinstance(result, Exception):
             raise result
@@ -875,6 +933,8 @@ def read_events(text):
                 event = line.removeprefix("event:").strip()
             elif line.startswith("data:"):
                 data = json.loads(line.removeprefix("data:").strip())
+        if event == "message" and data is None:
+            continue
         events.append((event, data))
     return events
 
@@ -889,7 +949,7 @@ def test_lesson_streams_the_draft_then_the_stored_lesson(lessons, monkeypatch):
     assert res.headers["cache-control"] == "no-store"
 
     events = read_events(res.text)
-    assert calls == [(GOAL, TOPIC, STEP_1_PRIOR)]
+    assert calls == [(GOAL, TOPIC, STEP_1_PRIOR, "standard")]
     assert {event for event, _ in events[:-1]} == {"delta"}
     assert json.loads("".join(data["text"] for _, data in events[:-1])) == sent
 
@@ -959,12 +1019,12 @@ def test_lessons_pass_an_earlier_taught_graph_to_both_routes(lessons, graphs, mo
 
     calls = serve_lessons(monkeypatch, lesson())
     assert post_lesson().status_code == 200
-    assert calls == [(GOAL, TOPIC, expected)]
+    assert calls == [(GOAL, TOPIC, expected, "standard")]
 
     lessons.pop(("user", 1, "step-2"), None)
     calls = serve_streams(monkeypatch, lesson())
     assert read_events(post_lesson_stream().text)[-1][0] == "done"
-    assert calls == [(GOAL, TOPIC, expected)]
+    assert calls == [(GOAL, TOPIC, expected, "standard")]
 
 
 def test_a_lesson_with_suggestions_round_trips():
@@ -981,6 +1041,44 @@ def test_a_lesson_stored_before_suggestions_still_validates(lessons, monkeypatch
     events = read_events(post_lesson_stream().text)
     assert events == [("done", stored)]
     assert post_lesson().json() == stored
+    assert calls == []
+
+
+def test_a_teach_back_part_needs_no_scene():
+    parsed = main.usable_lesson(lesson(), "standard")
+    assert parsed.parts[-1].teachBack is not None
+    assert parsed.parts[-1].scene is None
+
+
+def test_a_scene_that_builds_in_two_steps_needs_no_motion():
+    reply = drawn(MULTI_STEP)
+    assert main.usable_lesson(reply, "standard").stored() == reply
+
+
+def test_a_motion_list_is_kept_when_stored():
+    reply = drawn(EVERY_KIND)
+    stored = main.usable_lesson(reply, "standard").stored()
+    assert stored == reply
+    dot = stored["parts"][0]["scene"]["root"]["kids"][1]["kids"][1]
+    assert [motion["kind"] for motion in dot["motion"]] == ["pulse", "along"]
+
+
+def test_a_lesson_stored_before_animated_scenes_still_validates(lessons, monkeypatch):
+    stored = {
+        "objective": OBJECTIVE,
+        "misconception": "A resolver keeps an answer for as long as it is running.",
+        "parts": [
+            {"prose": "An answer arrives with a lifetime attached."},
+            *[{"prose": f"Idea {i}."} for i in range(2)],
+            {"prose": "When the lifetime ends the answer is dropped.", "teachBack": "Explain a TTL in your own words."},
+        ],
+        "check": lesson()["check"],
+    }
+    lessons[("user", 1, "step-2")] = stored
+    calls = serve_streams(monkeypatch, lesson())
+    assert client.get("/api/projects/1/lessons/step-2").json() == stored
+    assert post_lesson().json() == stored
+    assert read_events(post_lesson_stream().text) == [("done", stored)]
     assert calls == []
 
 
@@ -1035,10 +1133,10 @@ def test_topic_graph_round_trips_with_from_alias():
             graph(
                 ideas=[
                     {"id": f"idea-{i}", "kind": "concept", "label": f"Idea {i}", "summary": "One idea."}
-                    for i in range(15)
+                    for i in range(31)
                 ]
             ),
-            id="15 ideas",
+            id="31 ideas",
         ),
         pytest.param(
             graph(
@@ -1356,6 +1454,7 @@ def test_chat_attachments(chat_users, monkeypatch):
 def test_projects_create_persist_and_isolate(chat_users, monkeypatch):
     user_id, other_user = chat_users
     monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
+    monkeypatch.setattr(main, "schedule_prefetch", lambda *args: None)
     roadmap = [
         {"id": "step-1", "title": "The core idea", "body": "Start here.", "status": "current"},
         {"id": "step-2", "title": "Check yourself", "body": "Quiz.", "status": "todo"},
@@ -1388,6 +1487,46 @@ def test_projects_create_persist_and_isolate(chat_users, monkeypatch):
     assert client.get("/api/projects").json() == {"projects": []}
 
 
+def test_complete_topic_requires_auth():
+    assert client.post("/api/projects/1/topics/step-1/complete").status_code == 401
+
+
+def test_complete_topic_route(signed_in, monkeypatch):
+    roadmap = [
+        {"id": "step-1", "title": "One", "body": "", "status": "current", "requires": []},
+        {"id": "step-2", "title": "Two", "body": "", "status": "todo", "requires": ["step-1"]},
+    ]
+    updated = [
+        {**roadmap[0], "status": "done"},
+        {**roadmap[1], "status": "current"},
+    ]
+    project = {"id": "1", "title": "Course", "goal": GOAL, "topics": updated, "logo": None}
+    calls = []
+
+    async def complete_topic(user_id, project_id, topic_id):
+        calls.append((user_id, project_id, topic_id))
+        return updated if (user_id, project_id, topic_id) == ("user", 1, "step-1") else None
+
+    async def topic_ids(user_id, project_id):
+        if (user_id, project_id) != ("user", 1):
+            return None
+        return ["step-1", "step-2"]
+
+    async def project_(user_id, project_id):
+        return project if (user_id, project_id) == ("user", 1) else None
+
+    monkeypatch.setattr(db, "complete_topic", complete_topic)
+    monkeypatch.setattr(db, "topic_ids", topic_ids)
+    monkeypatch.setattr(db, "project", project_)
+
+    res = client.post("/api/projects/1/topics/step-1/complete")
+    assert res.status_code == 200
+    assert res.json()["topics"] == updated
+    assert calls == [("user", 1, "step-1")]
+    assert client.post("/api/projects/1/topics/step-9/complete").status_code == 404
+    assert client.post("/api/projects/2/topics/step-1/complete").status_code == 404
+
+
 LOGO = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="#7251FA"/></svg>'
 
 
@@ -1404,6 +1543,7 @@ def test_usable_logo_keeps_a_safe_svg_and_drops_the_rest():
 def test_project_logo_is_drawn_once_and_kept(chat_users, monkeypatch):
     user_id, other_user = chat_users
     monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
+    monkeypatch.setattr(main, "schedule_prefetch", lambda *args: None)
     payload = {"title": "Bayes' theorem", "roadmap": [{"id": "step-1", "title": "The core idea"}]}
     project_id = client.post("/api/projects", json=payload).json()["id"]
 
@@ -1446,6 +1586,41 @@ def test_project_read_normalizes_legacy_roadmap_from_storage(chat_users, monkeyp
     assert [topic["requires"] for topic in project["topics"]] == [[], ["step-1"]]
 
 
+def test_complete_topic_persists_promotes_next_and_is_idempotent(chat_users, monkeypatch):
+    user_id, other_user = chat_users
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
+    monkeypatch.setattr(main, "schedule_prefetch", lambda *args: None)
+    roadmap = [
+        {"id": "step-1", "title": "One", "body": "Start.", "status": "current"},
+        {"id": "step-2", "title": "Two", "body": "Next.", "status": "todo"},
+        {"id": "step-3", "title": "Three", "body": "Last.", "status": "todo"},
+    ]
+    created = client.post(
+        "/api/projects", json={"title": "Course", "goal": GOAL, "roadmap": roadmap}
+    )
+    assert created.status_code == 200
+    project_id = created.json()["id"]
+
+    res = client.post(f"/api/projects/{project_id}/topics/step-1/complete")
+    assert res.status_code == 200
+    first = res.json()
+    assert [topic["status"] for topic in first["topics"]] == ["done", "current", "todo"]
+    assert first == client.get("/api/projects").json()["projects"][0]
+
+    again = client.post(f"/api/projects/{project_id}/topics/step-1/complete")
+    assert again.status_code == 200
+    assert again.json() == first
+
+    assert asyncio.run(db.complete_topic(user_id, int(project_id), "step-1")) == first["topics"]
+    assert asyncio.run(db.complete_topic(user_id, int(project_id), "step-9")) is None
+    assert asyncio.run(db.complete_topic(other_user, int(project_id), "step-1")) is None
+
+    assert client.post(f"/api/projects/{project_id}/topics/step-9/complete").status_code == 404
+    assert client.post("/api/projects/999999/topics/step-1/complete").status_code == 404
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": other_user})
+    assert client.post(f"/api/projects/{project_id}/topics/step-1/complete").status_code == 404
+
+
 def test_course_returns_roadmap_graphs_and_taught_keys(chat_users):
     user_id, other_user = chat_users
 
@@ -1461,6 +1636,7 @@ def test_course_returns_roadmap_graphs_and_taught_keys(chat_users):
             "topics": roadmap,
             "graphs": {"step-1": stored_graph},
             "taught": ["step-1"],
+            "depth": "standard",
         }
         assert await db.course(other_user, project_id) is None
         assert await db.course(user_id, project_id + 1_000_000) is None
@@ -1494,6 +1670,7 @@ def test_graph_is_kept_until_overwritten(chat_users):
 def test_project_diagnostic_round_trips(chat_users, monkeypatch):
     user_id, _ = chat_users
     monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
+    monkeypatch.setattr(main, "schedule_prefetch", lambda *args: None)
     payload = {"title": "Understand DNS", "roadmap": [{"id": "step-1", "title": "Names to numbers"}]}
 
     async def stored(created):
@@ -1544,3 +1721,1213 @@ def test_lesson_is_kept_until_overwritten(chat_users):
         assert await db.write_lesson(user_id, project_id + 1_000_000, "step-1", first) is None
 
     asyncio.run(run())
+
+
+def deep_sublesson(title="TTL", **overrides):
+    return {
+        "title": title,
+        "objective": OBJECTIVE,
+        "misconception": "A resolver keeps an answer for as long as it is running.",
+        "parts": lesson()["parts"],
+        "check": lesson()["check"],
+        **overrides,
+    }
+
+
+def deep_lesson(count=2, **overrides):
+    return {
+        "objective": OBJECTIVE,
+        "misconception": "A resolver keeps an answer for as long as it is running.",
+        "sublessons": [deep_sublesson(f"Sublesson {i}") for i in range(count)],
+        "next": ["What does a stale answer look like?", "How is a TTL chosen?"],
+        **overrides,
+    }
+
+
+def test_project_depth_defaults_standard_and_rejects_unknown(signed_in, monkeypatch):
+    bare = {"title": "Understand DNS", "roadmap": [{"id": "step-1", "title": "A"}]}
+    assert main.ProjectCreate.model_validate(bare).depth == "standard"
+    assert main.ProjectCreate.model_validate({**bare, "depth": "in_depth"}).depth == "in_depth"
+    assert main.Project.model_validate({"id": "1", "title": "Legacy", "topics": []}).depth == "standard"
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert client.post("/api/projects", json={**bare, "depth": "deep"}).status_code == 422
+
+
+def test_project_depth_round_trips(chat_users, monkeypatch):
+    user_id, _ = chat_users
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
+    monkeypatch.setattr(main, "schedule_prefetch", lambda *args: None)
+    payload = {
+        "title": "Deep DNS",
+        "goal": GOAL,
+        "roadmap": [{"id": "step-1", "title": "Names to numbers"}],
+        "depth": "in_depth",
+    }
+    created = client.post("/api/projects", json=payload)
+    assert created.status_code == 200
+    assert created.json()["depth"] == "in_depth"
+    project_id = int(created.json()["id"])
+    assert asyncio.run(db.project(user_id, project_id))["depth"] == "in_depth"
+    assert client.get("/api/projects").json()["projects"][0]["depth"] == "in_depth"
+    assert asyncio.run(db.course(user_id, project_id))["depth"] == "in_depth"
+    default = client.post(
+        "/api/projects", json={"title": "Standard DNS", "roadmap": [{"id": "step-1", "title": "A"}]}
+    )
+    assert default.json()["depth"] == "standard"
+
+
+EXPAND_INPUT = [
+    {"title": "Data Structures & Algorithms", "objective": "You will be able to choose a structure.", "known": False, "requires": []}
+]
+
+
+def expanded(known=(True, False, False), requires=None, froms=None):
+    return {
+        "roadmap": [
+            {
+                "title": f"Lesson {i}",
+                "objective": f"You will be able to do {i}.",
+                "known": is_known,
+                "requires": requires[i] if requires is not None else ([] if i == 0 else [i - 1]),
+                "from": froms[i] if froms is not None else 0,
+            }
+            for i, is_known in enumerate(known)
+        ]
+    }
+
+
+def serve_roadmaps(monkeypatch, *replies):
+    calls = []
+
+    async def expand_roadmap(goal, roadmap):
+        calls.append((goal, roadmap))
+        result = replies[min(len(calls), len(replies)) - 1]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(main, "expand_roadmap", expand_roadmap)
+    return calls
+
+
+def post_expand(roadmap=None, **body):
+    return client.post(
+        "/api/roadmap/expand",
+        json={"goal": GOAL, "roadmap": EXPAND_INPUT if roadmap is None else roadmap, **body},
+    )
+
+
+def test_roadmap_expand_requires_auth():
+    assert post_expand().status_code == 401
+
+
+def test_roadmap_expand_returns_the_expanded_roadmap(signed_in, monkeypatch):
+    calls = serve_roadmaps(monkeypatch, expanded())
+    res = post_expand(goal=f"  {GOAL}  ")
+    assert res.status_code == 200
+    assert calls == [(GOAL, EXPAND_INPUT)]
+    expected = expanded()
+    for topic in expected["roadmap"]:
+        topic.pop("from")
+        topic["known"] = False
+    assert res.json() == expected
+    assert "all its lessons have \"known\": true" in ROADMAP_PROMPT
+    assert "no cap on the number of lessons" in ROADMAP_PROMPT
+    assert "\"from\": 0" in ROADMAP_PROMPT
+
+
+def test_roadmap_expand_sanitizes_requires_and_derives_known(signed_in, monkeypatch):
+    reply = expanded(known=(True, True, False), requires=[[], [0, 0], [2]])
+    serve_roadmaps(monkeypatch, reply)
+    res = post_expand()
+    assert res.status_code == 200
+    assert [topic["requires"] for topic in res.json()["roadmap"]] == [[], [0], [1]]
+    assert [topic["known"] for topic in res.json()["roadmap"]] == [False, False, False]
+    reply = expanded(known=(False, False), requires=[[], []])
+    serve_roadmaps(monkeypatch, reply)
+    assert [topic["requires"] for topic in post_expand().json()["roadmap"]] == [[], []]
+
+
+def test_roadmap_expand_retries_an_unusable_reply_once(signed_in, monkeypatch, caplog):
+    calls = serve_roadmaps(monkeypatch, {"roadmap": []})
+    res = post_expand()
+    assert (res.status_code, res.json()) == (502, {"detail": "Could not expand this roadmap"})
+    assert len(calls) == 2
+    assert len(caplog.records) == 2
+    assert GOAL not in caplog.text
+
+    calls = serve_roadmaps(monkeypatch, RuntimeError(f"{GOAL}"), expanded())
+    assert post_expand().status_code == 200
+    assert len(calls) == 2
+
+
+def test_roadmap_expand_requires_at_least_as_many_topics_as_the_base(signed_in, monkeypatch):
+    base = [
+        {"title": "Topic A", "objective": "You will be able to do A.", "known": False, "requires": []},
+        {"title": "Topic B", "objective": "You will be able to do B.", "known": False, "requires": [0]},
+    ]
+    shorter = {"roadmap": expanded(known=(False, False))["roadmap"][:1]}
+    calls = serve_roadmaps(monkeypatch, shorter, expanded(known=(False, False), froms=[0, 1]))
+    res = post_expand(roadmap=base)
+    assert res.status_code == 200
+    assert len(calls) == 2
+
+
+def test_roadmap_expand_requires_every_base_topic(signed_in, monkeypatch):
+    base = [
+        {
+            "title": f"Topic {i}",
+            "objective": f"You will be able to do {i}.",
+            "known": False,
+            "requires": [] if i == 0 else [i - 1],
+        }
+        for i in range(5)
+    ]
+    partial = expanded(known=(False,) * 12, froms=[i % 4 for i in range(12)])
+    complete = expanded(known=(False,) * 12, froms=[i % 5 for i in range(12)])
+    calls = serve_roadmaps(monkeypatch, partial)
+    res = post_expand(roadmap=base)
+    assert (res.status_code, res.json()) == (502, {"detail": "Could not expand this roadmap"})
+    assert len(calls) == 2
+
+    calls = serve_roadmaps(monkeypatch, partial, complete)
+    res = post_expand(roadmap=base)
+    assert res.status_code == 200
+    assert len(calls) == 2
+    assert len(res.json()["roadmap"]) == 12
+
+
+def test_roadmap_expand_keeps_known_topics(signed_in, monkeypatch):
+    base = [
+        {"title": "Known", "objective": "You will be able to do A.", "known": True, "requires": []},
+        {"title": "Unknown", "objective": "You will be able to do B.", "known": False, "requires": [0]},
+    ]
+    dropped = expanded(known=(False, False), froms=[1, 1])
+    kept = expanded(known=(False, False), froms=[0, 1])
+    calls = serve_roadmaps(monkeypatch, dropped, kept)
+    res = post_expand(roadmap=base)
+    assert res.status_code == 200
+    assert len(calls) == 2
+    assert [topic["known"] for topic in res.json()["roadmap"]] == [True, False]
+
+    calls = serve_roadmaps(monkeypatch, dropped)
+    res = post_expand(roadmap=base)
+    assert res.status_code == 502
+    assert len(calls) == 2
+
+
+def test_roadmap_expand_marks_unknown_topic_lessons_unknown(signed_in, monkeypatch):
+    reply = expanded(known=(True, True), requires=[[], [0]], froms=[0, 0])
+    serve_roadmaps(monkeypatch, reply)
+    res = post_expand()
+    assert res.status_code == 200
+    assert [topic["known"] for topic in res.json()["roadmap"]] == [False, False]
+
+
+def test_roadmap_expand_marks_known_topic_lessons_known(signed_in, monkeypatch):
+    base = [
+        {"title": "Known", "objective": "You will be able to do A.", "known": True, "requires": []},
+        {"title": "Unknown", "objective": "You will be able to do B.", "known": False, "requires": [0]},
+    ]
+    reply = expanded(known=(False, False), requires=[[], [0]], froms=[0, 1])
+    serve_roadmaps(monkeypatch, reply)
+    res = post_expand(roadmap=base)
+    assert res.status_code == 200
+    assert [topic["known"] for topic in res.json()["roadmap"]] == [True, False]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param(
+            {
+                "roadmap": [
+                    {key: value for key, value in topic.items() if key != "from"}
+                    for topic in expanded()["roadmap"]
+                ]
+            },
+            id="missing from",
+        ),
+        pytest.param(expanded(froms=[1, 1, 1]), id="from past the base"),
+        pytest.param(expanded(froms=[-1, 0, 0]), id="negative from"),
+        pytest.param(expanded(froms=["0", 0, 0]), id="string from"),
+        pytest.param(expanded(froms=[True, 0, 0]), id="boolean from"),
+    ],
+)
+def test_roadmap_expand_retries_a_bad_from_once(signed_in, monkeypatch, caplog, reply):
+    calls = serve_roadmaps(monkeypatch, reply)
+    res = post_expand()
+    assert (res.status_code, res.json()) == (502, {"detail": "Could not expand this roadmap"})
+    assert len(calls) == 2
+    assert len(caplog.records) == 2
+    assert GOAL not in caplog.text
+
+    calls = serve_roadmaps(monkeypatch, reply, expanded())
+    assert post_expand().status_code == 200
+    assert len(calls) == 2
+
+
+def test_expanded_roadmap_rejects_more_than_500_topics(signed_in, monkeypatch):
+    huge = {
+        "roadmap": [
+            {
+                "title": f"Lesson {i}",
+                "objective": "You will be able to do this.",
+                "known": False,
+                "requires": [],
+            }
+            for i in range(501)
+        ]
+    }
+    calls = serve_roadmaps(monkeypatch, huge)
+    res = post_expand()
+    assert res.status_code == 502
+    assert len(calls) == 2
+    with pytest.raises(ValidationError):
+        main.ExpandedRoadmap.model_validate(huge)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param({"goal": " "}, id="blank goal"),
+        pytest.param({"goal": "g" * 501}, id="over-long goal"),
+        pytest.param({"roadmap": []}, id="empty roadmap"),
+        pytest.param({"roadmap": [{"title": "No objective", "known": False}]}, id="topic without objective"),
+        pytest.param({"roadmap": "not a list"}, id="roadmap is not a list"),
+        pytest.param(
+            {
+                "roadmap": [
+                    {"title": f"Topic {i}", "objective": "You will be able to.", "known": False}
+                    for i in range(51)
+                ]
+            },
+            id="51 roadmap topics",
+        ),
+    ],
+)
+def test_roadmap_expand_rejects_a_malformed_request(signed_in, monkeypatch, bad):
+    calls = serve_roadmaps(monkeypatch, expanded())
+    assert post_expand(**bad).status_code == 422
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param(deep_lesson(count=2), id="fewest sublessons"),
+        pytest.param(deep_lesson(count=5), id="most sublessons"),
+    ],
+)
+def test_deep_lesson_round_trips_as_the_frontend_reads_it(reply):
+    stored = main.Lesson.model_validate(reply).stored()
+    assert stored == reply
+    assert "parts" not in stored and "check" not in stored
+    assert len(stored["sublessons"]) == len(reply["sublessons"])
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param(deep_lesson(count=1), id="one sublesson"),
+        pytest.param(deep_lesson(count=6), id="six sublessons"),
+        pytest.param(deep_lesson(parts=lesson()["parts"], check=lesson()["check"]), id="mixed parts and sublessons"),
+        pytest.param({**lesson(), "sublessons": [deep_sublesson(), deep_sublesson()]}, id="standard with sublessons"),
+        pytest.param({**deep_lesson(), "parts": lesson()["parts"]}, id="deep with parts"),
+        pytest.param({**deep_lesson(), "check": lesson()["check"]}, id="deep with check"),
+        pytest.param(deep_lesson(sublessons=[deep_sublesson(parts=lesson(parts=3)["parts"]), deep_sublesson()]), id="sublesson with three parts"),
+        pytest.param(deep_lesson(sublessons=[deep_sublesson(parts=lesson(parts=9)["parts"]), deep_sublesson()]), id="sublesson with nine parts"),
+        pytest.param(deep_lesson(sublessons=[deep_sublesson(check=lesson(checks=1)["check"]), deep_sublesson()]), id="sublesson with one check"),
+        pytest.param(deep_lesson(sublessons=[deep_sublesson(check=lesson(checks=4)["check"]), deep_sublesson()]), id="sublesson with four checks"),
+        pytest.param(deep_lesson(sublessons=[deep_sublesson(check=[check(options=["a", "b", "c"])] * 2), deep_sublesson()]), id="sublesson check with three options"),
+        pytest.param(deep_lesson(sublessons=[deep_sublesson(title=" "), deep_sublesson()]), id="blank sublesson title"),
+        pytest.param({**lesson(), "parts": None}, id="standard without parts"),
+    ],
+)
+def test_deep_lesson_rejects_bad_shape(bad):
+    with pytest.raises(ValidationError):
+        main.Lesson.model_validate(bad)
+
+
+def test_standard_lesson_still_validates():
+    stored = main.Lesson.model_validate(lesson()).stored()
+    assert stored == lesson()
+    assert "sublessons" not in stored
+
+
+def test_deep_lesson_shuffles_each_sublessons_checks_and_flattens_parts():
+    reply = deep_lesson(count=3)
+    parsed = main.Lesson.model_validate(reply)
+    assert parsed.deep is True
+    assert len(parsed.flat_parts()) == 12
+    assert [part.prose for part in parsed.flat_parts()] == [
+        part["prose"] for sublesson in reply["sublessons"] for part in sublesson["parts"]
+    ]
+    shuffled = parsed.shuffled()
+    for original, got in zip(reply["sublessons"], shuffled.sublessons, strict=True):
+        assert [c.question for c in got.check] == [c["question"] for c in original["check"]]
+        for check_got, check_orig in zip(got.check, original["check"], strict=True):
+            assert sorted(check_got.options) == sorted(check_orig["options"])
+            assert check_got.options[check_got.answer] == check_orig["options"][check_orig["answer"]]
+
+
+@pytest.mark.parametrize("depth", ["standard", "in_depth"])
+def test_lessons_pass_the_project_depth_to_the_drafter(lessons, monkeypatch, depth):
+    base = db.course
+
+    async def course(user_id, project_id):
+        result = await base(user_id, project_id)
+        return None if result is None else {**result, "depth": depth}
+
+    monkeypatch.setattr(db, "course", course)
+    reply = deep_lesson() if depth == "in_depth" else lesson()
+    calls = serve_lessons(monkeypatch, reply)
+    res = post_lesson()
+    assert res.status_code == 200
+    assert calls == [(GOAL, TOPIC, STEP_1_PRIOR, depth)]
+    if depth == "in_depth":
+        assert "sublessons" in res.json() and "parts" not in res.json()
+    else:
+        assert "parts" in res.json() and "sublessons" not in res.json()
+
+
+@pytest.mark.parametrize("depth", ["standard", "in_depth"])
+def test_lesson_stream_passes_the_project_depth_to_the_drafter(lessons, monkeypatch, depth):
+    base = db.course
+
+    async def course(user_id, project_id):
+        result = await base(user_id, project_id)
+        return None if result is None else {**result, "depth": depth}
+
+    monkeypatch.setattr(db, "course", course)
+    reply = deep_lesson() if depth == "in_depth" else lesson()
+    calls = serve_streams(monkeypatch, reply)
+    events = read_events(post_lesson_stream().text)
+    assert events[-1][0] == "done"
+    assert calls == [(GOAL, TOPIC, STEP_1_PRIOR, depth)]
+    assert ("sublessons" in events[-1][1]) == (depth == "in_depth")
+
+
+def big_graph(ideas=30, links=48):
+    made = [
+        {"id": f"idea-{i}", "kind": "concept", "label": f"Idea {i}", "summary": "One idea.", "parts": [0]}
+        for i in range(ideas)
+    ]
+    made_links = []
+    for i in range(ideas):
+        for j in range(ideas):
+            if i != j and len(made_links) < links:
+                made_links.append({"from": f"idea-{i}", "to": f"idea-{j}", "relation": "leads to"})
+    return {"ideas": made, "links": made_links}
+
+
+def test_topic_graph_limits_scale_with_depth():
+    deep = main.TopicGraph.model_validate(big_graph())
+    assert deep.fits(1, deep=True) is deep
+    with pytest.raises(ValueError):
+        deep.fits(1)
+    with pytest.raises(ValidationError):
+        main.TopicGraph.model_validate(big_graph(ideas=31))
+    with pytest.raises(ValidationError):
+        main.TopicGraph.model_validate(big_graph(ideas=8, links=49))
+    standard = main.TopicGraph.model_validate(big_graph(ideas=14, links=24))
+    assert standard.fits(1) is standard
+    for bad in (big_graph(ideas=15, links=24), big_graph(ideas=14, links=25)):
+        parsed = main.TopicGraph.model_validate(bad)
+        with pytest.raises(ValueError):
+            parsed.fits(1)
+        assert parsed.fits(1, deep=True) is parsed
+    wide_parts = graph(ideas=[{**graph()["ideas"][0], "parts": [29]}, *graph()["ideas"][1:]])
+    assert main.TopicGraph.model_validate(wide_parts).fits(30, deep=True)
+    past_the_end = main.TopicGraph.model_validate(
+        graph(ideas=[{**graph()["ideas"][0], "parts": [30]}, *graph()["ideas"][1:]])
+    )
+    with pytest.raises(ValueError):
+        past_the_end.fits(30, deep=True)
+
+
+def test_deep_lesson_graph_extraction_allows_deep_limits(lessons, graphs, monkeypatch):
+    stored_lesson = main.Lesson.model_validate(deep_lesson()).stored()
+    lessons[("user", 1, "step-2")] = stored_lesson
+    calls = serve_graphs(monkeypatch, big_graph(ideas=20, links=30))
+    res = post_graph()
+    assert res.status_code == 200
+    assert calls == [("Caching and TTLs", stored_lesson)]
+
+
+def test_standard_lesson_graph_extraction_keeps_standard_limits(lessons, monkeypatch):
+    lessons[("user", 1, "step-2")] = main.Lesson.model_validate(lesson()).stored()
+    calls = serve_graphs(monkeypatch, big_graph(ideas=15, links=24))
+    res = post_graph()
+    assert (res.status_code, res.json()) == (502, {"detail": "Could not map this lesson"})
+    assert len(calls) == 2
+
+
+def test_graph_messages_flatten_deep_sublessons_with_continuous_parts():
+    stored_lesson = main.Lesson.model_validate(deep_lesson(count=2)).stored()
+    sent = _graph_messages("Caching", stored_lesson)
+    assert sent[0] == ("system", GRAPH_PROMPT)
+    text = sent[-1][1]
+    for sublesson in stored_lesson["sublessons"]:
+        assert sublesson["title"] in text
+        assert sublesson["objective"] in text
+        assert sublesson["misconception"] in text
+    assert all(f"[{i}]" in text for i in range(8))
+    assert "[8]" not in text
+    assert "numbered continuously" in text
+    assert "sublessons" in GRAPH_PROMPT
+    assert _lesson_messages("goal", TOPIC, depth="in_depth")[0] == ("system", DEEP_LESSON_PROMPT)
+    assert _lesson_messages("goal", TOPIC, depth="standard")[0] == ("system", LESSON_PROMPT)
+
+
+PREFETCH_TOPICS = [
+    {"id": f"step-{i}", "title": f"Topic {i}", "body": f"Explain idea {i}.", "status": "todo"}
+    for i in range(1, 7)
+]
+
+
+@pytest.fixture
+def prefetch_stores(signed_in, monkeypatch):
+    state = {
+        "lessons": {},
+        "graphs": {},
+        "topics": [dict(topic) for topic in PREFETCH_TOPICS],
+        "depth": "standard",
+        "goal": GOAL,
+    }
+
+    async def course(user_id, project_id):
+        if (user_id, project_id) != ("user", 1):
+            return None
+        return {
+            "topics": state["topics"],
+            "graphs": {
+                topic_id: graph_data
+                for (user, project, topic_id), graph_data in state["graphs"].items()
+                if (user, project) == (user_id, project_id)
+            },
+            "taught": [
+                topic_id
+                for (user, project, topic_id) in state["lessons"]
+                if (user, project) == (user_id, project_id)
+            ],
+            "depth": state["depth"],
+        }
+
+    async def read_lesson(user_id, project_id, topic_id):
+        return state["lessons"].get((user_id, project_id, topic_id))
+
+    async def write_lesson(user_id, project_id, topic_id, lesson):
+        if project_id != 1:
+            return None
+        return state["lessons"].setdefault((user_id, project_id, topic_id), lesson)
+
+    async def read_graph(user_id, project_id, topic_id):
+        return state["graphs"].get((user_id, project_id, topic_id))
+
+    async def write_graph(user_id, project_id, topic_id, graph_data):
+        if project_id != 1:
+            return None
+        return state["graphs"].setdefault((user_id, project_id, topic_id), graph_data)
+
+    async def project(user_id, project_id):
+        if (user_id, project_id) != ("user", 1):
+            return None
+        return {
+            "id": "1",
+            "title": "Course",
+            "goal": state["goal"],
+            "topics": state["topics"],
+            "depth": state["depth"],
+        }
+
+    monkeypatch.setattr(db, "course", course)
+    monkeypatch.setattr(db, "read_lesson", read_lesson)
+    monkeypatch.setattr(db, "write_lesson", write_lesson)
+    monkeypatch.setattr(db, "read_graph", read_graph)
+    monkeypatch.setattr(db, "write_graph", write_graph)
+    monkeypatch.setattr(db, "project", project)
+    return state
+
+
+def test_project_create_prefetches_the_first_three_topics(prefetch_stores, monkeypatch):
+    async def add_project(user_id, title, goal, roadmap, diagnostic, depth="standard"):
+        prefetch_stores["topics"] = [
+            {"id": topic["id"], "title": topic["title"], "body": "", "status": "todo"}
+            for topic in roadmap
+        ]
+        return 1
+
+    monkeypatch.setattr(db, "add_project", add_project)
+    calls = serve_lessons(monkeypatch, lesson())
+    serve_graphs(monkeypatch, graph())
+    roadmap = [{"id": f"step-{i}", "title": f"Topic {i}"} for i in range(1, 6)]
+    res = client.post("/api/projects", json={"title": "Course", "goal": GOAL, "roadmap": roadmap})
+    assert res.status_code == 200
+    assert [call[1]["title"] for call in calls] == ["Topic 1", "Topic 2", "Topic 3"]
+    assert ("user", 1, "step-3") in prefetch_stores["lessons"]
+    assert ("user", 1, "step-4") not in prefetch_stores["lessons"]
+    assert main._prefetch_pending == {}
+
+
+def test_project_create_prefetch_starts_at_first_open_topic(prefetch_stores, monkeypatch):
+    async def add_project(user_id, title, goal, roadmap, diagnostic, depth="standard"):
+        prefetch_stores["topics"] = [
+            {
+                "id": topic["id"],
+                "title": topic["title"],
+                "body": "",
+                "status": topic.get("status", "todo"),
+            }
+            for topic in roadmap
+        ]
+        return 1
+
+    monkeypatch.setattr(db, "add_project", add_project)
+    calls = serve_lessons(monkeypatch, lesson())
+    serve_graphs(monkeypatch, graph())
+    roadmap = [
+        {"id": f"step-{i}", "title": f"Topic {i}", "status": status}
+        for i, status in enumerate(["done", "done", "todo", "todo", "todo", "todo"], start=1)
+    ]
+    res = client.post("/api/projects", json={"title": "Course", "goal": GOAL, "roadmap": roadmap})
+    assert res.status_code == 200
+    assert [call[1]["title"] for call in calls] == ["Topic 3", "Topic 4", "Topic 5"]
+    assert ("user", 1, "step-2") not in prefetch_stores["lessons"]
+    assert ("user", 1, "step-3") in prefetch_stores["lessons"]
+    assert main._prefetch_pending == {}
+
+
+def test_project_create_prefetch_falls_back_to_zero_when_all_done(prefetch_stores, monkeypatch):
+    async def add_project(user_id, title, goal, roadmap, diagnostic, depth="standard"):
+        prefetch_stores["topics"] = [
+            {
+                "id": topic["id"],
+                "title": topic["title"],
+                "body": "",
+                "status": topic.get("status", "todo"),
+            }
+            for topic in roadmap
+        ]
+        return 1
+
+    monkeypatch.setattr(db, "add_project", add_project)
+    calls = serve_lessons(monkeypatch, lesson())
+    serve_graphs(monkeypatch, graph())
+    roadmap = [
+        {"id": f"step-{i}", "title": f"Topic {i}", "status": "done"}
+        for i in range(1, 4)
+    ]
+    res = client.post("/api/projects", json={"title": "Course", "goal": GOAL, "roadmap": roadmap})
+    assert res.status_code == 200
+    assert [call[1]["title"] for call in calls] == ["Topic 1", "Topic 2", "Topic 3"]
+    assert main._prefetch_pending == {}
+
+
+def test_prefetch_runs_sequentially_with_graphs_between_lessons(prefetch_stores, monkeypatch):
+    events = []
+
+    async def lesson_turn(goal, topic, prior=None, depth="standard"):
+        events.append(("lesson", topic["title"]))
+        return lesson()
+
+    async def graph_turn(title, lesson_data):
+        events.append(("graph", title))
+        return graph()
+
+    monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "graph_turn", graph_turn)
+    asyncio.run(main.prefetch("user", 1, 0))
+    assert events == [
+        ("lesson", "Topic 1"), ("graph", "Topic 1"),
+        ("lesson", "Topic 2"), ("graph", "Topic 2"),
+        ("lesson", "Topic 3"), ("graph", "Topic 3"),
+    ]
+    assert set(prefetch_stores["lessons"]) == {("user", 1, f"step-{i}") for i in (1, 2, 3)}
+
+
+def test_prefetch_passes_the_previous_lessons_graph_as_prior(prefetch_stores, monkeypatch):
+    calls = serve_lessons(monkeypatch, lesson())
+    serve_graphs(monkeypatch, graph())
+    asyncio.run(main.prefetch("user", 1, 0))
+    assert calls[0][2] == []
+    second_prior = calls[1][2]
+    assert [item["title"] for item in second_prior] == ["Topic 1"]
+    assert second_prior[0]["graph"] is not None
+    assert calls[1][3] == "standard"
+
+
+def test_prefetch_includes_known_topics_and_maps_course_topics(prefetch_stores, monkeypatch):
+    prefetch_stores["topics"][0]["status"] = "done"
+    calls = serve_lessons(monkeypatch, lesson())
+    serve_graphs(monkeypatch, graph())
+    asyncio.run(main.prefetch("user", 1, 0))
+    first = calls[0][1]
+    assert first == {"title": "Topic 1", "objective": "Explain idea 1.", "known": True}
+    assert len(calls) == 3
+    assert ("user", 1, "step-1") in prefetch_stores["lessons"]
+
+
+def test_prefetch_skips_already_stored_lessons(prefetch_stores, monkeypatch):
+    existing = main.Lesson.model_validate(lesson()).stored()
+    prefetch_stores["lessons"][("user", 1, "step-2")] = existing
+    calls = serve_lessons(monkeypatch, lesson())
+    serve_graphs(monkeypatch, graph())
+    asyncio.run(main.prefetch("user", 1, 0))
+    assert [call[1]["title"] for call in calls] == ["Topic 1", "Topic 3"]
+    assert prefetch_stores["lessons"][("user", 1, "step-2")] == existing
+    assert ("user", 1, "step-1") in prefetch_stores["lessons"]
+    assert ("user", 1, "step-3") in prefetch_stores["lessons"]
+
+
+def test_prefetch_failures_are_quiet_and_continue(prefetch_stores, monkeypatch, caplog):
+    calls = serve_lessons(
+        monkeypatch,
+        RuntimeError(f"{GOAL} {OBJECTIVE}"),
+        RuntimeError(f"{GOAL} {OBJECTIVE}"),
+        lesson(),
+    )
+    serve_graphs(monkeypatch, graph())
+    asyncio.run(main.prefetch("user", 1, 0))
+    assert len(calls) == 4
+    assert ("user", 1, "step-1") not in prefetch_stores["lessons"]
+    assert ("user", 1, "step-2") in prefetch_stores["lessons"]
+    assert ("user", 1, "step-3") in prefetch_stores["lessons"]
+    assert "RuntimeError" in caplog.text
+    assert GOAL not in caplog.text
+    assert OBJECTIVE not in caplog.text
+
+
+def test_prefetch_survives_graph_failures(prefetch_stores, monkeypatch, caplog):
+    serve_lessons(monkeypatch, lesson())
+
+    async def boom(title, lesson_data):
+        raise RuntimeError("graph secret")
+
+    monkeypatch.setattr(main, "graph_turn", boom)
+    asyncio.run(main.prefetch("user", 1, 0))
+    assert set(prefetch_stores["lessons"]) == {("user", 1, f"step-{i}") for i in (1, 2, 3)}
+    assert "RuntimeError" in caplog.text
+    assert "graph secret" not in caplog.text
+
+
+def test_opening_a_topic_prefetches_the_next_two(prefetch_stores, monkeypatch):
+    calls = serve_lessons(monkeypatch, lesson())
+    serve_graphs(monkeypatch, graph())
+    res = post_lesson(topic_id="step-1")
+    assert res.status_code == 200
+    assert [call[1]["title"] for call in calls] == ["Caching and TTLs", "Topic 2", "Topic 3"]
+    assert set(prefetch_stores["lessons"]) == {("user", 1, f"step-{i}") for i in (1, 2, 3)}
+
+
+def test_opening_a_stored_topic_prefetches_ahead_without_drafting(lessons, monkeypatch):
+    stored = main.Lesson.model_validate(lesson()).stored()
+    lessons[("user", 1, "step-1")] = stored
+    calls = serve_lessons(monkeypatch, lesson())
+    serve_graphs(monkeypatch, graph())
+    res = post_lesson(topic_id="step-1")
+    assert res.status_code == 200
+    assert [call[1]["title"] for call in calls] == ["Caching and TTLs"]
+    assert ("user", 1, "step-2") in lessons
+
+
+def test_streaming_a_topic_prefetches_the_next_two(prefetch_stores, monkeypatch):
+    prefetch_stores["topics"] = prefetch_stores["topics"][:3]
+    stream_calls = serve_streams(monkeypatch, lesson())
+    prefetch_calls = serve_lessons(monkeypatch, lesson())
+    serve_graphs(monkeypatch, graph())
+    events = read_events(post_lesson_stream(topic_id="step-1").text)
+    assert events[-1][0] == "done"
+    assert [call[1]["title"] for call in stream_calls] == ["Caching and TTLs"]
+    assert [call[1]["title"] for call in prefetch_calls] == ["Topic 2", "Topic 3"]
+    assert set(prefetch_stores["lessons"]) == {("user", 1, f"step-{i}") for i in (1, 2, 3)}
+
+
+def test_streaming_a_stored_topic_prefetches_ahead(lessons, monkeypatch):
+    stored = main.Lesson.model_validate(lesson()).stored()
+    lessons[("user", 1, "step-1")] = stored
+    calls = serve_streams(monkeypatch, lesson())
+    serve_lessons(monkeypatch, lesson())
+    serve_graphs(monkeypatch, graph())
+    events = read_events(post_lesson_stream(topic_id="step-1").text)
+    assert events == [("done", stored)]
+    assert ("user", 1, "step-2") in lessons
+
+
+def test_prefetch_registry_coalesces_concurrent_requests(prefetch_stores, monkeypatch):
+    titles = []
+
+    async def lesson_turn(goal, topic, prior=None, depth="standard"):
+        titles.append(topic["title"])
+        await asyncio.sleep(0.01)
+        return lesson()
+
+    async def graph_turn(title, lesson_data):
+        return graph()
+
+    monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "graph_turn", graph_turn)
+
+    async def both():
+        await asyncio.gather(main.prefetch("user", 1, 0), main.prefetch("user", 1, 3))
+
+    asyncio.run(both())
+    assert titles == [f"Topic {i}" for i in range(1, 7)]
+    assert main._prefetch_pending == {}
+
+
+@pytest.mark.parametrize(
+    "depth, wrong, right",
+    [
+        pytest.param("in_depth", lesson(), deep_lesson(), id="standard reply for in_depth project"),
+        pytest.param("standard", deep_lesson(), lesson(), id="deep reply for standard project"),
+    ],
+)
+def test_lesson_retries_a_reply_of_the_wrong_depth(lessons, monkeypatch, depth, wrong, right):
+    base = db.course
+
+    async def course(user_id, project_id):
+        result = await base(user_id, project_id)
+        return None if result is None else {**result, "depth": depth}
+
+    monkeypatch.setattr(db, "course", course)
+    calls = serve_lessons(monkeypatch, wrong, right)
+    res = post_lesson()
+    assert res.status_code == 200
+    assert len(calls) == 2
+    assert ("sublessons" in res.json()) == (depth == "in_depth")
+    assert ("parts" in res.json()) == (depth == "standard")
+
+    lessons.clear()
+    calls = serve_lessons(monkeypatch, wrong)
+    res = post_lesson()
+    assert (res.status_code, res.json()) == (502, {"detail": "Could not draft this lesson"})
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "depth, wrong, right",
+    [
+        pytest.param("in_depth", lesson(), deep_lesson(), id="standard reply for in_depth project"),
+        pytest.param("standard", deep_lesson(), lesson(), id="deep reply for standard project"),
+    ],
+)
+def test_lesson_stream_retries_a_reply_of_the_wrong_depth(lessons, monkeypatch, depth, wrong, right):
+    base = db.course
+
+    async def course(user_id, project_id):
+        result = await base(user_id, project_id)
+        return None if result is None else {**result, "depth": depth}
+
+    monkeypatch.setattr(db, "course", course)
+    calls = serve_streams(monkeypatch, wrong, right)
+    events = read_events(post_lesson_stream().text)
+    assert events[-1][0] == "done"
+    assert len(calls) == 2
+    assert [event for event, _ in events].count("reset") == 1
+    assert ("sublessons" in events[-1][1]) == (depth == "in_depth")
+    assert ("parts" in events[-1][1]) == (depth == "standard")
+
+    lessons.clear()
+    calls = serve_streams(monkeypatch, wrong)
+    events = read_events(post_lesson_stream().text)
+    assert events[-1] == ("error", {"message": "Could not draft this lesson"})
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "depth, wrong, right",
+    [
+        pytest.param("in_depth", lesson(), deep_lesson(), id="standard reply for in_depth project"),
+        pytest.param("standard", deep_lesson(), lesson(), id="deep reply for standard project"),
+    ],
+)
+def test_prefetch_retries_a_reply_of_the_wrong_depth(
+    prefetch_stores, monkeypatch, depth, wrong, right
+):
+    prefetch_stores["depth"] = depth
+    calls = serve_lessons(monkeypatch, wrong, right)
+    serve_graphs(monkeypatch, graph())
+    asyncio.run(main.prefetch("user", 1, 0, count=1))
+    assert len(calls) == 2
+    stored = prefetch_stores["lessons"][("user", 1, "step-1")]
+    assert ("sublessons" in stored) == (depth == "in_depth")
+
+    prefetch_stores["lessons"].clear()
+    calls = serve_lessons(monkeypatch, wrong)
+    asyncio.run(main.prefetch("user", 1, 0, count=1))
+    assert len(calls) == 2
+    assert ("user", 1, "step-1") not in prefetch_stores["lessons"]
+
+
+@pytest.mark.parametrize(
+    "depth, bad, good",
+    [
+        pytest.param("standard", lesson(parts=3), lesson(), id="standard lesson with three parts"),
+        pytest.param(
+            "in_depth",
+            deep_lesson(
+                sublessons=[deep_sublesson(parts=lesson(parts=3)["parts"]), deep_sublesson()]
+            ),
+            deep_lesson(),
+            id="deep sublesson with three parts",
+        ),
+    ],
+)
+def test_prefetch_retries_an_unusable_reply_once(
+    prefetch_stores, monkeypatch, caplog, depth, bad, good
+):
+    prefetch_stores["depth"] = depth
+    calls = serve_lessons(monkeypatch, bad, good)
+    serve_graphs(monkeypatch, graph())
+    asyncio.run(main.prefetch("user", 1, 0, count=1))
+    assert len(calls) == 2
+    stored = prefetch_stores["lessons"][("user", 1, "step-1")]
+    assert ("sublessons" in stored) == (depth == "in_depth")
+    assert len(caplog.records) == 1
+    assert GOAL not in caplog.text
+    assert OBJECTIVE not in caplog.text
+
+
+def test_prefetch_gives_up_after_two_unusable_replies_and_continues(
+    prefetch_stores, monkeypatch, caplog
+):
+    calls = serve_lessons(monkeypatch, lesson(parts=3), lesson(parts=3), lesson())
+    serve_graphs(monkeypatch, graph())
+    asyncio.run(main.prefetch("user", 1, 0))
+    assert [call[1]["title"] for call in calls] == ["Topic 1", "Topic 1", "Topic 2", "Topic 3"]
+    assert ("user", 1, "step-1") not in prefetch_stores["lessons"]
+    assert ("user", 1, "step-2") in prefetch_stores["lessons"]
+    assert ("user", 1, "step-3") in prefetch_stores["lessons"]
+    assert len(caplog.records) == 2
+    assert GOAL not in caplog.text
+    assert OBJECTIVE not in caplog.text
+
+
+def test_get_lesson_schedules_graph_and_next_two_prefetches(prefetch_stores, monkeypatch):
+    stored = main.Lesson.model_validate(lesson()).stored()
+    prefetch_stores["lessons"][("user", 1, "step-1")] = stored
+    scheduled = []
+    graphed = []
+
+    def schedule(tasks, user_id, project_id, start, count=main.PREFETCH_AHEAD + 1):
+        scheduled.append((user_id, project_id, start, count))
+
+    async def quiet(user_id, project_id, topic_id):
+        graphed.append((user_id, project_id, topic_id))
+
+    monkeypatch.setattr(main, "schedule_prefetch", schedule)
+    monkeypatch.setattr(main, "quiet_graph", quiet)
+    res = client.get("/api/projects/1/lessons/step-1")
+    assert res.status_code == 200
+    assert res.headers["Cache-Control"] == "no-store"
+    assert res.json() == stored
+    assert graphed == [("user", 1, "step-1")]
+    assert scheduled == [("user", 1, 1, main.PREFETCH_AHEAD)]
+
+
+def test_get_missing_lesson_schedules_nothing(prefetch_stores, monkeypatch):
+    scheduled = []
+    graphed = []
+
+    def schedule(tasks, user_id, project_id, start, count=main.PREFETCH_AHEAD + 1):
+        scheduled.append((user_id, project_id, start, count))
+
+    async def quiet(user_id, project_id, topic_id):
+        graphed.append((user_id, project_id, topic_id))
+
+    monkeypatch.setattr(main, "schedule_prefetch", schedule)
+    monkeypatch.setattr(main, "quiet_graph", quiet)
+    res = client.get("/api/projects/1/lessons/step-2")
+    assert (res.status_code, res.json()) == (404, {"detail": "No lesson for this topic"})
+    assert scheduled == []
+    assert graphed == []
+
+
+def test_get_lesson_unknown_project_or_topic_schedules_nothing(prefetch_stores, monkeypatch):
+    scheduled = []
+    graphed = []
+
+    def schedule(*args, **kwargs):
+        scheduled.append(args)
+
+    async def quiet(*args):
+        graphed.append(args)
+
+    monkeypatch.setattr(main, "schedule_prefetch", schedule)
+    monkeypatch.setattr(main, "quiet_graph", quiet)
+    for path in ("/api/projects/2/lessons/step-1", "/api/projects/1/lessons/step-9"):
+        res = client.get(path)
+        assert (res.status_code, res.json()) == (404, {"detail": "No lesson for this topic"})
+    assert scheduled == []
+    assert graphed == []
+
+
+def test_prefetch_settles_inflight_before_graph_extraction(prefetch_stores, monkeypatch):
+    prefetch_stores["topics"] = prefetch_stores["topics"][:1]
+    graph_started = asyncio.Event()
+    graph_release = asyncio.Event()
+    calls = serve_lessons(monkeypatch, lesson())
+
+    async def graph_turn(title, lesson_data):
+        graph_started.set()
+        await graph_release.wait()
+        return graph()
+
+    monkeypatch.setattr(main, "graph_turn", graph_turn)
+
+    async def run():
+        task = asyncio.create_task(main.prefetch("user", 1, 0, count=1))
+        await graph_started.wait()
+        assert ("user", 1, "step-1") in prefetch_stores["lessons"]
+        assert ("user", 1, "step-1") not in main._inflight
+        graph_release.set()
+        await task
+
+    asyncio.run(run())
+    assert len(calls) == 1
+
+
+def test_prefetch_uses_project_title_when_goal_is_blank(prefetch_stores, monkeypatch):
+    prefetch_stores["goal"] = ""
+    calls = serve_lessons(monkeypatch, lesson())
+    serve_graphs(monkeypatch, graph())
+    asyncio.run(main.prefetch("user", 1, 0, count=1))
+    assert calls[0][0] == "Course"
+
+
+def test_prefetch_survives_a_database_error_on_one_topic(prefetch_stores, monkeypatch, caplog):
+    base = db.course
+    count = 0
+
+    async def flaky(user_id, project_id):
+        nonlocal count
+        count += 1
+        if count == 2:
+            raise RuntimeError("db secret")
+        return await base(user_id, project_id)
+
+    monkeypatch.setattr(db, "course", flaky)
+    calls = serve_lessons(monkeypatch, lesson())
+    serve_graphs(monkeypatch, graph())
+    asyncio.run(main.prefetch("user", 1, 0))
+    assert [call[1]["title"] for call in calls] == ["Topic 1", "Topic 3"]
+    assert ("user", 1, "step-1") in prefetch_stores["lessons"]
+    assert ("user", 1, "step-2") not in prefetch_stores["lessons"]
+    assert ("user", 1, "step-3") in prefetch_stores["lessons"]
+    assert "RuntimeError" in caplog.text
+    assert "db secret" not in caplog.text
+
+
+def test_stream_open_waits_for_prefetch_in_flight(prefetch_stores, monkeypatch):
+    prefetch_stores["topics"] = prefetch_stores["topics"][:1]
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def lesson_turn(goal, topic, prior=None, depth="standard"):
+        calls.append(topic["title"])
+        started.set()
+        await release.wait()
+        return lesson()
+
+    async def graph_turn(title, lesson_data):
+        return graph()
+
+    monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "graph_turn", graph_turn)
+
+    async def run():
+        prefetch_task = asyncio.create_task(main.prefetch("user", 1, 0, count=1))
+        await started.wait()
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as async_client:
+            stream_task = asyncio.create_task(
+                async_client.post(
+                    "/api/lessons/stream",
+                    json={"project_id": 1, "topic_id": "step-1", "goal": GOAL, "topic": TOPIC},
+                )
+            )
+            await asyncio.sleep(0.01)
+            release.set()
+            res = await stream_task
+        await prefetch_task
+        return res
+
+    res = asyncio.run(run())
+    events = read_events(res.text)
+    stored = prefetch_stores["lessons"][("user", 1, "step-1")]
+    assert events == [("done", stored)]
+    assert calls == ["Topic 1"]
+
+
+def test_stream_open_sends_keepalive_while_waiting_for_prefetch(prefetch_stores, monkeypatch):
+    prefetch_stores["topics"] = prefetch_stores["topics"][:1]
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+    stream_calls = serve_streams(monkeypatch, lesson())
+    monkeypatch.setattr(main, "STREAM_KEEPALIVE", 0.005)
+
+    async def lesson_turn(goal, topic, prior=None, depth="standard"):
+        calls.append(topic["title"])
+        started.set()
+        await release.wait()
+        return lesson()
+
+    async def graph_turn(title, lesson_data):
+        return graph()
+
+    monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "graph_turn", graph_turn)
+
+    async def run():
+        prefetch_task = asyncio.create_task(main.prefetch("user", 1, 0, count=1))
+        await started.wait()
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as async_client:
+            stream_task = asyncio.create_task(
+                async_client.post(
+                    "/api/lessons/stream",
+                    json={"project_id": 1, "topic_id": "step-1", "goal": GOAL, "topic": TOPIC},
+                )
+            )
+            await asyncio.sleep(0.03)
+            release.set()
+            res = await stream_task
+        await prefetch_task
+        return res
+
+    res = asyncio.run(run())
+    assert ": keepalive\n\n" in res.text
+    events = read_events(res.text)
+    stored = prefetch_stores["lessons"][("user", 1, "step-1")]
+    assert events == [("done", stored)]
+    assert calls == ["Topic 1"]
+    assert stream_calls == []
+
+
+def test_open_draft_waits_for_prefetch_in_flight(prefetch_stores, monkeypatch):
+    prefetch_stores["topics"] = prefetch_stores["topics"][:1]
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def lesson_turn(goal, topic, prior=None, depth="standard"):
+        calls.append(topic["title"])
+        started.set()
+        await release.wait()
+        return lesson()
+
+    async def graph_turn(title, lesson_data):
+        return graph()
+
+    monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "graph_turn", graph_turn)
+
+    async def run():
+        prefetch_task = asyncio.create_task(main.prefetch("user", 1, 0, count=1))
+        await started.wait()
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as async_client:
+            open_task = asyncio.create_task(
+                async_client.post(
+                    "/api/lessons",
+                    json={"project_id": 1, "topic_id": "step-1", "goal": GOAL, "topic": TOPIC},
+                )
+            )
+            await asyncio.sleep(0.01)
+            release.set()
+            res = await open_task
+        await prefetch_task
+        return res
+
+    res = asyncio.run(run())
+    assert res.status_code == 200
+    stored = prefetch_stores["lessons"][("user", 1, "step-1")]
+    assert res.json() == stored
+    assert calls == ["Topic 1"]
+
+
+def test_prefetch_waits_for_user_open_generation(prefetch_stores, monkeypatch):
+    prefetch_stores["topics"] = prefetch_stores["topics"][:1]
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def lesson_turn(goal, topic, prior=None, depth="standard"):
+        calls.append(topic["title"])
+        started.set()
+        await release.wait()
+        return lesson()
+
+    async def graph_turn(title, lesson_data):
+        return graph()
+
+    monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "graph_turn", graph_turn)
+
+    async def run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as async_client:
+            open_task = asyncio.create_task(
+                async_client.post(
+                    "/api/lessons",
+                    json={"project_id": 1, "topic_id": "step-1", "goal": GOAL, "topic": TOPIC},
+                )
+            )
+            await started.wait()
+            prefetch_task = asyncio.create_task(main.prefetch("user", 1, 0, count=1))
+            await asyncio.sleep(0.01)
+            release.set()
+            res = await open_task
+            await prefetch_task
+        return res
+
+    res = asyncio.run(run())
+    assert res.status_code == 200
+    assert calls == ["Caching and TTLs"]
+    assert ("user", 1, "step-1") in prefetch_stores["lessons"]
+
+
+def test_failed_prefetch_lets_open_draft(prefetch_stores, monkeypatch):
+    prefetch_stores["topics"] = prefetch_stores["topics"][:1]
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def lesson_turn(goal, topic, prior=None, depth="standard"):
+        calls.append(topic["title"])
+        if len(calls) <= 2:
+            started.set()
+            await release.wait()
+            raise RuntimeError("prefetch failed")
+        return lesson()
+
+    async def graph_turn(title, lesson_data):
+        return graph()
+
+    monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "graph_turn", graph_turn)
+
+    async def run():
+        prefetch_task = asyncio.create_task(main.prefetch("user", 1, 0, count=1))
+        await started.wait()
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as async_client:
+            open_task = asyncio.create_task(
+                async_client.post(
+                    "/api/lessons",
+                    json={"project_id": 1, "topic_id": "step-1", "goal": GOAL, "topic": TOPIC},
+                )
+            )
+            await asyncio.sleep(0.01)
+            release.set()
+            res = await open_task
+        await prefetch_task
+        return res
+
+    res = asyncio.run(run())
+    assert res.status_code == 200
+    assert calls == ["Topic 1", "Topic 1", "Caching and TTLs"]
+    assert ("user", 1, "step-1") in prefetch_stores["lessons"]

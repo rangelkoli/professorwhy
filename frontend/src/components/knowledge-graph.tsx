@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 
 import { GraphCanvas, type CanvasNode } from "@/components/graph-canvas";
 import { layered, place, postGraph, type Idea, type TopicGraph } from "@/lib/graph";
+import type { Depth } from "@/lib/probe";
 
 type State =
   | { kind: "loading" }
@@ -37,11 +38,13 @@ export function KnowledgeGraph({
   topicId,
   topicTitle,
   graph,
+  depth = "standard",
 }: {
   projectId: string;
   topicId: string;
   topicTitle: string;
   graph?: TopicGraph | "no-lesson" | "error";
+  depth?: Depth;
 }) {
   const { getToken } = useAuth();
   const [state, setState] = useState<State>(() => initialState(graph));
@@ -205,7 +208,9 @@ export function KnowledgeGraph({
             <p className="mt-1 text-sm text-muted-foreground">{picked.summary}</p>
             {picked.parts.length > 0 && (
               <p className="mt-2 text-xs text-muted-foreground">
-                From part {picked.parts.map((part) => part + 1).join(", ")}
+                {depth === "in_depth"
+                  ? "Covered across this lesson"
+                  : `From part ${picked.parts.map((part) => part + 1).join(", ")}`}
               </p>
             )}
             {pickedLinks.length > 0 && (

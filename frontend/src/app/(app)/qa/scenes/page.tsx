@@ -172,6 +172,56 @@ const scenes: Scene[] = [
       { from: "s2", to: "s3", step: 3 },
     ],
   },
+  {
+    title: "Timed motions",
+    root: {
+      t: "column",
+      gap: 34,
+      kids: [
+        {
+          t: "row",
+          gap: 54,
+          kids: [
+            { t: "node", id: "ask", label: "Ask", step: 1 },
+            { t: "node", id: "try", label: "Try", step: 2, motion: { kind: "swap", with: "check", at: 0.4 } },
+            { t: "node", id: "check", label: "Check", step: 2 },
+          ],
+        },
+        {
+          t: "row",
+          gap: 40,
+          kids: [
+            {
+              t: "chart",
+              w: 220,
+              h: 120,
+              step: 3,
+              motion: { kind: "grow", at: 0.2, dur: 1.2 },
+              data: [
+                { label: "a", value: 3 },
+                { label: "b", value: 5 },
+                { label: "c", value: 8 },
+              ],
+            },
+            {
+              t: "dot",
+              id: "pulse",
+              tone: 1,
+              step: 1,
+              motion: [
+                { kind: "along", from: "ask", to: "try", dur: 1.6, loop: true },
+                { kind: "pulse", period: 0.9 },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    edges: [
+      { from: "ask", to: "try", step: 1, motion: { kind: "draw", dur: 1.2 } },
+      { from: "try", to: "check", step: 2, motion: { kind: "draw", at: 0.2, dur: 1.2, loop: true } },
+    ],
+  },
 ];
 
 export default function ScenesQa() {

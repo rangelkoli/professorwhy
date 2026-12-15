@@ -178,3 +178,32 @@ test("graphFrom rejects shapes the renderer cannot trust", () => {
   assert.throws(() => graphFrom({ ...good, ideas: [good.ideas[0], good.ideas[0], good.ideas[2]] }));
   assert.throws(() => graphFrom({ ...good, ideas: [{ ...good.ideas[0], parts: [-1] }, ...good.ideas.slice(1)] }));
 });
+
+test("graphFrom accepts a deep lesson graph at the limit and rejects one past it", () => {
+  const ideas = Array.from({ length: 30 }, (_, i) => ({
+    id: `i${i}`,
+    kind: "concept",
+    label: `Idea ${i}`,
+    summary: "Summary.",
+    parts: [0],
+  }));
+  const links = Array.from({ length: 48 }, (_, i) => ({
+    from: `i${i % 29}`,
+    to: `i${(i % 29) + 1}`,
+    relation: "leads to",
+  }));
+  assert.equal(graphFrom({ ideas, links }).ideas.length, 30);
+  assert.equal(graphFrom({ ideas, links }).links.length, 48);
+  assert.throws(() =>
+    graphFrom({
+      ideas: [...ideas, { id: "extra", kind: "concept", label: "Extra", summary: "Summary.", parts: [0] }],
+      links,
+    }),
+  );
+  assert.throws(() =>
+    graphFrom({
+      ideas,
+      links: [...links, { from: "i0", to: "i1", relation: "leads to" }],
+    }),
+  );
+});

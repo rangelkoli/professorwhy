@@ -7,12 +7,19 @@ export type Quiz = {
   explanation: string;
   answer: number;
 };
+export type Depth = "standard" | "in_depth";
+export type RoadmapTopic = {
+  title: string;
+  objective: string;
+  known: boolean;
+  requires: number[];
+};
 export type Conclusion = {
   kind: "conclusion";
   title: string;
   summary: string;
   strands: { strand: string; assessment: string }[];
-  roadmap: { title: string; objective: string; known: boolean; requires: number[] }[];
+  roadmap: RoadmapTopic[];
 };
 export type Reply = Clarify | Quiz | Conclusion;
 export type Confidence = 25 | 50 | 75 | 95;
@@ -28,6 +35,16 @@ export type Topic = {
   status: "done" | "current" | "todo";
   requires: string[];
 };
+
+export function rowsFrom(roadmap: RoadmapTopic[]): Row[] {
+  return roadmap.map((topic, index) => ({
+    id: `step-${index + 1}`,
+    title: topic.title,
+    body: topic.objective,
+    known: topic.known,
+    requires: topic.requires.map((ref) => `step-${ref + 1}`),
+  }));
+}
 
 export function topicsFrom(rows: Row[]): Topic[] {
   const current = rows.findIndex((row) => !row.known);

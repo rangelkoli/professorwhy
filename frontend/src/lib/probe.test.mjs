@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { blockedReason, runs, segments, topicsFrom } from "./probe.ts";
+import { blockedReason, rowsFrom, runs, segments, topicsFrom } from "./probe.ts";
 
 const row = (id, known, title = `Topic ${id}`, requires = []) => ({
   id,
@@ -11,6 +11,17 @@ const row = (id, known, title = `Topic ${id}`, requires = []) => ({
   requires,
 });
 const statuses = (rows) => topicsFrom(rows).map((topic) => topic.status);
+
+test("roadmap topics become rows with step ids and requires", () => {
+  const rows = rowsFrom([
+    { title: "DNS", objective: "Trace a lookup.", known: true, requires: [] },
+    { title: "Caching", objective: "Explain a TTL.", known: false, requires: [0] },
+  ]);
+  assert.deepEqual(rows, [
+    { id: "step-1", title: "DNS", body: "Trace a lookup.", known: true, requires: [] },
+    { id: "step-2", title: "Caching", body: "Explain a TTL.", known: false, requires: ["step-1"] },
+  ]);
+});
 
 test("a mixed list marks known rows done and the first gap current", () => {
   assert.deepEqual(statuses([row("a", false), row("b", true), row("c", false), row("d", true)]), [

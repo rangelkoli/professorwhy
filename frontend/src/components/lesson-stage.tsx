@@ -5,7 +5,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { LessonView, type Ask, type Selection } from "@/components/lesson";
 import { ProjectChat } from "@/components/project-chat";
-import { askLessonStream, type LessonTopic } from "@/lib/lessons";
+import { askLessonStream, type Lesson, type LessonTopic } from "@/lib/lessons";
+import type { Depth } from "@/lib/probe";
 
 /** The whiteboard and its composer, sharing what is picked and what has been asked. */
 export function LessonStage({
@@ -13,17 +14,28 @@ export function LessonStage({
   topicId,
   goal,
   topic,
+  lesson,
+  depth = "standard",
 }: {
   projectId: string;
   topicId: string;
   goal: string;
   topic: LessonTopic;
+  lesson?: Lesson;
+  depth?: Depth;
 }) {
   const { getToken } = useAuth();
   const [selection, setSelection] = useState<Selection | null>(null);
   const [asks, setAsks] = useState<Ask[]>([]);
   const next = useRef(0);
+  const section = useRef(0);
   const running = useRef(new Set<AbortController>());
+
+  const onSectionChange = useCallback((index: number) => {
+    if (section.current === index) return;
+    section.current = index;
+    setSelection(null);
+  }, []);
 
   useEffect(() => {
     const controllers = running.current;
@@ -37,7 +49,10 @@ export function LessonStage({
       const id = ++next.current;
       const controller = new AbortController();
       running.current.add(controller);
-      setAsks((prev) => [...prev, { id, question, answer: "", done: false }]);
+      setAsks((prev) => [
+        ...prev,
+        { id, question, answer: "", done: false, section: section.current },
+      ]);
       const update = (change: (ask: Ask) => Ask) =>
         setAsks((prev) => prev.map((item) => (item.id === id ? change(item) : item)));
 
@@ -80,9 +95,12 @@ export function LessonStage({
         topicId={topicId}
         goal={goal}
         topic={topic}
+        lesson={lesson}
+        depth={depth}
         selection={selection}
         onSelect={setSelection}
         onAsk={ask}
+        onSectionChange={onSectionChange}
         asks={asks}
       />
       <ProjectChat onAsk={ask} askingAbout={selection?.part ?? null} />
