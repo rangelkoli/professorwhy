@@ -83,6 +83,15 @@ How to write a check question
 Where to next
 - "next" is two or three short questions this lesson leaves the learner wanting to ask, each one sentence ending in a question mark. They are read at the end of the lesson as what to ask about it. Ask about this lesson's idea, not the whole course.
 
+Building on earlier topics
+- You may be given earlier topics this one builds on, with the ideas their lessons taught and how those ideas connect. Treat them as what the learner already holds.
+- Do not teach them again. Use an earlier idea as given, in one clause at most where a part needs it, and spend the parts on what is new here.
+- Call a reused idea by the label you were given. Do not rename it or bring in a synonym for it.
+- A topic marked not yet studied is one the learner meets later. Lean on it only as far as its objective says.
+- Never point at the course itself: no "as you learned", "recall", "earlier lesson" or "last time". Just use the idea.
+- A wrong picture an earlier lesson already replaced is not this lesson's misconception.
+- The limits above still hold: four to eight parts, each at most 25 words.
+
 Reply shape. JSON only, no other text.
 {"objective": "...", "misconception": "...", "parts": [{"prose": "..."}, {"prose": "...", "scene": {"root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b"}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}], "next": ["...", "..."]}
 "answer" is the zero-based index of the correct option.
@@ -247,24 +256,58 @@ async def probe_turn(goal: str, turns: list[dict], allowed: list[str], skipped: 
     return json.loads(_text(reply.content))
 
 
-def _lesson_messages(goal: str, topic: dict) -> list[tuple[str, str]]:
+PRIOR_STATES = {
+    "taught": "taught in an earlier lesson",
+    "known": "the learner showed they know it",
+    "untaught": "on the course, not studied yet",
+}
+IDEA_KINDS = {
+    "concept": "concept",
+    "claim": "claim",
+    "misconception": "wrong picture, already replaced",
+}
+
+
+def _prior_lines(prior: list[dict]) -> list[str]:
+    if not prior:
+        return []
+    lines = ["Earlier topics this one builds on, in course order:"]
+    for item in prior:
+        lines.append(f"- {item['title']} ({PRIOR_STATES[item['state']]}): {item['objective']}")
+        graph = item.get("graph")
+        if not graph:
+            continue
+        labels = {idea["id"]: idea["label"] for idea in graph["ideas"]}
+        for idea in graph["ideas"]:
+            lines.append(f"  Idea: {idea['label']} ({IDEA_KINDS[idea['kind']]}): {idea['summary']}")
+        for link in graph["links"]:
+            lines.append(f"  Link: {labels[link['from']]} {link['relation']} {labels[link['to']]}")
+    return lines
+
+
+def _lesson_messages(
+    goal: str, topic: dict, prior: list[dict] | None = None
+) -> list[tuple[str, str]]:
     said = f"Learner's goal: {goal}\nTopic: {topic['title']}\nAfter this lesson: {topic['objective']}"
     if topic["known"]:
         said += "\nThe learner already showed they understand this topic, so write it as a brisk review."
+    lines = _prior_lines(prior or [])
+    if lines:
+        said += "\n" + "\n".join(lines)
     return [("system", LESSON_PROMPT), ("user", said)]
 
 
-async def lesson_turn(goal: str, topic: dict) -> dict:
+async def lesson_turn(goal: str, topic: dict, prior: list[dict] | None = None) -> dict:
     """Ask for the lesson on one roadmap topic. Unvalidated: the caller checks the shape."""
     llm = _llm().bind(response_format={"type": "json_object"})
-    reply = await llm.ainvoke(_lesson_messages(goal, topic))
+    reply = await llm.ainvoke(_lesson_messages(goal, topic, prior))
     return json.loads(_text(reply.content))
 
 
-async def lesson_turn_stream(goal: str, topic: dict):
+async def lesson_turn_stream(goal: str, topic: dict, prior: list[dict] | None = None):
     """The same lesson draft as it is written, one text piece at a time. Unvalidated."""
     llm = _llm().bind(response_format={"type": "json_object"})
-    async for chunk in llm.astream(_lesson_messages(goal, topic)):
+    async for chunk in llm.astream(_lesson_messages(goal, topic, prior)):
         yield _text(chunk.content)
 
 
@@ -325,7 +368,38 @@ if __name__ == "__main__":
     topic = {"title": "Caching", "objective": "Explain a TTL.", "known": False}
     assert "brisk review" not in _lesson_messages("goal", topic)[-1][1]
     assert "brisk review" in _lesson_messages("goal", {**topic, "known": True})[-1][1]
-    assert hasattr(lesson_turn_stream("goal", topic), "__anext__")
+    assert _lesson_messages("goal", topic) == _lesson_messages("goal", topic, None) == _lesson_messages("goal", topic, [])
+    assert "Earlier topics" not in _lesson_messages("goal", topic)[-1][1]
+    assert "Building on earlier topics" in LESSON_PROMPT
+    prior = [
+        {
+            "title": "Names to numbers",
+            "objective": "Trace a hostname to an IP.",
+            "state": "taught",
+            "graph": {
+                "ideas": [
+                    {"id": "resolver", "kind": "concept", "label": "Resolver", "summary": "A resolver asks on your behalf."},
+                    {"id": "ttl", "kind": "concept", "label": "TTL", "summary": "An answer has a lifetime."},
+                    {"id": "stale", "kind": "misconception", "label": "Stale answers", "summary": "Answers never expire."},
+                ],
+                "links": [{"from": "resolver", "to": "ttl", "relation": "leads to"}],
+            },
+        },
+        {"title": "Packets", "objective": "Explain what a packet carries.", "state": "known", "graph": None},
+        {"title": "Ports", "objective": "Name what a port identifies.", "state": "untaught", "graph": None},
+    ]
+    told = _lesson_messages("goal", topic, prior)[-1][1]
+    for text in (
+        "Earlier topics this one builds on, in course order:",
+        "Names to numbers (taught in an earlier lesson): Trace a hostname to an IP.",
+        "Resolver (concept)", "Stale answers (wrong picture, already replaced)",
+        "Link: Resolver leads to TTL",
+        "Packets (the learner showed they know it)",
+        "Ports (on the course, not studied yet)",
+    ):
+        assert text in told
+    assert told.count("Idea:") == 3
+    assert hasattr(lesson_turn_stream("goal", topic, prior), "__anext__")
     asked = _ask_messages("goal", "Caching", "A TTL is a lifetime.", "Why does it expire?")
     assert "A TTL is a lifetime." in asked[-1][1] and "Why does it expire?" in asked[-1][1]
     assert "The part they picked" not in _ask_messages("goal", "Caching", None, "Why?")[-1][1]

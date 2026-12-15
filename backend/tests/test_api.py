@@ -375,6 +375,9 @@ def test_project_read_normalizes_legacy_requires():
 
 OBJECTIVE = "You will be able to say when a resolver asks upstream again."
 TOPIC = {"title": "Caching and TTLs", "objective": "Predict when a cached answer is dropped.", "known": False}
+STEP_1_PRIOR = [
+    {"title": "Names to numbers", "objective": "Names to numbers", "state": "untaught", "graph": None}
+]
 
 
 def scene(leaves=2, edges=1):
@@ -512,16 +515,144 @@ def graph(**overrides):
     }
 
 
+def prior_graph():
+    return {
+        "ideas": [
+            {"id": "resolver", "kind": "concept", "label": "Resolver", "summary": "A resolver asks on your behalf."},
+            {"id": "ttl", "kind": "concept", "label": "TTL", "summary": "An answer carries a lifetime."},
+            {"id": "stale", "kind": "misconception", "label": "Stale answers", "summary": "A resolver keeps answers forever."},
+        ],
+        "links": [{"from": "resolver", "to": "ttl", "relation": "leads to"}],
+    }
+
+
+def course(topics, graphs=None, taught=()):
+    return {"topics": topics, "graphs": graphs or {}, "taught": list(taught)}
+
+
+def test_prior_knowledge_walks_transitive_prerequisites_in_order():
+    topics = [
+        {"id": "a", "title": "A", "requires": []},
+        {"id": "b", "title": "B", "requires": []},
+        {"id": "c", "title": "C", "requires": ["a"]},
+        {"id": "d", "title": "D", "requires": ["b"]},
+        {"id": "e", "title": "E", "requires": ["c"]},
+    ]
+    assert [item["title"] for item in main.prior_knowledge(course(topics), "e")] == ["A", "C"]
+    assert [item["title"] for item in main.prior_knowledge(course(topics), "d")] == ["B"]
+    assert main.prior_knowledge(course(topics), "a") == []
+
+
+def test_prior_knowledge_fills_legacy_linear_roadmap():
+    topics = [{"id": "a", "title": "A"}, {"id": "b", "title": "B"}, {"id": "c", "title": "C"}]
+    assert [item["title"] for item in main.prior_knowledge(course(topics), "c")] == ["A", "B"]
+
+
+def test_prior_knowledge_drops_bad_refs_and_terminates():
+    topics = [
+        {"id": "a", "title": "A", "requires": []},
+        {"id": "b", "title": "B", "requires": ["a", "a", "b", "ghost"]},
+        {"id": "c", "title": "C", "requires": ["d", "b", "c"]},
+        {"id": "d", "title": "D", "requires": ["c", "d"]},
+    ]
+    assert [item["title"] for item in main.prior_knowledge(course(topics), "d")] == ["A", "B", "C"]
+    assert all(item["title"] != "D" for item in main.prior_knowledge(course(topics), "d"))
+
+
+def test_prior_knowledge_unknown_topic_is_empty():
+    topics = [{"id": "a", "title": "A", "requires": []}]
+    assert main.prior_knowledge(course(topics), "missing") == []
+
+
+def test_prior_knowledge_derives_state_from_lessons():
+    topics = [
+        {"id": "a", "title": "A", "status": "done", "requires": []},
+        {"id": "b", "title": "B", "status": "done", "requires": []},
+        {"id": "c", "title": "C", "status": "todo", "requires": []},
+        {"id": "d", "title": "D", "status": "done", "requires": []},
+        {"id": "e", "title": "E", "status": "todo", "requires": ["a", "b", "c", "d"]},
+    ]
+    prior = main.prior_knowledge(course(topics, taught=["a", "d"]), "e")
+    assert [item["state"] for item in prior] == ["taught", "known", "untaught", "taught"]
+
+
+def test_prior_knowledge_keeps_valid_graphs_and_drops_corrupt_ones():
+    topics = [
+        {"id": "a", "title": "A", "requires": []},
+        {"id": "b", "title": "B", "requires": ["a"]},
+        {"id": "c", "title": "C", "requires": ["a", "b"]},
+    ]
+    stored = main.TopicGraph.model_validate(graph()).stored()
+    prior = main.prior_knowledge(course(topics, graphs={"a": stored, "b": {"ideas": []}}), "c")
+    assert prior[0]["graph"] == prior_graph()
+    assert prior[1]["graph"] is None
+    assert main.prior_knowledge(course(topics), "c")[0]["graph"] is None
+
+
+def test_prior_knowledge_caps_graphs_at_the_last_six():
+    topics = [
+        {"id": f"t{i}", "title": f"T{i}", "requires": [f"t{i - 1}"] if i else []}
+        for i in range(9)
+    ]
+    stored = main.TopicGraph.model_validate(graph()).stored()
+    prior = main.prior_knowledge(
+        course(topics, graphs={f"t{i}": stored for i in range(8)}), "t8"
+    )
+    assert [item["title"] for item in prior] == [f"T{i}" for i in range(8)]
+    assert [item["graph"] is not None for item in prior] == [False, False] + [True] * 6
+
+
+def test_prior_knowledge_caps_objective_and_falls_back_to_title():
+    topics = [
+        {"id": "a", "title": "Fallback Title", "body": "", "requires": []},
+        {"id": "b", "title": "Long", "body": "x" * 400, "requires": []},
+        {"id": "c", "title": "Target", "requires": ["a", "b"]},
+    ]
+    prior = main.prior_knowledge(course(topics), "c")
+    assert prior[0]["objective"] == "Fallback Title"
+    assert prior[1]["objective"] == "x" * 300
+    long = graph()
+    long["ideas"][0]["summary"] = "y" * 400
+    stored = main.TopicGraph.model_validate(long).stored()
+    capped = main.prior_knowledge(course(topics, graphs={"b": stored}), "c")[1]["graph"]
+    assert capped["ideas"][0]["summary"] == "y" * 199 + "…"
+
+
 @pytest.fixture
-def lessons(signed_in, monkeypatch):
+def lesson_stores():
+    return {"lessons": {}, "graphs": {}}
+
+
+@pytest.fixture
+def lessons(signed_in, monkeypatch, lesson_stores):
     """Stand in for the projects table: project 1 exists and belongs to the signed-in user."""
-    stored = {}
-    graphs = {}
+    stored = lesson_stores["lessons"]
+    graphs = lesson_stores["graphs"]
 
     async def topic_ids(user_id, project_id):
         if (user_id, project_id) != ("user", 1):
             return None
         return ["step-1", "step-2"]
+
+    async def course(user_id, project_id):
+        if (user_id, project_id) != ("user", 1):
+            return None
+        return {
+            "topics": [
+                {"id": "step-1", "title": "Names to numbers"},
+                {"id": "step-2", "title": "Caching and TTLs"},
+            ],
+            "graphs": {
+                topic_id: graph_data
+                for (user, project, topic_id), graph_data in graphs.items()
+                if (user, project) == (user_id, project_id)
+            },
+            "taught": [
+                topic_id
+                for (user, project, topic_id) in stored
+                if (user, project) == (user_id, project_id)
+            ],
+        }
 
     async def read_lesson(user_id, project_id, topic_id):
         return stored.get((user_id, project_id, topic_id))
@@ -556,6 +687,7 @@ def lessons(signed_in, monkeypatch):
         return graph()
 
     monkeypatch.setattr(db, "topic_ids", topic_ids)
+    monkeypatch.setattr(db, "course", course)
     monkeypatch.setattr(db, "read_lesson", read_lesson)
     monkeypatch.setattr(db, "write_lesson", write_lesson)
     monkeypatch.setattr(db, "read_graph", read_graph)
@@ -566,27 +698,15 @@ def lessons(signed_in, monkeypatch):
 
 
 @pytest.fixture
-def graphs(lessons, monkeypatch):
-    store = {}
-
-    async def read_graph(user_id, project_id, topic_id):
-        return store.get((user_id, project_id, topic_id))
-
-    async def write_graph(user_id, project_id, topic_id, graph_data):
-        if project_id != 1:
-            return None
-        return store.setdefault((user_id, project_id, topic_id), graph_data)
-
-    monkeypatch.setattr(db, "read_graph", read_graph)
-    monkeypatch.setattr(db, "write_graph", write_graph)
-    return store
+def graphs(lessons, lesson_stores):
+    return lesson_stores["graphs"]
 
 
 def serve_lessons(monkeypatch, *replies):
     calls = []
 
-    async def lesson_turn(goal, topic):
-        calls.append((goal, topic))
+    async def lesson_turn(goal, topic, prior=None):
+        calls.append((goal, topic, prior))
         result = replies[min(len(calls), len(replies)) - 1]
         if isinstance(result, Exception):
             raise result
@@ -616,7 +736,7 @@ def test_lesson_is_drafted_once_then_served_from_the_project(lessons, monkeypatc
 
     res = post_lesson(goal=f"  {GOAL}  ", project_id="1")
     assert res.status_code == 200
-    assert calls == [(GOAL, TOPIC)]
+    assert calls == [(GOAL, TOPIC, STEP_1_PRIOR)]
     got = res.json()
     assert lessons == {("user", 1, "step-2"): got}
     assert {**got, "check": sent["check"]} == sent
@@ -730,8 +850,8 @@ def serve_streams(monkeypatch, *drafts):
     """Replace the streamed model call: hand out each draft in small pieces, raise the exceptions."""
     calls = []
 
-    async def lesson_turn_stream(goal, topic):
-        calls.append((goal, topic))
+    async def lesson_turn_stream(goal, topic, prior=None):
+        calls.append((goal, topic, prior))
         result = drafts[min(len(calls), len(drafts)) - 1]
         if isinstance(result, Exception):
             raise result
@@ -769,7 +889,7 @@ def test_lesson_streams_the_draft_then_the_stored_lesson(lessons, monkeypatch):
     assert res.headers["cache-control"] == "no-store"
 
     events = read_events(res.text)
-    assert calls == [(GOAL, TOPIC)]
+    assert calls == [(GOAL, TOPIC, STEP_1_PRIOR)]
     assert {event for event, _ in events[:-1]} == {"delta"}
     assert json.loads("".join(data["text"] for _, data in events[:-1])) == sent
 
@@ -828,6 +948,23 @@ def test_lesson_stream_errors_after_two_unusable_drafts(lessons, monkeypatch, ca
     assert len(caplog.records) == 2
     assert GOAL not in caplog.text
     assert OBJECTIVE not in caplog.text
+
+
+def test_lessons_pass_an_earlier_taught_graph_to_both_routes(lessons, graphs, monkeypatch):
+    lessons[("user", 1, "step-1")] = main.Lesson.model_validate(lesson()).stored()
+    graphs[("user", 1, "step-1")] = main.TopicGraph.model_validate(graph()).stored()
+    expected = [
+        {"title": "Names to numbers", "objective": "Names to numbers", "state": "taught", "graph": prior_graph()}
+    ]
+
+    calls = serve_lessons(monkeypatch, lesson())
+    assert post_lesson().status_code == 200
+    assert calls == [(GOAL, TOPIC, expected)]
+
+    lessons.pop(("user", 1, "step-2"), None)
+    calls = serve_streams(monkeypatch, lesson())
+    assert read_events(post_lesson_stream().text)[-1][0] == "done"
+    assert calls == [(GOAL, TOPIC, expected)]
 
 
 def test_a_lesson_with_suggestions_round_trips():
@@ -1307,6 +1444,28 @@ def test_project_read_normalizes_legacy_roadmap_from_storage(chat_users, monkeyp
     listed = client.get("/api/projects").json()["projects"]
     project = next(item for item in listed if item["id"] == str(project_id))
     assert [topic["requires"] for topic in project["topics"]] == [[], ["step-1"]]
+
+
+def test_course_returns_roadmap_graphs_and_taught_keys(chat_users):
+    user_id, other_user = chat_users
+
+    async def run():
+        roadmap = [{"id": "step-1", "title": "Names to numbers"}, {"id": "step-2", "title": "Caching"}]
+        project_id = await db.add_project(user_id, "Understand DNS", GOAL, roadmap, {})
+        stored_graph = main.TopicGraph.model_validate(graph()).stored()
+        stored_lesson = main.Lesson.model_validate(lesson()).stored()
+        await db.write_lesson(user_id, project_id, "step-1", stored_lesson)
+        await db.write_graph(user_id, project_id, "step-1", stored_graph)
+
+        assert await db.course(user_id, project_id) == {
+            "topics": roadmap,
+            "graphs": {"step-1": stored_graph},
+            "taught": ["step-1"],
+        }
+        assert await db.course(other_user, project_id) is None
+        assert await db.course(user_id, project_id + 1_000_000) is None
+
+    asyncio.run(run())
 
 
 def test_graph_is_kept_until_overwritten(chat_users):
