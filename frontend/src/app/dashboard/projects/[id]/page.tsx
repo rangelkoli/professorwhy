@@ -7,15 +7,10 @@ import { ProjectChat } from "@/components/project-chat";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Whiteboard } from "@/components/whiteboard";
+import { loadProjects, type Project, type TopicStatus } from "@/lib/projects";
 
 // ponytail: auth() needs the request, so this route can't prerender
 export const instant = false;
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-
-type TopicStatus = "done" | "current" | "todo";
-type Topic = { id: string; title: string; body: string; status: TopicStatus };
-type Project = { id: string; title: string; topics: Topic[] };
 
 function TopicMark({ status }: { status: TopicStatus }) {
   if (status === "done") {
@@ -138,18 +133,10 @@ export default async function ProjectPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ topic?: string | string[] }>;
 }) {
-  const { userId, getToken } = await auth();
+  const { userId } = await auth();
   if (!userId) redirect("/sign-in");
 
-  const token = await getToken();
-  const res = await fetch(`${API_URL}/api/projects`, {
-    headers: { Authorization: `Bearer ${token}` },
-    cache: "no-store",
-  });
-  if (!res.ok) throw new Error(`Could not load projects (${res.status})`);
-
-  const { id } = await params;
-  const { projects }: { projects: Project[] } = await res.json();
+  const [{ id }, projects] = await Promise.all([params, loadProjects()]);
   const project = projects.find((item) => item.id === id);
   if (!project) notFound();
 

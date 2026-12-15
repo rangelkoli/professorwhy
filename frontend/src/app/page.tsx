@@ -1,5 +1,3 @@
-import { auth } from "@clerk/nextjs/server";
-import { redirect } from "next/navigation";
 import type { Metadata, Viewport } from "next";
 
 import { Brand } from "@/components/landing/brand";
@@ -11,9 +9,6 @@ import { Start } from "@/components/landing/start";
 import { Tour } from "@/components/landing/tour";
 
 import "./landing.css";
-
-// ponytail: auth() needs the request, so this route can't prerender
-export const instant = false;
 
 export const metadata: Metadata = {
   title: "professorwhy — Ask why. See it drawn.",
@@ -35,10 +30,7 @@ const stars: Array<{ x: number; y: number; up?: boolean; ask: string }> = [
   { x: 93, y: 30, up: true, ask: "Why do cats purr?" },
 ]
 
-export default async function Home() {
-  const { userId } = await auth();
-  if (userId) redirect("/dashboard");
-
+export default function Home() {
   return (
     <div className="landing">
       {/* Gives every hand-drawn SVG on the page its wobble. */}

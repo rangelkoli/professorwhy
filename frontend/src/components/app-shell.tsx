@@ -3,9 +3,10 @@ import type { ReactNode } from "react";
 
 import { ProjectSidebar } from "@/components/project-sidebar";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
+import { loadProjects } from "@/lib/projects";
 
 export async function AppShell({ children }: { children: ReactNode }) {
-  const preferences = await cookies();
+  const [preferences, projects] = await Promise.all([cookies(), loadProjects().catch(() => [])]);
   const savedWidth = Number(preferences.get("sidebar_width")?.value);
 
   return (
@@ -13,7 +14,7 @@ export async function AppShell({ children }: { children: ReactNode }) {
       defaultOpen={preferences.get("sidebar_state")?.value !== "false"}
       defaultWidth={Number.isFinite(savedWidth) && savedWidth > 0 ? savedWidth : undefined}
     >
-      <ProjectSidebar />
+      <ProjectSidebar projects={projects} />
       <SidebarInset className="has-data-[project-canvas]:h-dvh has-data-[project-canvas]:overflow-hidden">
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 md:hidden">
           <SidebarTrigger className="size-10" />

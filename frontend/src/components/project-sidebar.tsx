@@ -1,6 +1,6 @@
 "use client";
 
-import { UserButton, useAuth } from "@clerk/nextjs";
+import { UserButton } from "@clerk/nextjs";
 import {
   BookOpen,
   Check,
@@ -14,8 +14,9 @@ import {
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId } from "react";
 
+import type { Project, Topic } from "@/lib/projects";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Sidebar,
@@ -29,27 +30,12 @@ import {
   SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarMenuSkeleton,
   SidebarMenuSub,
   SidebarMenuSubButton,
   SidebarMenuSubItem,
   SidebarResizeHandle,
   useSidebar,
 } from "@/components/ui/sidebar";
-
-type Topic = {
-  id: string;
-  title: string;
-  status: "done" | "current" | "todo";
-};
-
-type Project = {
-  id: string;
-  title: string;
-  topics: Topic[];
-};
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 function TopicMark({ status }: { status: Topic["status"] }) {
   if (status === "done") {
@@ -69,19 +55,17 @@ function TopicMark({ status }: { status: Topic["status"] }) {
   }
 
   return (
-    <span className="flex size-4 shrink-0 items-center justify-center rounded-full border border-sidebar-foreground/30 bg-sidebar">
+    <span className="flex size-4 shrink-0 items-center justify-center rounded-full border border-sidebar-foreground/45 bg-sidebar">
       <span className="size-1 rounded-full bg-sidebar-foreground/40" />
     </span>
   );
 }
 
-export function ProjectSidebar() {
+export function ProjectSidebar({ projects }: { projects: Project[] }) {
   const { state, isMobile, setOpen, setOpenMobile, toggleSidebar } = useSidebar();
   const sidebarId = useId();
   const isCollapsed = !isMobile && state === "collapsed";
   const toggleLabel = isMobile ? "Close sidebar" : isCollapsed ? "Expand sidebar" : "Collapse sidebar";
-  const [projects, setProjects] = useState<Project[] | null>(null);
-  const { getToken } = useAuth();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const currentProjectId = pathname.match(/^\/dashboard\/projects\/([^/]+)/)?.[1];
@@ -89,28 +73,6 @@ export function ProjectSidebar() {
   useEffect(() => {
     setOpenMobile(false);
   }, [pathname, searchParams, setOpenMobile]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const token = await getToken();
-        if (!token) return;
-        const res = await fetch(`${API_URL}/api/projects`, {
-          cache: "no-store",
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!res.ok) throw new Error(`Could not load projects (${res.status})`);
-        const data: { projects: Project[] } = await res.json();
-        if (!cancelled) setProjects(data.projects);
-      } catch {
-        if (!cancelled) setProjects([]);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [getToken, pathname]);
 
   return (
     <Sidebar id={sidebarId} collapsible="icon">
@@ -133,7 +95,7 @@ export function ProjectSidebar() {
             <SidebarMenuButton
               onClick={toggleSidebar}
               aria-label={toggleLabel}
-              tooltip={{ children: toggleLabel, hidden: false }}
+              tooltip={{ children: toggleLabel, hidden: isMobile }}
               className="size-8 shrink-0 p-2"
             >
               {isCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
@@ -166,19 +128,12 @@ export function ProjectSidebar() {
           <SidebarGroupLabel>Projects</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {projects === null && (
-                <>
-                  <SidebarMenuSkeleton showIcon />
-                  <SidebarMenuSkeleton showIcon />
-                  <SidebarMenuSkeleton showIcon />
-                </>
-              )}
-              {projects?.length === 0 && (
+              {projects.length === 0 && (
                 <p className="px-2 py-1.5 text-xs text-sidebar-foreground/70 group-data-[collapsible=icon]:hidden">
                   No projects yet
                 </p>
               )}
-              {projects?.map((project, projectIndex) => {
+              {projects.map((project, projectIndex) => {
                 const done = project.topics.filter(
                   (topic) => topic.status === "done",
                 ).length;

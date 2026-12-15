@@ -1,0 +1,24 @@
+import { auth } from "@clerk/nextjs/server";
+import { cache } from "react";
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+export type TopicStatus = "done" | "current" | "todo";
+export type Topic = { id: string; title: string; body: string; status: TopicStatus };
+export type Project = { id: string; title: string; topics: Topic[] };
+
+// ponytail: the sidebar and the page render in one pass, so they share a single request
+export const loadProjects = cache(async (): Promise<Project[]> => {
+  const { getToken } = await auth();
+  const token = await getToken();
+  if (!token) return [];
+
+  const res = await fetch(`${API_URL}/api/projects`, {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`Could not load projects (${res.status})`);
+
+  const data: { projects: Project[] } = await res.json();
+  return data.projects;
+});
