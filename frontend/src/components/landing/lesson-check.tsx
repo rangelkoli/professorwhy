@@ -64,7 +64,7 @@ export function LessonCheck() {
 
   return (
     <section id="check" className="check wrap" aria-labelledby="check-title">
-      <h2 id="check-title">Did it stick? Why does air cool as it rises?</h2>
+      <h2 id="check-title" tabIndex={-1}>Did it stick? Why does air cool as it rises?</h2>
       <div className="answers" role="radiogroup" aria-labelledby="check-title">
         {answers.map((answer, index) => (
           <button

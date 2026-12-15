@@ -71,15 +71,15 @@ export default function Home() {
         </filter>
       </svg>
       <Motion />
-      <main id="top">
+      <header id="top" className="wrap">
+        <Brand />
+        <nav aria-label="Primary">
+          <a href="#how-it-works">How it works</a>
+          <Link href="/sign-in">Sign in</Link>
+        </nav>
+      </header>
+      <main>
         <section className="hero">
-          <header className="wrap">
-            <Brand />
-            <nav aria-label="Primary">
-              <a href="#how-it-works">How it works</a>
-              <Link href="/sign-in">Sign in</Link>
-            </nav>
-          </header>
           <div className="pitch wrap">
             <h1>Ask why.<br />See it drawn.</h1>
             <p>professorwhy explains your question step by step on a whiteboard, then quizzes you on what stuck.</p>
@@ -106,7 +106,7 @@ export default function Home() {
             <h2>What will you ask first?</h2>
             <Start note="Ask your first why." />
           </div>
-          <Scene sizes="(max-width: 1200px) 300vw, 105vw" />
+          <Scene sizes="(max-width: 640px) 300vw, (max-width: 1200px) 120vw, 105vw" />
         </section>
       </main>
       <footer>

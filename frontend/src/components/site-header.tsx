@@ -3,7 +3,6 @@
 import { SignInButton, SignUpButton, UserButton, Show } from "@clerk/nextjs";
 import { usePathname } from "next/navigation";
 import Image from "next/image";
-import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 
@@ -13,10 +12,12 @@ export function SiteHeader() {
 
   return (
     <header className="flex items-center justify-between border-b border-border px-6 py-3">
-      <Link href="/" className="flex items-center gap-2">
+      {/* A full load, so the landing page never inherits the app stylesheet from a soft navigation. */}
+      {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+      <a href="/" className="flex items-center gap-2">
         <Image src="/logo.svg" alt="" width={32} height={32} />
         <span className="text-sm font-medium">professorwhy</span>
-      </Link>
+      </a>
       <div className="flex items-center gap-3">
         <Show when="signed-out">
           <SignInButton>

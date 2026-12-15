@@ -39,7 +39,7 @@ export function Lesson() {
 
   return (
     <>
-      <Scene eager sizes="(max-width: 1200px) 300vw, 150vw">
+      <Scene eager sizes="(max-width: 640px) 300vw, (max-width: 1200px) 180vw, 150vw">
         <svg className="air" viewBox="0 0 3200 940" role="img" aria-label="A pocket of air climbs the mountain. It starts small at 25 °C in the valley, grows as the pressure drops, and reaches −14 °C at 4,000 m.">
           {parts.map(({ tone, air, label: { text, ...label }, arrow }, i) => (
             // The now class starts the drawing when its step comes up, so no group has to remount.
@@ -63,11 +63,11 @@ export function Lesson() {
         <div className="dock">
           {/* aria-disabled, not disabled, so focus stays on Back when it reaches the overview. */}
           <button type="button" onClick={() => step > 0 && setStep(step - 1)} aria-disabled={step === 0} aria-label="Back">←</button>
-          <span>{step} of {parts.length}</span>
+          {step > 0 && <span aria-hidden="true">{step} of {parts.length}</span>}
           <button
             type="button"
             className="go"
-            onClick={() => last ? document.getElementById("check")?.scrollIntoView() : setStep(step + 1)}
+            onClick={() => last ? document.getElementById("check-title")?.focus() : setStep(step + 1)}
           >
             {last ? "Take the quiz" : step ? "Next" : "Start the lesson"}
           </button>

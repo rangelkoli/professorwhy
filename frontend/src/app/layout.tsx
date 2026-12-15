@@ -25,7 +25,8 @@ const gabarito = Gabarito({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"),
+  // Unset locally, so Next falls back to its own default origin instead of a hard-coded host.
+  metadataBase: process.env.NEXT_PUBLIC_SITE_URL ? new URL(process.env.NEXT_PUBLIC_SITE_URL) : undefined,
   title: { default: "professorwhy", template: "%s · professorwhy" },
   description:
     "professorwhy explains your question step by step on a whiteboard, then quizzes you on what stuck.",

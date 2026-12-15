@@ -36,8 +36,10 @@
 /* Read by screen readers, never seen. */
 .landing .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 /* The page paints its own sky and night, so the browser's overscroll shows the same colours. */
-:root:has(.landing) { background: #06142f }
-:root:has(.landing) body { margin: 0; background: #b9d1f6 }
+:root:has(.landing) { background: #2c57a6 }
+:root:has(.landing) body { margin: 0 }
+/* Focus lands on a heading only when the page moves it there, so it needs no ring. */
+.landing [tabindex="-1"]:focus { outline: none }
 .landing .wrap { width: min(100% - 48px,1240px); margin-inline: auto }
 .landing .defs { position: absolute; width: 0; height: 0 }
 .landing .brand { display: flex; align-items: center; gap: 10px; font-size: 21px; font-weight: 650; letter-spacing: -.02em }
@@ -60,10 +62,13 @@
 .landing .night .start p { text-shadow: none }
 
 /* Hero: words on the left over the valley, the lesson drawn up the ridge on the right */
-.landing .hero { position: relative; isolation: isolate; display: flex; flex-direction: column; min-height: max(100svh,680px); overflow: clip; background: linear-gradient(#b9d1f6,#dfeafc 42%,#fff0d6 74%) }
-.landing .hero header { display: flex; justify-content: space-between; align-items: center; height: 84px }
-.landing .hero header nav { display: flex; gap: 28px; font-weight: 600 }
-.landing .hero header nav a:hover,.landing footer nav a:hover { text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 2px }
+.landing { --bar: 84px; position: relative }
+/* Outside main so it is the banner landmark, laid over the hero's sky. */
+.landing > header { position: absolute; inset: 0 0 auto; z-index: 1; display: flex; justify-content: space-between; align-items: center; height: var(--bar) }
+.landing > header nav { display: flex; gap: 28px; font-weight: 600 }
+.landing > header nav a { white-space: nowrap }
+.landing .hero { position: relative; isolation: isolate; display: flex; flex-direction: column; min-height: max(100svh,680px); padding-top: var(--bar); overflow: clip; background: linear-gradient(#b9d1f6,#dfeafc 42%,#fff0d6 74%) }
+.landing > header nav a:hover,.landing footer nav a:hover { text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 2px }
 .landing .pitch { padding-block: clamp(16px,4.4svh,56px) 40px }
 .landing .pitch > p { max-width: 500px; margin: clamp(16px,2.6svh,28px) 0 clamp(20px,3.2svh,36px); font-size: clamp(18px,1.4vw,22px); line-height: 1.42 }
 
@@ -150,7 +155,7 @@
 
 @media(max-width: 1200px) {
   .landing .hero { --scene: max(clamp(300px,88vw,340px),min(56vw,520px)); min-height: 0; background: linear-gradient(#b9d1f6,#dfeafc 46%,#fff0d6 68%) }
-  .landing .hero header { height: 72px }
+  .landing { --bar: 72px }
   .landing .pitch { padding-bottom: 0 }
   .landing h1 { font-size: clamp(52px,15.5vw,104px) }
   .landing .hero .landscape { position: relative; inset: auto; height: var(--scene); margin-top: 92px }
@@ -174,6 +179,8 @@
 }
 @media(max-width: 640px) {
   .landing .start > .button { width: 100% }
+  /* The footer repeats this link, and the header has room for one beside the brand. */
+  .landing > header nav a[href="#how-it-works"] { display: none }
   .landing .answers { grid-template-columns: 1fr; gap: 12px }
   .landing .answers button { flex-direction: row; gap: 20px; padding: 20px 24px; font-size: 18px; text-align: left; border-radius: 32px }
   .landing .sketch { flex: none; width: 112px; stroke-width: 4 }
@@ -209,14 +216,15 @@
   .landing .peaks,.landing .air { --far: .8; --from: 15% }
   .landing .hero .sun { animation: lp-sunrise 2.4s var(--ease) .2s backwards }
 
-  /* The lesson draws itself on load, one pocket of air after another.
-     The .now copy of each rule swaps the animation name, which restarts that one pocket when its step comes up. */
-  .landing .air :is(path,.pocket) { stroke-dasharray: 1 2; animation: lp-ink .7s cubic-bezier(.5,0,.2,1) backwards; animation-delay: calc(var(--i) * .5s) }
-  .landing .air .pocket { animation: lp-ink .7s cubic-bezier(.5,0,.2,1) backwards,lp-fill .5s backwards; animation-delay: calc(var(--i) * .5s + .25s) }
-  .landing .air :is(text,.molecule) { animation: lp-fade .4s backwards; animation-delay: calc(var(--i) * .5s + .6s) }
-  .landing .air .now :is(path,.pocket) { animation-name: lp-ink-now; animation-delay: 0s }
-  .landing .air .now .pocket { animation-name: lp-ink-now,lp-fill-now; animation-delay: 0s,.25s }
-  .landing .air .now :is(text,.molecule) { animation-name: lp-fade-now; animation-delay: .15s }
+  /* The overview draws itself on load, one pocket of air after another. Once a step is open only its pocket animates,
+     under its own keyframe names, so the pocket it replaces is never redrawn. */
+  .landing .air :is(path,.pocket) { stroke-dasharray: 1 2 }
+  .landing .air:not(:has(.now)) :is(path,.pocket) { animation: lp-ink .7s cubic-bezier(.5,0,.2,1) backwards; animation-delay: calc(var(--i) * .5s) }
+  .landing .air:not(:has(.now)) .pocket { animation: lp-ink .7s cubic-bezier(.5,0,.2,1) backwards,lp-fill .5s backwards; animation-delay: calc(var(--i) * .5s + .25s) }
+  .landing .air:not(:has(.now)) :is(text,.molecule) { animation: lp-fade .4s backwards; animation-delay: calc(var(--i) * .5s + .6s) }
+  .landing .air .now :is(path,.pocket) { animation: lp-ink-now .7s cubic-bezier(.5,0,.2,1) backwards }
+  .landing .air .now .pocket { animation: lp-ink-now .7s cubic-bezier(.5,0,.2,1) backwards,lp-fill-now .5s .25s backwards }
+  .landing .air .now :is(text,.molecule) { animation: lp-fade-now .4s .15s backwards }
   .landing .lesson p { animation: lp-fade .4s }
 
   .landing .pick-ring rect { transition: stroke-dashoffset .6s cubic-bezier(.5,0,.2,1) }
