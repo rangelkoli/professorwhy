@@ -3,8 +3,9 @@ import { shadcn } from "@clerk/ui/themes";
 import { Suspense } from "react";
 
 import { SiteHeader } from "@/components/site-header";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Geist, Geist_Mono, Shantell_Sans } from "next/font/google";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -17,6 +18,11 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+const shantellSans = Shantell_Sans({
+  variable: "--font-shantell-sans",
+  subsets: ["latin"],
+});
+
 export const metadata: Metadata = {
   title: "professorwhy",
   description: "Next.js + FastAPI + LangGraph starter",
@@ -26,14 +32,16 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} ${shantellSans.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
         <ClerkProvider appearance={{ theme: shadcn }}>
-          <Suspense>
-            <SiteHeader />
-          </Suspense>
-          {children}
+          <TooltipProvider>
+            <Suspense>
+              <SiteHeader />
+            </Suspense>
+            {children}
+          </TooltipProvider>
         </ClerkProvider>
       </body>
     </html>

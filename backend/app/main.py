@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg import Error as PostgresError
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 
 from app import db
 from app.auth import require_auth
@@ -23,13 +23,20 @@ app.add_middleware(
 )
 
 
+class Attachment(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    content: Annotated[str, StringConstraints(max_length=100_000)]
+
+
 class Message(BaseModel):
     role: Literal["user", "assistant"]
     content: str
+    attachments: list[Attachment] = []
 
 
 class ChatRequest(BaseModel):
-    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    content: str = ""
+    attachments: Annotated[list[Attachment], Field(max_length=5)] = []
 
 
 class ChatHistory(BaseModel):
@@ -58,16 +65,35 @@ def health() -> dict:
 @app.get("/api/chat")
 async def get_chat(response: Response, user_id: str = Depends(chat_owner)) -> ChatHistory:
     response.headers["Cache-Control"] = "no-store"
-    return ChatHistory(messages=await db.history(user_id))
+    return ChatHistory.model_validate({"messages": await db.history(user_id)})
+
+
+def with_attachments(messages: list[dict], prompt: str, attachments: list[Attachment]) -> list[dict]:
+    """Agent input: plain role/content turns, with file text folded into the last one."""
+    files = "\n\n".join(
+        f'<file name="{a.name}">\n{a.content}\n</file>' for a in attachments
+    )
+    content = f"{prompt}\n\n{files}".strip()
+    return [
+        *[{"role": m["role"], "content": m["content"]} for m in messages[:-1]],
+        {"role": "user", "content": content},
+    ]
 
 
 @app.post("/api/chat")
 async def chat(req: ChatRequest, response: Response, user_id: str = Depends(chat_owner)) -> ChatHistory:
-    turn_id, messages = await db.start_turn(user_id, req.content)
+    prompt = req.content.strip()
+    if not prompt and not req.attachments:
+        raise HTTPException(status_code=422, detail="Add a message or a file")
+    turn_id, messages = await db.start_turn(
+        user_id, prompt, [a.model_dump() for a in req.attachments]
+    )
     try:
-        reply = await run_agent(messages)
+        reply = await run_agent(with_attachments(messages, prompt, req.attachments))
     except Exception:
         logger.exception("Agent failed to generate a reply")
         raise HTTPException(status_code=502, detail="Your message was saved, but no reply was generated")
     response.headers["Cache-Control"] = "no-store"
-    return ChatHistory(messages=await db.finish_turn(user_id, turn_id, reply))
+    return ChatHistory.model_validate(
+        {"messages": await db.finish_turn(user_id, turn_id, reply)}
+    )

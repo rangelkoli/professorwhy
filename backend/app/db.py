@@ -3,6 +3,7 @@ import os
 from contextlib import asynccontextmanager
 
 from psycopg import AsyncConnection
+from psycopg.types.json import Jsonb
 
 
 class DatabaseNotConfigured(Exception):
@@ -31,53 +32,57 @@ async def migrate():
             )
             """)
         await conn.execute("""
+            ALTER TABLE chat_turns
+            ADD COLUMN IF NOT EXISTS attachments jsonb NOT NULL DEFAULT '[]'::jsonb
+            """)
+        await conn.execute("""
             CREATE INDEX IF NOT EXISTS chat_turns_user_id_id_idx
             ON chat_turns (user_id, id)
             """)
 
 
-async def read_history(conn: AsyncConnection, user_id: str) -> list[dict[str, str]]:
+async def read_history(conn: AsyncConnection, user_id: str) -> list[dict]:
     rows = await conn.execute(
-        "SELECT prompt, reply FROM chat_turns WHERE user_id = %s ORDER BY id",
+        "SELECT prompt, reply, attachments FROM chat_turns WHERE user_id = %s ORDER BY id",
         (user_id,),
     )
     return messages_from_turns(await rows.fetchall())
 
 
-async def history(user_id: str) -> list[dict[str, str]]:
+async def history(user_id: str) -> list[dict]:
     async with database() as conn:
         return await read_history(conn, user_id)
 
 
-def messages_from_turns(turns) -> list[dict[str, str]]:
+def messages_from_turns(turns) -> list[dict]:
     messages = []
-    for prompt, reply in turns:
-        messages.append({"role": "user", "content": prompt})
+    for prompt, reply, attachments in turns:
+        messages.append({"role": "user", "content": prompt, "attachments": attachments})
         if reply is not None:
-            messages.append({"role": "assistant", "content": reply})
+            messages.append({"role": "assistant", "content": reply, "attachments": []})
     return messages
 
 
-async def start_turn(user_id: str, prompt: str) -> tuple[int, list[dict[str, str]]]:
+async def start_turn(user_id: str, prompt: str, attachments: list[dict]) -> tuple[int, list[dict]]:
     async with database() as conn:
         inserted = await conn.execute(
-            "INSERT INTO chat_turns (user_id, prompt) VALUES (%s, %s) RETURNING id",
-            (user_id, prompt),
+            "INSERT INTO chat_turns (user_id, prompt, attachments) VALUES (%s, %s, %s) RETURNING id",
+            (user_id, prompt, Jsonb(attachments)),
         )
         turn_id, = await inserted.fetchone()
         completed = await conn.execute(
             """
-            SELECT prompt, reply FROM chat_turns
+            SELECT prompt, reply, attachments FROM chat_turns
             WHERE user_id = %s AND id < %s AND reply IS NOT NULL ORDER BY id
             """,
             (user_id, turn_id),
         )
         messages = messages_from_turns(await completed.fetchall())
-    messages.append({"role": "user", "content": prompt})
+    messages.append({"role": "user", "content": prompt, "attachments": attachments})
     return turn_id, messages
 
 
-async def finish_turn(user_id: str, turn_id: int, reply: str) -> list[dict[str, str]]:
+async def finish_turn(user_id: str, turn_id: int, reply: str) -> list[dict]:
     async with database() as conn:
         await conn.execute(
             "UPDATE chat_turns SET reply = %s WHERE user_id = %s AND id = %s",

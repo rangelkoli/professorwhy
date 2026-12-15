@@ -61,25 +61,58 @@ def test_chat_persists_and_isolates_history(chat_users, monkeypatch):
         if messages[-1]["content"] == "fails":
             raise RuntimeError("agent unavailable")
         if messages[-1]["content"] == "first":
-            assert await db.history(user_id) == [{"role": "user", "content": "first"}]
+            assert await db.history(user_id) == [
+                {"role": "user", "content": "first", "attachments": []}
+            ]
         return "answer"
 
     monkeypatch.setattr(main, "run_agent", agent)
     assert client.post("/api/chat", json={"content": " "}).status_code == 422
     first = [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "answer"},
+        {"role": "user", "content": "first", "attachments": []},
+        {"role": "assistant", "content": "answer", "attachments": []},
     ]
     assert client.post("/api/chat", json={"content": "first"}).json() == {"messages": first}
     assert client.post("/api/chat", json={"content": "fails"}).status_code == 502
     saved = client.get("/api/chat")
     assert saved.headers["Cache-Control"] == "no-store"
-    assert saved.json() == {"messages": [*first, {"role": "user", "content": "fails"}]}
+    assert saved.json() == {
+        "messages": [*first, {"role": "user", "content": "fails", "attachments": []}]
+    }
 
     assert client.post("/api/chat", json={"content": "follow-up"}).status_code == 200
-    assert calls[-1] == [*first, {"role": "user", "content": "follow-up"}]
+    assert calls[-1] == [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "answer"},
+        {"role": "user", "content": "follow-up"},
+    ]
 
     monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": other_user})
     assert client.get("/api/chat").json() == {"messages": []}
     assert client.post("/api/chat", json={"content": "private"}).status_code == 200
     assert calls[-1] == [{"role": "user", "content": "private"}]
+
+
+def test_chat_attachments(chat_users, monkeypatch):
+    user_id, _ = chat_users
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
+    calls = []
+
+    async def agent(messages):
+        calls.append(messages)
+        return "read it"
+
+    monkeypatch.setattr(main, "run_agent", agent)
+    attachment = {"name": "notes.md", "content": "# Notes\nDNS caches answers."}
+
+    assert client.post("/api/chat", json={"content": "", "attachments": []}).status_code == 422
+    res = client.post("/api/chat", json={"content": "", "attachments": [attachment]})
+    assert res.status_code == 200
+    assert res.json()["messages"][0] == {
+        "role": "user",
+        "content": "",
+        "attachments": [attachment],
+    }
+    assert '<file name="notes.md">' in calls[-1][-1]["content"]
+    assert "DNS caches answers." in calls[-1][-1]["content"]
+    assert client.get("/api/chat").json()["messages"][0]["attachments"] == [attachment]
