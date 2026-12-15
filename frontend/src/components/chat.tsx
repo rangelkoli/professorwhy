@@ -2,7 +2,7 @@
 
 import { useAuth } from "@clerk/nextjs";
 import { FileText } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ChatComposer, type Attachment } from "@/components/chat-composer";
 import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
@@ -17,17 +17,31 @@ type ChatHistory = { messages: Message[] };
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
+const DEFAULT_SUGGESTIONS = [
+  "Why is the sky blue?",
+  "How does DNS resolve a domain?",
+  "Quiz me on what I've learned",
+];
+
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Request failed";
 }
 
-export function Chat() {
+export function Chat({
+  header,
+  suggestions = DEFAULT_SUGGESTIONS,
+}: {
+  header?: ReactNode;
+  suggestions?: string[];
+}) {
   const { getToken } = useAuth();
   const [messages, setMessages] = useState<Message[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+  const endRef = useRef<HTMLDivElement>(null);
+  const didSendRef = useRef(false);
 
   const request = useCallback(
     async (init: RequestInit = {}) => {
@@ -60,6 +74,12 @@ export function Chat() {
     return () => controller.abort();
   }, [request, reload]);
 
+  useEffect(() => {
+    if (!didSendRef.current) return;
+    didSendRef.current = false;
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages, busy]);
+
   function reloadHistory() {
     setHistoryError(null);
     setMessages(null);
@@ -69,6 +89,8 @@ export function Chat() {
   async function send(content: string, attachments: Attachment[]) {
     setBusy(true);
     setSendError(null);
+    didSendRef.current = true;
+    setMessages((current) => [...(current ?? []), { role: "user", content, attachments }]);
 
     try {
       const res = await request({
@@ -100,71 +122,134 @@ export function Chat() {
     }
   }
 
+  const hasMessages = (messages?.length ?? 0) > 0;
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-6">
-      <div className="flex-1 space-y-4 overflow-y-auto">
-        {messages === null && !historyError && (
-          <p className="text-sm text-muted-foreground">Loading saved chat…</p>
-        )}
-        {messages?.length === 0 && (
-          <p className="text-sm text-muted-foreground">
-            Ask something — start with a “why”.
-          </p>
-        )}
-        {messages?.map((m, i) => (
-          <div
-            key={i}
-            className={
-              m.role === "user"
-                ? "ml-auto w-fit max-w-[85%] rounded-lg bg-primary px-4 py-2 font-marker text-sm wrap-anywhere whitespace-pre-wrap text-primary-foreground"
-                : "max-w-[85%] font-marker text-sm wrap-anywhere whitespace-pre-wrap"
-            }
-          >
-            {m.attachments && m.attachments.length > 0 && (
-              <ul
-                className={`${m.content ? "mb-1.5" : ""} flex flex-wrap gap-1.5 whitespace-normal`}
-              >
-                {m.attachments.map((file) => (
-                  <li
-                    key={file.name}
-                    className="flex max-w-52 items-center gap-1 rounded-md bg-primary-foreground/15 px-1.5 py-0.5 text-xs"
-                  >
-                    <FileText className="size-3 shrink-0" />
-                    <span className="truncate">{file.name}</span>
-                  </li>
-                ))}
-              </ul>
+    <div
+      data-dashboard-shell
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 sm:px-6"
+    >
+      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col pt-6 md:pt-8">
+        {header}
+
+        <section
+          aria-labelledby="ask-heading"
+          className={header ? "mt-7 flex flex-1 flex-col" : "flex flex-1 flex-col"}
+        >
+          <div className="mb-3 flex items-baseline justify-between gap-2">
+            <h2 id="ask-heading" className="text-sm font-semibold">
+              Ask professorwhy
+            </h2>
+            {hasMessages && (
+              <span className="text-xs text-muted-foreground">
+                Saved conversation
+              </span>
             )}
-            {m.content}
           </div>
-        ))}
-        {busy && (
-          <p className="font-marker text-sm text-muted-foreground">Thinking…</p>
-        )}
+
+          <div className="flex flex-1 flex-col">
+            {messages === null && !historyError && (
+              <p className="text-sm text-muted-foreground">Loading saved chat…</p>
+            )}
+
+            {messages?.length === 0 && !busy && suggestions.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {suggestions.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void send(prompt, [])}
+                    className="rounded-full border border-border bg-card px-3.5 py-1.5 text-xs text-foreground/85 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-[#7251FA]/40 hover:bg-[#7251FA]/[0.04] hover:text-foreground disabled:opacity-50"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div
+              role="log"
+              aria-label="Conversation"
+              className={hasMessages ? "space-y-4 pb-4" : undefined}
+            >
+              {messages?.map((m, i) => (
+                <div
+                  key={i}
+                  className={
+                    m.role === "user"
+                      ? "ml-auto w-fit max-w-[85%] rounded-2xl bg-primary px-4 py-2.5 font-marker text-sm wrap-anywhere whitespace-pre-wrap text-primary-foreground"
+                      : "max-w-[85%] rounded-2xl border border-border/70 bg-muted/35 px-4 py-2.5 font-marker text-sm wrap-anywhere whitespace-pre-wrap"
+                  }
+                >
+                  <span className="sr-only">
+                    {m.role === "user" ? "You said: " : "professorwhy said: "}
+                  </span>
+                  {m.attachments && m.attachments.length > 0 && (
+                    <ul
+                      className={`${m.content ? "mb-1.5" : ""} flex flex-wrap gap-1.5 whitespace-normal`}
+                    >
+                      {m.attachments.map((file) => (
+                        <li
+                          key={file.name}
+                          className="flex max-w-52 items-center gap-1 rounded-md bg-primary-foreground/15 px-1.5 py-0.5 text-xs"
+                        >
+                          <FileText className="size-3 shrink-0" />
+                          <span className="truncate">{file.name}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {m.content}
+                </div>
+              ))}
+            </div>
+
+            <p
+              role="status"
+              className={busy ? "py-2 font-marker text-sm text-muted-foreground" : "sr-only"}
+            >
+              {busy ? "Thinking…" : ""}
+            </p>
+            <div ref={endRef} />
+
+            <div
+              className={`sticky bottom-0 ${
+                hasMessages ? "mt-auto" : "mt-4"
+              } bg-gradient-to-t from-background via-background/95 to-transparent pt-3 pb-4 md:pb-6`}
+            >
+              <div className="flex flex-col gap-2">
+                {sendError && (
+                  <Alert variant="destructive">
+                    <AlertTitle>{sendError}</AlertTitle>
+                  </Alert>
+                )}
+                {historyError && (
+                  <Alert variant="destructive">
+                    <AlertTitle>{historyError}</AlertTitle>
+                    <AlertAction>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={reloadHistory}
+                      >
+                        Retry
+                      </Button>
+                    </AlertAction>
+                  </Alert>
+                )}
+                <ChatComposer
+                  onSubmit={send}
+                  busy={busy}
+                  disabled={messages === null}
+                  placeholder='Ask anything — start with a "why"…'
+                />
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
-
-      {sendError && (
-        <Alert variant="destructive">
-          <AlertTitle>{sendError}</AlertTitle>
-        </Alert>
-      )}
-      {historyError && (
-        <Alert variant="destructive">
-          <AlertTitle>{historyError}</AlertTitle>
-          <AlertAction>
-            <Button type="button" size="xs" variant="outline" onClick={reloadHistory}>
-              Retry
-            </Button>
-          </AlertAction>
-        </Alert>
-      )}
-
-      <ChatComposer
-        onSubmit={send}
-        busy={busy}
-        disabled={messages === null}
-        placeholder="Ask anything…"
-      />
     </div>
   );
 }

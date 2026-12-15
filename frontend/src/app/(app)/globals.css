@@ -272,37 +272,195 @@
   outline-offset: 3px;
 }
 
-.board-option {
-  border-radius: 6px;
-  padding: 4px 0;
-  color: var(--marker-blue);
+/* Check yourself: lettered choices written on the board. */
+.board-quiz {
+  display: grid;
+  gap: 48px;
+  margin-top: 32px;
+}
+.board-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 10px 14px;
+  margin-top: 16px;
+}
+.board-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  width: 100%;
+  min-height: 56px;
+  padding: 11px 16px 11px 12px;
+  border: 1.75px solid oklch(from var(--marker-ink) l c h / 0.16);
+  border-radius: 14px 18px 12px 20px / 18px 12px 20px 14px;
+  color: var(--marker-ink);
+  font: inherit;
+  font-size: 19px;
+  line-height: 1.35;
   text-align: left;
-  text-decoration: underline;
-  text-decoration-thickness: 1.5px;
-  text-underline-offset: 5px;
-  text-decoration-color: oklch(from var(--marker-blue) l c h / 0.35);
   cursor: pointer;
+  transition: border-color 120ms ease-out, background-color 120ms ease-out, opacity 200ms ease-out;
 }
-.board-option:hover:not(:disabled) {
-  text-decoration-color: currentColor;
+.board-choice-key {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin-top: -2px;
+  border: 2px solid oklch(from var(--marker-ink) l c h / 0.4);
+  border-radius: 52% 48% 55% 45% / 47% 55% 45% 53%;
+  color: oklch(from var(--marker-ink) l c h / 0.75);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  transition: border-color 120ms ease-out, color 120ms ease-out;
 }
-.board-option:focus-visible {
+.board-choice-text {
+  flex: 1;
+  min-width: 0;
+  padding-top: 1px;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.board-choice-mark {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-top: 2px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.board-choice-mark path {
+  stroke-dasharray: 1;
+}
+
+.board-choice:hover:not(:disabled) {
+  border-color: oklch(from var(--marker-blue) l c h / 0.6);
+  background: oklch(from var(--marker-blue) l c h / 0.07);
+}
+.board-choice:hover:not(:disabled) .board-choice-key {
+  border-color: var(--marker-blue);
+  color: var(--marker-blue);
+}
+.board-choice:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.board-choice:focus-visible {
   outline: 2px solid var(--marker-blue);
   outline-offset: 3px;
 }
-.board-option:disabled {
-  opacity: 0.6;
+.board-choice:disabled {
+  opacity: 0.4;
   cursor: default;
 }
-.board-option.is-right,
-.board-option.is-wrong {
+.board-choice.is-right,
+.board-choice.is-wrong,
+.board-choice.is-revealed {
   opacity: 1;
 }
-.board-option.is-right {
+
+.board-choice.is-right {
+  border-color: var(--marker-green);
+  background: oklch(from var(--marker-green) l c h / 0.1);
   color: var(--marker-green);
 }
-.board-option.is-wrong {
+.board-choice.is-wrong {
+  border-color: var(--marker-red);
+  background: oklch(from var(--marker-red) l c h / 0.08);
   color: var(--marker-red);
+}
+.board-choice.is-right .board-choice-key {
+  border-color: var(--marker-green);
+  background: var(--marker-green);
+  color: var(--background);
+}
+.board-choice.is-wrong .board-choice-key {
+  border-color: var(--marker-red);
+  background: var(--marker-red);
+  color: var(--background);
+}
+.board-choice.is-wrong .board-choice-text {
+  text-decoration: line-through;
+  text-decoration-thickness: 2px;
+  text-decoration-color: oklch(from var(--marker-red) l c h / 0.7);
+}
+.board-choice.is-revealed {
+  border-style: dashed;
+  border-color: var(--marker-green);
+  color: var(--marker-green);
+}
+.board-choice.is-revealed .board-choice-key {
+  border-color: var(--marker-green);
+  color: var(--marker-green);
+}
+
+.board-verdict {
+  padding-left: 16px;
+  border-left: 3px solid;
+}
+.board-verdict.is-right {
+  border-color: oklch(from var(--marker-green) l c h / 0.6);
+}
+.board-verdict.is-wrong {
+  border-color: oklch(from var(--marker-red) l c h / 0.6);
+}
+
+/* Where to next: arrows off the board, not answers. */
+.board-next {
+  margin-top: 56px;
+  padding-top: 24px;
+  border-top: 2px dashed oklch(from var(--marker-ink) l c h / 0.2);
+}
+.board-next-heading {
+  color: oklch(from var(--marker-ink) l c h / 0.6);
+  font-size: 15px;
+  font-weight: 600;
+}
+.board-next ul {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  margin-top: 8px;
+}
+.board-next-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 2px;
+  border-radius: 6px;
+  color: var(--marker-blue);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.board-next-arrow {
+  flex: none;
+  width: 22px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transform: translateY(2px);
+  transition: transform 150ms ease-out;
+}
+.board-next-link:hover .board-next-text {
+  text-decoration: underline wavy;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 6px;
+  text-decoration-color: oklch(from var(--marker-blue) l c h / 0.6);
+}
+.board-next-link:hover .board-next-arrow {
+  transform: translate(4px, 2px);
+}
+.board-next-link:focus-visible {
+  outline: 2px solid var(--marker-blue);
+  outline-offset: 3px;
 }
 
 .board-edge path {
@@ -326,9 +484,17 @@
     opacity: 0;
   }
 }
+@keyframes board-stroke {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
   .board-card {
     animation: board-write 0.5s linear both;
+  }
+  .board-choice-mark path {
+    animation: board-stroke 280ms ease-out both;
   }
   .whiteboard {
     animation: board-appear 240ms ease-out;

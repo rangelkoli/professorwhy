@@ -9,6 +9,7 @@ export type Attachment = { name: string; content: string };
 
 const MAX_FILES = 5;
 const MAX_FILE_BYTES = 100_000;
+const MAX_MESSAGE_CHARS = 20_000;
 const TEXT_FILE = /\.(txt|md|markdown|csv|tsv|json|ya?ml|toml|xml|html?|css|jsx?|tsx?|py|rb|go|rs|java|kt|c|h|cc|cpp|cs|php|sh|sql|log)$/i;
 const TEXT_ACCEPT =
   "text/*,.txt,.md,.markdown,.csv,.tsv,.json,.yml,.yaml,.toml,.xml,.html,.css,.js,.jsx,.ts,.tsx,.py,.rb,.go,.rs,.java,.kt,.c,.h,.cc,.cpp,.cs,.php,.sh,.sql,.log";
@@ -32,29 +33,38 @@ export function ChatComposer({
   const [attachError, setAttachError] = useState<string | null>(null);
   const [files, setFiles] = useState<Attachment[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
+  const sending = useRef(false);
 
   async function addFiles(selected: FileList | null) {
     if (!selected) return;
-    setAttachError(null);
 
+    const errors: string[] = [];
     const next = [...files];
     for (const file of Array.from(selected)) {
       if (next.length >= MAX_FILES) {
-        setAttachError(`Up to ${MAX_FILES} files per message.`);
+        errors.push(`Up to ${MAX_FILES} files per message.`);
         break;
       }
-      if (next.some((f) => f.name === file.name)) continue;
+      if (next.some((f) => f.name === file.name)) {
+        errors.push(`${file.name} is already attached.`);
+        continue;
+      }
       if (!isTextFile(file)) {
-        setAttachError(`${file.name} is not a text file.`);
+        errors.push(`${file.name} is not a text file.`);
         continue;
       }
       if (file.size > MAX_FILE_BYTES) {
-        setAttachError(`${file.name} is over 100 KB.`);
+        errors.push(`${file.name} is over 100 KB.`);
         continue;
       }
       next.push({ name: file.name, content: await file.text() });
     }
-    setFiles(next);
+    setAttachError(errors.join(" ") || null);
+    // Merge into the latest files: another pick or a removal may have landed while the text was read.
+    const added = next.slice(files.length);
+    setFiles((current) =>
+      [...current, ...added.filter((a) => !current.some((f) => f.name === a.name))].slice(0, MAX_FILES),
+    );
   }
 
   function removeFile(name: string) {
@@ -65,12 +75,20 @@ export function ChatComposer({
   async function send(e: React.FormEvent) {
     e.preventDefault();
     const content = input.trim();
-    if ((!content && files.length === 0) || busy || disabled) return;
+    if ((!content && files.length === 0) || busy || disabled || sending.current) return;
 
-    const ok = await onSubmit(content, files);
-    if (ok) {
-      setInput("");
-      setFiles([]);
+    // Clear now so typing during the reply is kept; put the draft back only if the send failed.
+    sending.current = true;
+    const draft = input;
+    const sent = files;
+    setInput("");
+    setFiles([]);
+    setAttachError(null);
+    const ok = await onSubmit(content, sent);
+    sending.current = false;
+    if (!ok) {
+      setInput((current) => current || draft);
+      setFiles((current) => (current.length > 0 ? current : sent));
     }
   }
 
@@ -83,7 +101,7 @@ export function ChatComposer({
       )}
       <form
         onSubmit={send}
-        className="rounded-3xl border border-border bg-card p-2 shadow-[0_2px_10px_rgba(0,0,0,0.04)] transition-[border-color,box-shadow] focus-within:border-foreground/25 focus-within:shadow-[0_4px_20px_rgba(0,0,0,0.06)]"
+        className="rounded-3xl border border-border bg-card p-2.5 shadow-[0_4px_20px_rgba(0,0,0,0.05)] transition-[border-color,box-shadow] focus-within:border-[#7251FA]/40 focus-within:shadow-[0_6px_24px_rgba(114,81,250,0.08)]"
       >
         {files.length > 0 && (
           <ul className="flex flex-wrap gap-1.5 px-2 pt-2">
@@ -116,6 +134,7 @@ export function ChatComposer({
             }
           }}
           rows={1}
+          maxLength={MAX_MESSAGE_CHARS}
           placeholder={placeholder}
           aria-label="Message"
           disabled={disabled}
@@ -139,7 +158,7 @@ export function ChatComposer({
             disabled={busy || disabled}
             aria-label="Attach files"
             title="Attach text files"
-            className="flex size-8 items-center justify-center rounded-full text-muted-foreground/80 transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+            className="flex size-8 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
           >
             <Plus className="size-4" />
           </button>
@@ -147,7 +166,7 @@ export function ChatComposer({
             type="submit"
             aria-label="Send"
             disabled={busy || disabled || (!input.trim() && files.length === 0)}
-            className="flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground transition-[background-color,transform] hover:opacity-90 active:scale-95 disabled:bg-muted disabled:text-muted-foreground/60 disabled:active:scale-100"
+            className="flex size-8 items-center justify-center rounded-full bg-[#5B3FD0] text-white transition-[background-color,transform] hover:bg-[#7251FA] active:scale-95 disabled:bg-muted disabled:text-muted-foreground/60 disabled:active:scale-100"
           >
             <ArrowUp className="size-4" />
           </button>

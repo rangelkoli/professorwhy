@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ListChecks,
   LayoutDashboard,
+  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -63,7 +64,7 @@ function TopicMark({ status }: { status: Topic["status"] }) {
 
 export function ProjectSidebar({ projects }: { projects: Project[] }) {
   const { state, isMobile, setOpen, setOpenMobile, toggleSidebar } = useSidebar();
-  const { openUserProfile } = useClerk();
+  const { openUserProfile, signOut } = useClerk();
   const sidebarId = useId();
   const isCollapsed = !isMobile && state === "collapsed";
   const toggleLabel = isMobile ? "Close sidebar" : isCollapsed ? "Expand sidebar" : "Collapse sidebar";
@@ -258,17 +259,28 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
       <SidebarFooter className="border-t border-sidebar-border">
         <SidebarMenu>
           <SidebarMenuItem>
-            <button
-              type="button"
-              onClick={() => openUserProfile()}
-              aria-label="Open account settings"
-              className="flex h-8 w-full items-center gap-1 rounded-md px-1 text-left hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
-            >
-              <UserAvatar appearance={{ elements: { avatarBox: "size-6!" } }} />
-              <span className="text-sm text-sidebar-foreground/70 group-data-[collapsible=icon]:hidden">
-                Account
-              </span>
-            </button>
+            <div className="flex items-center gap-1 group-data-[collapsible=icon]:flex-col">
+              <button
+                type="button"
+                onClick={() => openUserProfile()}
+                aria-label="Open account settings"
+                className="flex h-8 min-w-0 flex-1 items-center gap-1 rounded-md px-1 text-left hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+              >
+                <UserAvatar appearance={{ elements: { avatarBox: "size-6!" } }} />
+                <span className="truncate text-sm text-sidebar-foreground/70 group-data-[collapsible=icon]:hidden">
+                  Account
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => signOut({ redirectUrl: "/" })}
+                aria-label="Sign out"
+                title="Sign out"
+                className="flex size-8 shrink-0 items-center justify-center rounded-md text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+              >
+                <LogOut className="size-4" />
+              </button>
+            </div>
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>

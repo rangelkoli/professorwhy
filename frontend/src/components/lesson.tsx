@@ -138,6 +138,11 @@ function Selectable({
   );
 }
 
+const LETTERS = "ABCDEFGH";
+const TICK = "M 3.5 13 C 6 14.5, 8 17, 9.5 20 C 12 13.5, 16 7.5, 21 3.5";
+const CROSS = "M 4.5 4 C 9 9, 15 15, 20 20.5 M 19.5 4 C 14 9.5, 9.5 15, 4 20";
+const ARROW = "M 2 8 C 8 7, 14 9, 20 8 M 14.5 3 C 16.5 5, 18.5 6.5, 20 8 C 18.5 9.5, 16.5 11, 14.5 13";
+
 function Check({ questions, next }: { questions: Lesson["check"]; next: string[] }) {
   const [picked, setPicked] = useState<Record<number, number>>({});
   const { onAsk } = useContext(StageContext);
@@ -150,58 +155,81 @@ function Check({ questions, next }: { questions: Lesson["check"]; next: string[]
       <p className="board-note text-[15px] opacity-70">
         Not a gate. A wrong answer just shows what to reread.
       </p>
-      <ol className="mt-8 grid gap-10">
+      <ol className="board-quiz">
         {questions.map((question, q) => {
           const choice = picked[q];
+          const answered = choice !== undefined;
+          const correct = choice === question.answer;
           return (
             <li key={q}>
-              <p className="text-pretty">{question.question}</p>
-              <div className="mt-3 grid justify-items-start gap-1">
+              <span className="board-number">
+                Question {q + 1} of {questions.length}
+              </span>
+              <p id={`check-${q}-q`} className="text-pretty">
+                {question.question}
+              </p>
+              <div role="group" aria-labelledby={`check-${q}-q`} className="board-choices">
                 {question.options.map((option, o) => {
-                  const answered = choice !== undefined;
                   const right = answered && o === question.answer;
-                  const wrong = answered && o === choice && o !== question.answer;
+                  const wrong = answered && o === choice && !correct;
+                  const state = right ? (o === choice ? "is-right" : "is-revealed") : wrong ? "is-wrong" : "";
                   return (
                     <button
                       key={o}
                       type="button"
                       disabled={answered}
+                      aria-pressed={o === choice}
                       onClick={() => setPicked((prev) => ({ ...prev, [q]: o }))}
-                      className={`board-option ${right ? "is-right" : ""} ${wrong ? "is-wrong" : ""}`}
+                      className={`board-choice ${state}`}
                     >
-                      {option}
+                      <span aria-hidden="true" className="board-choice-key">
+                        {LETTERS[o]}
+                      </span>
+                      <span className="board-choice-text">{option}</span>
+                      {(right || wrong) && (
+                        <svg aria-hidden="true" viewBox="0 0 24 24" className="board-choice-mark">
+                          <path pathLength={1} d={right ? TICK : CROSS} />
+                        </svg>
+                      )}
                       {right && <span className="sr-only"> (the correct answer)</span>}
                     </button>
                   );
                 })}
               </div>
-              {choice !== undefined && (
-                <Selectable id={`check-${q}`} part={question.explanation} context={question.question}>
-                  <p className="board-note" aria-live="polite">
-                    <strong className={choice === question.answer ? "marker-green" : "marker-red"}>
-                      {choice === question.answer ? "Right." : "Not quite."}
-                    </strong>{" "}
-                    {question.explanation}
-                  </p>
-                </Selectable>
-              )}
+              <div aria-live="polite">
+                {answered && (
+                  <Selectable id={`check-${q}`} part={question.explanation} context={question.question}>
+                    <p className={`board-note board-verdict ${correct ? "is-right" : "is-wrong"}`}>
+                      <strong className={correct ? "marker-green" : "marker-red"}>
+                        {correct ? "Right." : "Not quite."}
+                      </strong>{" "}
+                      {question.explanation}
+                    </p>
+                  </Selectable>
+                )}
+              </div>
             </li>
           );
         })}
       </ol>
       {onAsk && (
-        <div className="mt-12">
-          <p className="font-semibold">Where to next?</p>
-          <ul className="mt-2 grid justify-items-start gap-1">
+        <nav aria-labelledby="next-heading" className="board-next">
+          <h3 id="next-heading" className="board-next-heading">
+            Where to next?
+          </h3>
+          <ul>
             {next.map((suggestion) => (
               <li key={suggestion}>
-                <button type="button" className="board-option" onClick={() => onAsk(suggestion)}>
-                  {suggestion}
+                <button type="button" className="board-next-link" onClick={() => onAsk(suggestion)}>
+                  <svg aria-hidden="true" viewBox="0 0 22 16" className="board-next-arrow">
+                    <path d={ARROW} />
+                  </svg>
+                  <span className="board-next-text">{suggestion}</span>
                 </button>
               </li>
             ))}
           </ul>
-        </div>
+        </nav>
       )}
     </section>
   );

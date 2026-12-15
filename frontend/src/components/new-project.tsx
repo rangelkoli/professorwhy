@@ -3,10 +3,11 @@
 import { useAuth } from "@clerk/nextjs";
 import { ArrowDown, ArrowUp, Check, LoaderCircle, Plus, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 
 import {
   blockedReason,
+  runs,
   topicsFrom,
   type Answer,
   type Clarify,
@@ -62,6 +63,42 @@ async function post<T>(token: string | null, path: string, body: unknown): Promi
   return res.json();
 }
 
+function Prose({ text, focusable = true }: { text: string; focusable?: boolean }) {
+  const parts = runs(text);
+  const hasBlock = parts.some((run) => run[0].kind === "code" && run[0].block);
+  return parts.map((run, i) => {
+    if (run[0].kind === "code" && run[0].block)
+      return (
+        <code
+          key={i}
+          tabIndex={focusable ? 0 : undefined}
+          className="my-3 block overflow-x-auto rounded-xl bg-muted px-4 py-3 font-mono text-sm font-normal leading-6 tracking-normal text-foreground whitespace-pre outline-none focus-visible:ring-3 focus-visible:ring-ring/50 first:mt-0 last:mb-0"
+        >
+          {run[0].text}
+        </code>
+      );
+    const body = run.map((piece, j) =>
+      piece.kind === "code" ? (
+        <code
+          key={j}
+          className="rounded bg-muted px-1 font-mono text-[0.9em] font-normal tracking-normal"
+        >
+          {piece.text}
+        </code>
+      ) : (
+        <span key={j}>{piece.text}</span>
+      ),
+    );
+    return hasBlock ? (
+      <span key={i} className="block text-balance">
+        {body}
+      </span>
+    ) : (
+      <Fragment key={i}>{body}</Fragment>
+    );
+  });
+}
+
 function settle(phase: Probing): Phase {
   const { turns, next, reveal } = phase;
   if (reveal || typeof next === "string" || next.kind !== "conclusion") return phase;
@@ -85,6 +122,7 @@ export function NewProject() {
   const { getToken } = useAuth();
   const [goal, setGoal] = useState("");
   const [phase, setPhase] = useState<Phase>({ kind: "goal" });
+  const [confidence, setConfidence] = useState<Confidence | null>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const request = useRef(0);
@@ -124,6 +162,7 @@ export function NewProject() {
   function startOver() {
     request.current++;
     setPhase({ kind: "goal" });
+    setConfidence(null);
   }
 
   const [eyebrow, title] = headingFor(phase);
@@ -143,13 +182,13 @@ export function NewProject() {
           id="new-project-heading"
           aria-describedby="new-project-eyebrow"
           tabIndex={-1}
-          className={`mt-3 text-balance wrap-break-word font-semibold tracking-tight outline-none ${
+          className={`mt-3 scroll-mt-14 text-balance wrap-break-word font-semibold tracking-tight outline-none ${
             view === "reveal" || view === "quiz" || view === "clarify"
               ? "text-xl md:text-2xl"
               : "text-3xl md:text-4xl"
           }`}
         >
-          {title}
+          <Prose text={title} />
         </h1>
 
         {phase.kind === "goal" && (
@@ -222,6 +261,8 @@ export function NewProject() {
         {phase.kind === "probe" && (
           <Probe
             phase={phase}
+            confidence={confidence}
+            onConfidence={setConfidence}
             onAsk={(turns, skip, reveal) => void ask(turns, skip, reveal)}
             onContinue={() =>
               setPhase((current) =>
@@ -247,11 +288,15 @@ export function NewProject() {
 
 function Probe({
   phase: { turns, skip, next, reveal },
+  confidence,
+  onConfidence,
   onAsk,
   onContinue,
   onStartOver,
 }: {
   phase: Probing;
+  confidence: Confidence | null;
+  onConfidence: (value: Confidence) => void;
   onAsk: (turns: Turn[], skip: boolean, reveal: boolean) => void;
   onContinue: () => void;
   onStartOver: () => void;
@@ -288,6 +333,8 @@ function Probe({
     <Question
       key={turns.length}
       next={next}
+      confidence={confidence}
+      onConfidence={onConfidence}
       onAnswer={(turn) => onAsk([...turns, turn], false, turn.kind === "quiz")}
       onSkip={() => onAsk(turns.filter((turn) => turn.kind === "clarify"), true, false)}
     />
@@ -296,15 +343,19 @@ function Probe({
 
 function Question({
   next,
+  confidence,
+  onConfidence,
   onAnswer,
   onSkip,
 }: {
   next: Clarify | Quiz;
+  confidence: Confidence | null;
+  onConfidence: (value: Confidence) => void;
   onAnswer: (turn: Turn) => void;
   onSkip: () => void;
 }) {
   const [chosen, setChosen] = useState<number | null>(null);
-  const [confidence, setConfidence] = useState<Confidence | null>(null);
+  const [carried, setCarried] = useState(true);
   const [words, setWords] = useState("");
   const form = useRef<HTMLFormElement>(null);
   const count = next.options.length;
@@ -345,7 +396,7 @@ function Question({
         {next.options.map((option, index) => (
           <label
             key={index}
-            className="relative flex cursor-pointer items-center gap-3 rounded-2xl border border-border bg-card px-3 py-2.5 text-sm transition-colors hover:border-foreground/25 has-checked:border-foreground/40 has-focus-visible:ring-3 has-focus-visible:ring-ring/50"
+            className="relative flex cursor-pointer items-start gap-3 rounded-2xl border border-border bg-card px-3 py-2.5 text-sm transition-colors hover:border-foreground/25 has-checked:border-foreground/40 has-checked:bg-muted/40 has-focus-visible:ring-3 has-focus-visible:ring-ring/50"
           >
             <input
               type="radio"
@@ -359,26 +410,27 @@ function Question({
             >
               {index + 1}
             </span>
-            <span className="min-w-0 wrap-break-word">{option}</span>
+            <span className="min-w-0 flex-1 wrap-break-word leading-6">
+              <Prose text={option} focusable={false} />
+            </span>
           </label>
         ))}
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-xs">
-        <span className="text-muted-foreground/70">Press 1 to {count} to pick</span>
-        {next.kind === "quiz" && (
-          <button
-            type="button"
-            onClick={() => {
-              const unknown: Answer = { chosen: null, confidence: null, reasoning: "" };
-              onAnswer({ ...next, ...unknown });
-            }}
-            className={CHIP}
-          >
-            I don&apos;t know
-          </button>
-        )}
-      </div>
+      <p className="mt-3 text-xs text-muted-foreground">Press 1 to {count} to pick</p>
+
+      {next.kind === "quiz" && (
+        <button
+          type="button"
+          onClick={() => {
+            const unknown: Answer = { chosen: null, confidence: null, reasoning: "" };
+            onAnswer({ ...next, ...unknown });
+          }}
+          className={`mt-4 ${CHIP}`}
+        >
+          I don&apos;t know
+        </button>
+      )}
 
       {next.kind === "quiz" ? (
         <>
@@ -388,18 +440,26 @@ function Question({
           >
             <legend className="text-sm font-medium">
               How sure are you that your pick is right?
+              {confidence !== null && carried && (
+                <span className="block text-xs font-normal text-muted-foreground">
+                  Kept from your last answer
+                </span>
+              )}
             </legend>
             <div className="mt-2 flex flex-wrap gap-2">
               {CONFIDENCE.map(([value, label]) => (
                 <label
                   key={value}
-                  className="relative cursor-pointer rounded-full border border-border px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground has-checked:border-primary has-checked:bg-primary has-checked:text-primary-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring/50"
+                  className="relative cursor-pointer rounded-full border border-border px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground has-checked:border-primary has-checked:bg-primary has-checked:text-primary-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring/50"
                 >
                   <input
                     type="radio"
                     name="confidence"
                     checked={confidence === value}
-                    onChange={() => setConfidence(value)}
+                    onChange={() => {
+                      onConfidence(value);
+                      setCarried(false);
+                    }}
                     className="sr-only"
                   />
                   {label}
@@ -480,7 +540,9 @@ function Reveal({ turn, onContinue }: { turn: Quiz & Answer; onContinue: () => v
             >
               <span className={NUMBER}>{index + 1}</span>
               <div className="min-w-0 flex-1">
-                <p className="wrap-break-word">{option}</p>
+                <p className="wrap-break-word leading-6">
+                  <Prose text={option} focusable={false} />
+                </p>
                 {(answer || picked) && (
                   <p className="mt-1 flex items-center gap-1 text-xs font-medium text-foreground">
                     <Mark aria-hidden="true" className="size-3.5 shrink-0" />
@@ -497,7 +559,7 @@ function Reveal({ turn, onContinue }: { turn: Quiz & Answer; onContinue: () => v
         id="explanation"
         className="mt-4 text-pretty wrap-break-word text-sm text-muted-foreground"
       >
-        {turn.explanation}
+        <Prose text={turn.explanation} />
       </p>
 
       <div className="mt-6 flex justify-end">
@@ -602,14 +664,16 @@ function Review({
 
       <h2 className="mt-8 text-sm font-medium">What the quiz found</h2>
       <p className="mt-2 text-pretty wrap-break-word text-sm text-muted-foreground">
-        {conclusion.summary}
+        <Prose text={conclusion.summary} focusable={false} />
       </p>
       <dl className="mt-4 space-y-3">
         {conclusion.strands.map((strand, index) => (
           <div key={index}>
-            <dt className="wrap-break-word text-sm font-medium">{strand.strand}</dt>
+            <dt className="wrap-break-word text-sm font-medium">
+              <Prose text={strand.strand} focusable={false} />
+            </dt>
             <dd className="mt-0.5 text-pretty wrap-break-word text-sm text-muted-foreground">
-              {strand.assessment}
+              <Prose text={strand.assessment} focusable={false} />
             </dd>
           </div>
         ))}
@@ -617,83 +681,128 @@ function Review({
 
       <h2 className="mt-8 text-sm font-medium">Your roadmap</h2>
       <p className="mt-2 text-pretty text-sm text-muted-foreground">
-        Rename, reorder, remove, or add topics.
+        This is the path, in order. Rename, reorder, remove, or add topics.
       </p>
-      <ol className="mt-4 space-y-2">
+      <ol className="mt-4">
         {rows.map((row, index) => {
           const name = row.title.trim() || `topic ${index + 1}`;
+          const last = index === rows.length - 1;
           return (
-            <li
-              key={row.id}
-              className="rounded-2xl border border-border bg-card p-2 shadow-[0_1px_3px_rgba(0,0,0,0.03)]"
-            >
-              <div className="flex items-center gap-1">
-                <input
-                  id={`${row.id}-title`}
-                  value={row.title}
-                  onChange={(event) =>
-                    setRows(
-                      rows.map((other) =>
-                        other.id === row.id ? { ...other, title: event.target.value } : other,
-                      ),
-                    )
-                  }
-                  maxLength={200}
-                  placeholder="Topic title"
-                  aria-label={`Title of topic ${index + 1}`}
-                  className={`h-8 min-w-0 flex-1 rounded-lg bg-transparent px-2 text-sm font-medium transition-colors placeholder:font-normal placeholder:text-muted-foreground/70 hover:bg-muted/60 focus-visible:bg-transparent ${RING}`}
+            <li key={row.id} className="flex gap-3">
+              <div aria-hidden="true" className="flex w-6 shrink-0 flex-col items-center">
+                <span
+                  className={`mt-3 flex size-6 shrink-0 items-center justify-center rounded-full border text-xs tabular-nums ${
+                    row.known
+                      ? "border-emerald-600 bg-emerald-600 text-white"
+                      : "border-border text-muted-foreground"
+                  }`}
+                >
+                  {index + 1}
+                </span>
+                <span
+                  className={`mt-1 w-px flex-1 ${
+                    last
+                      ? "border-l border-dashed border-border"
+                      : "-mb-3 bg-border"
+                  }`}
                 />
-                <button
-                  id={`${row.id}-up`}
-                  type="button"
-                  aria-label={`Move ${name} up`}
-                  disabled={index === 0}
-                  onClick={() => move(index, "up")}
-                  className={ICON_BUTTON}
-                >
-                  <ArrowUp className="size-4" />
-                </button>
-                <button
-                  id={`${row.id}-down`}
-                  type="button"
-                  aria-label={`Move ${name} down`}
-                  disabled={index === rows.length - 1}
-                  onClick={() => move(index, "down")}
-                  className={ICON_BUTTON}
-                >
-                  <ArrowDown className="size-4" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Remove ${name}`}
-                  onClick={() => remove(index)}
-                  className={ICON_BUTTON}
-                >
-                  <X className="size-4" />
-                </button>
               </div>
 
-              <div className="mt-1 flex flex-wrap items-start justify-between gap-x-3 gap-y-1 px-2 pb-1 text-xs text-muted-foreground">
-                <p className="min-w-0 flex-1 basis-56 wrap-break-word">{row.body}</p>
-                <span className="flex shrink-0 items-center gap-1 font-medium">
-                  {row.known && <Check aria-hidden="true" className="size-3.5" />}
-                  {row.known ? "Already solid" : "To learn"}
-                </span>
+              <div
+                className={`min-w-0 flex-1 rounded-2xl border p-2 shadow-[0_1px_3px_rgba(0,0,0,0.03)] ${
+                  row.known ? "bg-muted/30" : "bg-card"
+                } ${last ? "" : "mb-3"} ${
+                  row.title.trim() ? "border-border" : "border-destructive/50"
+                }`}
+              >
+                <div className="flex items-start gap-1">
+                  <textarea
+                    id={`${row.id}-title`}
+                    value={row.title}
+                    rows={1}
+                    onChange={(event) =>
+                      setRows(
+                        rows.map((other) =>
+                          other.id === row.id
+                            ? { ...other, title: event.target.value.replace(/\s*\n\s*/g, " ") }
+                            : other,
+                        ),
+                      )
+                    }
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") event.preventDefault();
+                    }}
+                    maxLength={200}
+                    placeholder="Topic title"
+                    aria-label={`Title of topic ${index + 1}`}
+                    aria-invalid={!row.title.trim()}
+                    className={`field-sizing-content max-h-24 min-h-8 min-w-0 flex-1 resize-none rounded-lg bg-transparent px-2 py-1.5 text-sm leading-5 font-medium transition-colors [scrollbar-width:thin] placeholder:font-normal placeholder:text-muted-foreground/70 hover:bg-muted/60 focus-visible:bg-transparent ${RING}`}
+                  />
+                  <button
+                    id={`${row.id}-up`}
+                    type="button"
+                    aria-label={`Move ${name} up`}
+                    disabled={index === 0}
+                    onClick={() => move(index, "up")}
+                    className={ICON_BUTTON}
+                  >
+                    <ArrowUp className="size-4" />
+                  </button>
+                  <button
+                    id={`${row.id}-down`}
+                    type="button"
+                    aria-label={`Move ${name} down`}
+                    disabled={index === rows.length - 1}
+                    onClick={() => move(index, "down")}
+                    className={ICON_BUTTON}
+                  >
+                    <ArrowDown className="size-4" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${name}`}
+                    onClick={() => remove(index)}
+                    className={ICON_BUTTON}
+                  >
+                    <X className="size-4" />
+                  </button>
+                </div>
+
+                <div className="mt-1 flex flex-wrap items-start justify-between gap-x-3 gap-y-1 px-2 pb-1 text-xs text-muted-foreground">
+                  <p
+                    className={`min-w-0 flex-1 basis-56 wrap-break-word ${
+                      row.body ? "" : "text-muted-foreground/70"
+                    }`}
+                  >
+                    {row.body || "No objective yet"}
+                  </p>
+                  {row.known && (
+                    <span className="flex shrink-0 items-center gap-1 font-medium text-emerald-700">
+                      <Check aria-hidden="true" className="size-3.5" />
+                      Already solid
+                    </span>
+                  )}
+                </div>
               </div>
             </li>
           );
         })}
       </ol>
 
-      <button
-        id="add-topic"
-        type="button"
-        onClick={add}
-        className={`mt-3 inline-flex items-center gap-1 ${CHIP}`}
-      >
-        <Plus className="size-3.5" />
-        Add topic
-      </button>
+      <div className="flex gap-3">
+        <div aria-hidden="true" className="flex w-6 shrink-0 justify-center">
+          <span className="h-6 w-px border-l border-dashed border-border" />
+        </div>
+        <button
+          id="add-topic"
+          type="button"
+          onClick={add}
+          className={`inline-flex items-center gap-1 self-start mt-2 ${CHIP}`}
+        >
+          <Plus className="size-3.5" />
+          Add topic
+        </button>
+      </div>
 
       <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
         <button type="button" onClick={onStartOver} className={`text-sm ${TEXT_BUTTON}`}>

@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import random
+from html import escape
 from typing import Annotated, Literal, Self
 from xml.etree import ElementTree
 
@@ -54,7 +55,7 @@ class Message(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    content: str = ""
+    content: Annotated[str, StringConstraints(max_length=20_000)] = ""
     attachments: Annotated[list[Attachment], Field(max_length=5)] = []
 
 
@@ -497,7 +498,8 @@ async def get_chat(response: Response, user_id: str = Depends(chat_owner)) -> Ch
 def with_attachments(messages: list[dict], prompt: str, attachments: list[Attachment]) -> list[dict]:
     """Agent input: plain role/content turns, with file text folded into the last one."""
     files = "\n\n".join(
-        f'<file name="{a.name}">\n{a.content}\n</file>' for a in attachments
+        f'<file name="{escape(a.name)}">\n' + a.content.replace("</file>", "<\\/file>") + "\n</file>"
+        for a in attachments
     )
     content = f"{prompt}\n\n{files}".strip()
     return [

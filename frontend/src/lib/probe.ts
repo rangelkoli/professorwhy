@@ -38,6 +38,56 @@ export function topicsFrom(rows: Row[]): Topic[] {
   }));
 }
 
+export type Segment =
+  | { kind: "text"; text: string }
+  | { kind: "code"; block: boolean; text: string };
+
+export function segments(text: string): Segment[] {
+  if (!text) return [];
+  const out: Segment[] = [];
+  const fence = /```[^\n]*\n([\s\S]*?)```/g;
+  let last = 0;
+  for (let match = fence.exec(text); match; match = fence.exec(text)) {
+    prose(out, text.slice(last, match.index));
+    out.push({ kind: "code", block: true, text: match[1].replace(/\n$/, "") });
+    last = match.index + match[0].length;
+  }
+  prose(out, text.slice(last));
+  return out;
+}
+
+function prose(out: Segment[], text: string) {
+  const inline = /`([^`\n]+)`/g;
+  let last = 0;
+  for (let match = inline.exec(text); match; match = inline.exec(text)) {
+    if (match.index > last) out.push({ kind: "text", text: text.slice(last, match.index) });
+    out.push({ kind: "code", block: false, text: match[1] });
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) out.push({ kind: "text", text: text.slice(last) });
+}
+
+export function runs(text: string): Segment[][] {
+  const out: Segment[][] = [[]];
+  for (const part of segments(text)) {
+    if (part.kind === "code" && part.block) out.push([part], []);
+    else out[out.length - 1].push(part);
+  }
+  return out
+    .filter((run) => run.length > 0)
+    .map(trim)
+    .filter((run) => run.length > 0);
+}
+
+function trim(run: Segment[]): Segment[] {
+  const out = run.map((part) => ({ ...part }));
+  const first = out[0];
+  const last = out[out.length - 1];
+  if (first.kind === "text") first.text = first.text.trimStart();
+  if (last.kind === "text") last.text = last.text.trimEnd();
+  return out.filter((part) => part.kind === "code" || part.text !== "");
+}
+
 export function blockedReason(rows: Row[]): string | null {
   if (rows.length === 0) return "Add at least one topic to start.";
   if (rows.some((row) => !row.title.trim())) return "Every topic needs a title.";

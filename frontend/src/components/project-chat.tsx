@@ -71,6 +71,9 @@ export function ProjectChat({
             <AlertTitle>{error}</AlertTitle>
           </Alert>
         )}
+        <p role="status" className={busy ? "px-3 font-marker text-sm text-muted-foreground" : "sr-only"}>
+          {busy ? "Thinking…" : ""}
+        </p>
         <ChatComposer
           onSubmit={send}
           busy={busy}

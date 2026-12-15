@@ -50,3 +50,12 @@ retrieval, human-in-the-loop, or checkpoints (`langgraph.checkpoint.memory.Memor
 
 Backend calls `run_agent(messages)`; swap to `astream_events` there for token streaming
 when you need it.
+
+## Buildathon notes
+
+Built during the Fireworks Ultra-fast Buildathon, Dec 14–20 2026, in the Indie track.
+
+- **Fireworks Nexus.** Built with the Claude Code coding agent connected through Fireworks Nexus (`nexus claude`) on Nexus Auto for the duration of the build week. Nexus drove the scaffold, the Next.js chat UI and dashboard, the React Flow whiteboard, the LangGraph agent, and the adaptive probe.
+- **Runtime inference is separate.** The shipped app calls the Fireworks inference API directly (`agent/src/agent/graph.py`, `deepseek-v4p1-flash-1214-ultrafast` router) for its own model calls. That is product behavior, not the Nexus usage above.
+- **Assets.** The layered hero painting in `frontend/public/alpine/` and `frontend/public/sun.webp` is AI-generated for this project. No third-party images, fonts, or datasets are used.
+- **AI assistance.** AI coding assistants were used throughout, as disclosed above. All results in this README are measured by running the checks it lists.

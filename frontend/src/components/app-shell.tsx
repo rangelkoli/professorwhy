@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { ProjectSidebar } from "@/components/project-sidebar";
@@ -15,12 +16,14 @@ export async function AppShell({ children }: { children: ReactNode }) {
       defaultWidth={Number.isFinite(savedWidth) && savedWidth > 0 ? savedWidth : undefined}
     >
       <ProjectSidebar projects={projects} />
-      <SidebarInset className="has-data-[project-canvas]:h-dvh has-data-[project-canvas]:overflow-hidden">
+      <SidebarInset className="has-data-[project-canvas]:h-dvh has-data-[project-canvas]:overflow-hidden has-data-[dashboard-shell]:h-dvh has-data-[dashboard-shell]:overflow-hidden">
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 md:hidden">
           <SidebarTrigger className="size-10" />
-          <span className="text-sm font-medium">professorwhy</span>
+          <Link href="/dashboard" className="text-sm font-semibold tracking-tight">
+            professorwhy
+          </Link>
         </header>
-        <div className="flex w-full flex-1 flex-col p-6 has-data-[project-canvas]:min-h-0 has-data-[project-canvas]:p-0">{children}</div>
+        <div className="flex w-full flex-1 flex-col p-6 has-data-[project-canvas]:min-h-0 has-data-[project-canvas]:p-0 has-data-[dashboard-shell]:min-h-0 has-data-[dashboard-shell]:p-0">{children}</div>
       </SidebarInset>
     </SidebarProvider>
   );

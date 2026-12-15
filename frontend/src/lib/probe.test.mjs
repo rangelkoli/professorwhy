@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { blockedReason, topicsFrom } from "./probe.ts";
+import { blockedReason, runs, segments, topicsFrom } from "./probe.ts";
 
 const row = (id, known, title = `Topic ${id}`) => ({ id, title, body: `Objective ${id}`, known });
 const statuses = (rows) => topicsFrom(rows).map((topic) => topic.status);
@@ -49,4 +49,82 @@ test("each blocked case has its own reason, checked in order", () => {
 
 test("titled rows with a gap are not blocked", () => {
   assert.equal(blockedReason([row("a", true), row("b", false)]), null);
+});
+
+test("prose only is one prose segment", () => {
+  assert.deepEqual(segments("What is a monad?"), [{ kind: "text", text: "What is a monad?" }]);
+});
+
+test("a fenced block splits prose, code, prose and drops the language tag", () => {
+  const text = "Consider this routine:\n```python\nfor i in range(n):\n    work()\n```\nWhat is the cost?";
+  assert.deepEqual(segments(text), [
+    { kind: "text", text: "Consider this routine:\n" },
+    { kind: "code", block: true, text: "for i in range(n):\n    work()" },
+    { kind: "text", text: "\nWhat is the cost?" },
+  ]);
+});
+
+test("inline backticks become inline code", () => {
+  assert.deepEqual(segments("Use `range(n)` here"), [
+    { kind: "text", text: "Use " },
+    { kind: "code", block: false, text: "range(n)" },
+    { kind: "text", text: " here" },
+  ]);
+});
+
+test("an unmatched backtick stays prose", () => {
+  assert.deepEqual(segments("a ` b"), [{ kind: "text", text: "a ` b" }]);
+});
+
+test("empty input has no segments", () => {
+  assert.deepEqual(segments(""), []);
+});
+
+test("an unterminated fence stays prose", () => {
+  const text = "```python\nprint('hi')";
+  assert.deepEqual(segments(text), [{ kind: "text", text }]);
+});
+
+test("runs group inline code with the prose around it", () => {
+  assert.deepEqual(runs("Each loop runs `n` times:"), [
+    [
+      { kind: "text", text: "Each loop runs " },
+      { kind: "code", block: false, text: "n" },
+      { kind: "text", text: " times:" },
+    ],
+  ]);
+});
+
+test("runs keep a block on its own and trim the prose beside it", () => {
+  const text = "Each loop runs `n` times:\n```python\nwork()\n```\nso the total is `n * n`.";
+  assert.deepEqual(runs(text), [
+    [
+      { kind: "text", text: "Each loop runs " },
+      { kind: "code", block: false, text: "n" },
+      { kind: "text", text: " times:" },
+    ],
+    [{ kind: "code", block: true, text: "work()" }],
+    [
+      { kind: "text", text: "so the total is " },
+      { kind: "code", block: false, text: "n * n" },
+      { kind: "text", text: "." },
+    ],
+  ]);
+});
+
+test("a block at the start or end leaves no empty run", () => {
+  assert.deepEqual(runs("```python\nwork()\n```\nWhat?"), [
+    [{ kind: "code", block: true, text: "work()" }],
+    [{ kind: "text", text: "What?" }],
+  ]);
+  assert.deepEqual(runs("What?\n```python\nwork()\n```"), [
+    [{ kind: "text", text: "What?" }],
+    [{ kind: "code", block: true, text: "work()" }],
+  ]);
+});
+
+test("an option that is only a block is one run", () => {
+  assert.deepEqual(runs("```python\nwork()\n```"), [
+    [{ kind: "code", block: true, text: "work()" }],
+  ]);
 });
