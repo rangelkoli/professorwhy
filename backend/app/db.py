@@ -33,16 +33,20 @@ _CA_BUNDLES = (
 def _connection_url(url: str) -> str:
     """Give libpq a real CA bundle when the URL asks for cert verification.
 
-    psycopg's binary wheels compile libpq with /etc/ssl/cert.pem as the default root cert,
-    which does not exist in many Linux containers. Fall back to TLS without cert
-    verification when no bundle is present.
+    Neon's connection string sets sslrootcert=/etc/ssl/cert.pem, which does not exist in
+    many Linux containers. Use an existing bundle, or fall back to TLS without cert
+    verification when none is present.
     """
     params = conninfo_to_dict(url)
-    if params.get("sslmode") in ("verify-ca", "verify-full") and not params.get("sslrootcert"):
+    rootcert = params.get("sslrootcert")
+    if params.get("sslmode") in ("verify-ca", "verify-full") and (
+        not rootcert or not os.path.exists(str(rootcert))
+    ):
         bundle = next((path for path in _CA_BUNDLES if os.path.exists(path)), None)
         if bundle:
             params["sslrootcert"] = bundle
         else:
+            params.pop("sslrootcert", None)
             params["sslmode"] = "require"
     return make_conninfo(**{key: str(value) for key, value in params.items()})
 
