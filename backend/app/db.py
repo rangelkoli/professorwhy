@@ -2,6 +2,7 @@ import asyncio
 import os
 import weakref
 from contextlib import asynccontextmanager
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
@@ -22,6 +23,19 @@ def _current_loop():
     return asyncio.get_running_loop()
 
 
+def _connection_url(url: str) -> str:
+    """Point libpq at the OS trust store when the URL asks for cert verification.
+
+    psycopg's binary wheels compile libpq with /etc/ssl/cert.pem as the default root cert,
+    which does not exist in many Linux containers. libpq 16+ accepts sslrootcert=system.
+    """
+    parts = urlsplit(url)
+    query = dict(parse_qsl(parts.query))
+    if query.get("sslmode") in ("verify-ca", "verify-full") and not query.get("sslrootcert"):
+        query["sslrootcert"] = "system"
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
+
 async def connection_pool(url: str) -> AsyncConnectionPool:
     loop = _current_loop()
     pool = _pools.get(loop)
@@ -34,7 +48,7 @@ async def connection_pool(url: str) -> AsyncConnectionPool:
         if pool is not None and not pool.closed:
             return pool
         pool = AsyncConnectionPool(
-            url,
+            _connection_url(url),
             min_size=1,
             max_size=8,
             open=False,
