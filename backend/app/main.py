@@ -41,7 +41,7 @@ from pydantic import (
     model_validator,
 )
 
-from app import db, review
+from app import db, review, tts
 from app.auth import require_auth
 
 logger = logging.getLogger(__name__)
@@ -652,13 +652,100 @@ class SceneEdge(Timed):
     motion: EdgeMotionField | None = None
 
 
+BOARD_W, BOARD_H = 520, 360
+MAX_BEATS, MAX_ACTIONS_PER_BEAT, MAX_ACTIONS = 8, 8, 24
+BoardX = Annotated[float, Field(ge=0, le=BOARD_W, allow_inf_nan=False)]
+BoardY = Annotated[float, Field(ge=0, le=BOARD_H, allow_inf_nan=False)]
+BoardPoint = tuple[BoardX, BoardY]
+
+
+class BoardActionBase(BaseModel):
+    tone: Tone | None = None
+    cue: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None
+
+
+class BoardText(BoardActionBase):
+    op: Literal["text"]
+    text: Title
+    at: BoardPoint
+
+
+class BoardStroke(BoardActionBase):
+    op: Literal["stroke"]
+    points: Annotated[list[BoardPoint], Field(min_length=2, max_length=24)]
+    arrow: bool | None = None
+
+
+class BoardArrow(BoardActionBase):
+    op: Literal["arrow"]
+    from_: Annotated[BoardPoint, Field(alias="from")]
+    to: BoardPoint
+
+
+class BoardBox(BoardActionBase):
+    op: Literal["box"]
+    at: BoardPoint
+    w: Annotated[Num, Field(gt=0, le=BOARD_W)]
+    h: Annotated[Num, Field(gt=0, le=BOARD_H)]
+    label: Title | None = None
+
+    @model_validator(mode="after")
+    def inside_board(self) -> Self:
+        if self.at[0] + self.w > BOARD_W or self.at[1] + self.h > BOARD_H:
+            raise ValueError("box runs off the board")
+        return self
+
+
+class BoardCircle(BoardActionBase):
+    op: Literal["circle"]
+    at: BoardPoint
+    r: Annotated[Num, Field(gt=0, le=min(BOARD_W, BOARD_H) / 2)]
+    label: Title | None = None
+
+    @model_validator(mode="after")
+    def inside_board(self) -> Self:
+        if (
+            self.at[0] - self.r < 0
+            or self.at[0] + self.r > BOARD_W
+            or self.at[1] - self.r < 0
+            or self.at[1] + self.r > BOARD_H
+        ):
+            raise ValueError("circle runs off the board")
+        return self
+
+
+class BoardClear(BaseModel):
+    op: Literal["clear"]
+
+
+BoardAction = Annotated[
+    BoardText | BoardStroke | BoardArrow | BoardBox | BoardCircle | BoardClear,
+    Field(discriminator="op"),
+]
+
+
+class Beat(BaseModel):
+    say: Sentence
+    write: Annotated[list[BoardAction], Field(min_length=1, max_length=MAX_ACTIONS_PER_BEAT)]
+
+
 class Scene(BaseModel):
     title: Title | None = None
-    root: SceneContainer
+    root: SceneContainer | None = None
     edges: Annotated[list[SceneEdge], Field(max_length=MAX_EDGES)] | None = None
+    beats: Annotated[list[Beat], Field(min_length=1, max_length=MAX_BEATS)] | None = None
 
     @model_validator(mode="after")
     def small_enough_to_read(self) -> Self:
+        if self.beats is not None:
+            if sum(len(beat.write) for beat in self.beats) > MAX_ACTIONS:
+                raise ValueError(f"at most {MAX_ACTIONS} actions")
+        if self.root is None:
+            if self.beats is None:
+                raise ValueError("a scene needs beats or a root")
+            if self.edges:
+                raise ValueError("edges need a root")
+            return self
         pending: list[SceneChild] = [self.root]
         leaves = 0
         while pending:
@@ -1068,6 +1155,24 @@ def health() -> dict:
     return {"ok": True}
 
 
+class TtsRequest(BaseModel):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+@app.post("/api/tts")
+async def text_to_speech(req: TtsRequest, user_id: str = Depends(chat_owner)) -> Response:
+    try:
+        wav = await asyncio.to_thread(tts.synthesize, req.text)
+    except Exception as exc:
+        logger.error("TTS failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Voice is not available")
+    return Response(
+        content=wav,
+        media_type="audio/wav",
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
+
+
 @app.get("/api/chat")
 async def get_chat(response: Response, user_id: str = Depends(chat_owner)) -> ChatHistory:
     response.headers["Cache-Control"] = "no-store"
@@ -1167,6 +1272,10 @@ def require_animated(lesson: Lesson) -> None:
             raise ValueError("a teaching part needs a scene")
         if scene.title is None:
             raise ValueError("a scene needs a title")
+        if scene.beats is not None:
+            continue
+        if scene.root is None:
+            raise ValueError("a scene needs beats or a root")
         steps: set[int] = set()
         animated = False
         ids: set[str] = set()
@@ -1321,7 +1430,9 @@ async def get_lesson(
     background_tasks.add_task(quiet_graph, user_id, project_id, topic_id)
     if index is not None:
         schedule_prefetch(background_tasks, user_id, project_id, index + 1, PREFETCH_AHEAD)
-    return Lesson.model_validate(lesson)
+    result = Lesson.model_validate(lesson)
+    schedule_warm(result)
+    return result
 
 
 async def ensure_graph(user_id: str, project_id: int, topic_id: str) -> TopicGraph | None:
@@ -1360,6 +1471,35 @@ async def quiet_graph(user_id: str, project_id: int, topic_id: str) -> None:
         await ensure_graph(user_id, project_id, topic_id)
     except Exception as exc:
         logger.warning("Graph extraction failed: %s", type(exc).__name__)
+
+
+def lesson_say_texts(lesson: Lesson) -> list[str]:
+    return list(
+        dict.fromkeys(
+            beat.say
+            for part in lesson.flat_parts()
+            for beat in (part.scene.beats if part.scene and part.scene.beats else [])
+        )
+    )
+
+
+async def warm_lesson_audio(lesson: Lesson) -> None:
+    for text in lesson_say_texts(lesson):
+        try:
+            await asyncio.to_thread(tts.synthesize, text)
+        except Exception as exc:
+            logger.warning("TTS warm failed: %s", type(exc).__name__)
+
+
+_warm_tasks: set[asyncio.Task] = set()
+
+
+def schedule_warm(lesson: Lesson) -> None:
+    if not lesson_say_texts(lesson):
+        return
+    task = asyncio.create_task(warm_lesson_audio(lesson))
+    _warm_tasks.add(task)
+    task.add_done_callback(_warm_tasks.discard)
 
 
 @app.post("/api/projects/{project_id}/graphs/{topic_id}")
@@ -1631,6 +1771,7 @@ async def prefetch_topic(user_id: str, project_id: int, index: int) -> None:
         stored = await db.write_lesson(user_id, project_id, topic_id, drafted.shuffled().stored())
         if stored is None:
             return
+        schedule_warm(Lesson.model_validate(stored))
         _settle_inflight(key, future, stored)
         await quiet_graph(user_id, project_id, topic_id)
     finally:
@@ -1673,7 +1814,9 @@ async def draft_lesson(
         index = topic_index(await db.course(user_id, req.project_id), req.topic_id)
         if index is not None:
             schedule_prefetch(background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD)
-        return Lesson.model_validate(lesson)
+        result = Lesson.model_validate(lesson)
+        schedule_warm(result)
+        return result
     course = await db.course(user_id, req.project_id)
     if course is None:
         raise HTTPException(status_code=404, detail="No such project")
@@ -1692,7 +1835,9 @@ async def draft_lesson(
         if lesson is not None:
             background_tasks.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
             schedule_prefetch(background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD)
-            return Lesson.model_validate(lesson)
+            result = Lesson.model_validate(lesson)
+            schedule_warm(result)
+            return result
     try:
         for _ in range(2):
             try:
@@ -1716,7 +1861,9 @@ async def draft_lesson(
                 schedule_prefetch(
                     background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD
                 )
-                return Lesson.model_validate(lesson)
+                result = Lesson.model_validate(lesson)
+                schedule_warm(result)
+                return result
         raise HTTPException(status_code=502, detail="Could not draft this lesson")
     finally:
         _settle_inflight(key, future)
@@ -1757,7 +1904,9 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
         nonlocal lesson
         try:
             if lesson is not None:
-                yield sse("done", Lesson.model_validate(lesson).public())
+                result = Lesson.model_validate(lesson)
+                schedule_warm(result)
+                yield sse("done", result.public())
                 return
             key = (user_id, req.project_id, req.topic_id)
             while True:
@@ -1768,7 +1917,9 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
                     yield beat
                 lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
                 if lesson is not None:
-                    yield sse("done", Lesson.model_validate(lesson).public())
+                    result = Lesson.model_validate(lesson)
+                    schedule_warm(result)
+                    yield sse("done", result.public())
                     return
             try:
                 for attempt in range(2):
@@ -1825,6 +1976,7 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
                     if stored is None:
                         yield sse("error", {"message": "No such project"})
                         return
+                    schedule_warm(Lesson.model_validate(stored))
                     _settle_inflight(key, future, stored)
                     if first_at is not None and last_at is not None:
                         tokens = (

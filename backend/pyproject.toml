@@ -10,6 +10,7 @@ dependencies = [
     "clerk-backend-api>=7.2.0",
     "psycopg[binary,pool]>=3.2",
     "fsrs>=6.3.4",
+    "kokoro-onnx>=0.6.1",
 ]
 
 [dependency-groups]

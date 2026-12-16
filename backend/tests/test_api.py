@@ -533,6 +533,62 @@ def static_scene():
     ]}})
 
 
+def beats_scene(**overrides):
+    return {
+        "title": "A cached answer",
+        "beats": [
+            {
+                "say": "A resolver asks upstream and gets an answer.",
+                "write": [
+                    {"op": "box", "at": [40, 80], "w": 150, "h": 56, "label": "Resolver", "tone": 1},
+                    {"op": "text", "text": "asks upstream", "at": [40, 150]},
+                ],
+            },
+            {
+                "say": "The answer carries a lifetime, called a TTL.",
+                "write": [
+                    {"op": "arrow", "from": [200, 108], "to": [330, 108], "tone": 2},
+                    {"op": "circle", "at": [390, 108], "r": 44, "label": "TTL", "tone": 3},
+                    {"op": "stroke", "points": [[210, 160], [250, 140], [300, 170]], "arrow": True},
+                ],
+            },
+            {
+                "say": "When the lifetime ends, the answer is dropped.",
+                "write": [{"op": "clear"}, {"op": "text", "text": "expired", "at": [260, 20]}],
+            },
+        ],
+        **overrides,
+    }
+
+
+def beat(beat_data, **overrides):
+    return drawn(beats_scene(beats=[beat_data]), **overrides)
+
+
+BAD_BEATS = [
+    pytest.param(beat({"say": "Something.", "write": []}), id="beat with no actions"),
+    pytest.param(beat({"say": " ", "write": [{"op": "clear"}]}), id="beat with blank say"),
+    pytest.param(beat({"write": [{"op": "clear"}]}), id="beat without say"),
+    pytest.param(beat({"say": "x", "write": [{"op": "blob"}]}), id="unknown board action"),
+    pytest.param(beat({"say": "x", "write": [{"op": "text", "text": "x", "at": [521, 0]}]}), id="text past the right edge"),
+    pytest.param(beat({"say": "x", "write": [{"op": "text", "text": "x", "at": [0, -1]}]}), id="text above the board"),
+    pytest.param(beat({"say": "x", "write": [{"op": "text", "text": "x", "at": [0, float("nan")]}]}), id="board coordinate is not a number"),
+    pytest.param(beat({"say": "x", "write": [{"op": "box", "at": [450, 0], "w": 100, "h": 40}]}), id="box runs off the board"),
+    pytest.param(beat({"say": "x", "write": [{"op": "circle", "at": [10, 100], "r": 40}]}), id="circle runs off the board"),
+    pytest.param(beat({"say": "x", "write": [{"op": "stroke", "points": [[10, 10]]}]}), id="stroke with one point"),
+    pytest.param(beat({"say": "x", "write": [{"op": "arrow", "from": [0, 0], "to": [600, 0]}]}), id="arrow past the right edge"),
+    pytest.param(beat({"say": "x", "write": [{"op": "clear"}] * 9}), id="nine actions in one beat"),
+    pytest.param(drawn(beats_scene(beats=beats_scene()["beats"] * 3)), id="nine beats"),
+    pytest.param(drawn(beats_scene(beats=[
+        {"say": "x", "write": [{"op": "clear"}] * 7},
+    ] * 4)), id="more than 24 actions"),
+    pytest.param(drawn({"title": "Empty", "beats": []}), id="no beats at all"),
+    pytest.param(drawn({"title": "Neither", "edges": [{"from": "a", "to": "b"}]}), id="neither beats nor root"),
+    pytest.param(drawn({**beats_scene(), "edges": [{"from": "a", "to": "b"}]}), id="beats with edges but no root"),
+    pytest.param(drawn({key: value for key, value in beats_scene().items() if key != "title"}), id="beats scene without a title"),
+]
+
+
 @pytest.mark.parametrize(
     "reply",
     [
@@ -543,6 +599,7 @@ def static_scene():
         pytest.param(drawn(PLACED), id="node and dot placed in free"),
         pytest.param(drawn(TREE), id="a tree of nodes"),
         pytest.param(drawn(MULTI_STEP), id="a scene that builds in two steps"),
+        pytest.param(drawn(beats_scene()), id="a board script with beats"),
     ],
 )
 def test_lesson_round_trips_as_the_frontend_reads_it(reply):
@@ -957,6 +1014,7 @@ def test_placed_node_and_dot_are_stored(lessons, monkeypatch):
         pytest.param(without_scene(), id="teaching part without a scene"),
         pytest.param(untitled(), id="scene without a title"),
         pytest.param(static_scene(), id="scene with no motion and one step"),
+        *BAD_BEATS,
         pytest.param(lesson(objective=" "), id="blank string"),
         pytest.param([GOAL, OBJECTIVE], id="not an object"),
         pytest.param(RuntimeError(f"{GOAL} {OBJECTIVE}"), id="call raises"),

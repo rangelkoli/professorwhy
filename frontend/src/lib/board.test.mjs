@@ -1,0 +1,227 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  actionCost,
+  actionProgress,
+  actionSpans,
+  beatDurationMs,
+  BOARD_H,
+  BOARD_W,
+  complexityMs,
+  MAX_BEAT_MS,
+  MIN_BEAT_MS,
+  speechMs,
+  SPEAKING_RATE_WPS,
+  wordCount,
+} from "./board.ts";
+import { cancelSpeech, speak, speechAvailable } from "./speech.ts";
+
+const beat = (say, write) => ({ say, write });
+
+test("board bounds match the backend coordinate space", () => {
+  assert.equal(BOARD_W, 520);
+  assert.equal(BOARD_H, 360);
+});
+
+test("word count ignores extra whitespace", () => {
+  assert.equal(wordCount("  one   two\nthree "), 3);
+  assert.equal(wordCount(""), 0);
+});
+
+test("speech length follows the speaking rate and clamps short and long lines", () => {
+  const ten = "one two three four five six seven eight nine ten";
+  assert.equal(speechMs(ten), Math.round((10 / SPEAKING_RATE_WPS) * 1000));
+  assert.equal(speechMs("hi"), MIN_BEAT_MS);
+  assert.equal(speechMs("word ".repeat(200)), MAX_BEAT_MS);
+});
+
+test("drawing cost grows with text length and stroke points", () => {
+  assert.ok(actionCost({ op: "text", text: "longer text", at: [0, 0] }) > actionCost({ op: "text", text: "x", at: [0, 0] }));
+  assert.ok(
+    actionCost({ op: "stroke", points: [[0, 0], [1, 1], [2, 2]] }) >
+      actionCost({ op: "stroke", points: [[0, 0], [1, 1]] }),
+  );
+  assert.equal(actionCost({ op: "clear" }), 250);
+});
+
+test("beat duration takes the longer of speech and drawing, clamped", () => {
+  const short = beat("One two three.", [{ op: "clear" }]);
+  assert.equal(beatDurationMs(short), speechMs(short.say));
+
+  const busy = beat("Draw.", [
+    { op: "stroke", points: Array.from({ length: 10 }, (_, i) => [i * 10, i * 10]) },
+    { op: "box", at: [0, 0], w: 80, h: 40 },
+    { op: "circle", at: [100, 100], r: 30 },
+  ]);
+  assert.ok(complexityMs(busy) > speechMs(busy.say));
+  assert.equal(beatDurationMs(busy), complexityMs(busy));
+  assert.ok(beatDurationMs(busy) <= MAX_BEAT_MS);
+});
+
+test("action spans cover the beat window in order without gaps", () => {
+  const b = beat("Write two things.", [
+    { op: "text", text: "A", at: [0, 0] },
+    { op: "arrow", from: [0, 0], to: [100, 100] },
+  ]);
+  const duration = beatDurationMs(b);
+  const spans = actionSpans(b, duration);
+  assert.equal(spans.length, 2);
+  assert.equal(spans[0].start, 0);
+  assert.equal(spans[1].start, spans[0].end);
+  assert.equal(spans[1].end, 1);
+  assert.ok(spans[0].end > 0 && spans[0].end < 1);
+});
+
+test("action spans follow spoken cues in order", () => {
+  const say = "alpha beta gamma delta";
+  const b = beat(say, [
+    { op: "box", at: [0, 0], w: 10, h: 10, cue: "alpha" },
+    { op: "box", at: [0, 0], w: 10, h: 10, cue: "gamma" },
+    { op: "box", at: [0, 0], w: 10, h: 10, cue: "delta" },
+  ]);
+  const spans = actionSpans(b, beatDurationMs(b));
+  assert.equal(spans.length, 3);
+  assert.equal(spans[0].start, 0);
+  assert.ok(Math.abs(spans[1].start - say.indexOf("gamma") / say.length) < 1e-9);
+  assert.ok(Math.abs(spans[2].start - say.indexOf("delta") / say.length) < 1e-9);
+  assert.ok(spans[0].end < spans[1].end && spans[1].end < spans[2].end);
+  assert.equal(spans[2].end, 1);
+});
+
+test("uncued actions interpolate by cost between neighboring cue anchors", () => {
+  const say = "one two three four five six";
+  const first = { op: "text", text: "A", at: [0, 0], cue: "one" };
+  const middle = { op: "arrow", from: [0, 0], to: [1, 1] };
+  const last = { op: "text", text: "B", at: [0, 0], cue: "six" };
+  const b = beat(say, [first, middle, last]);
+  const spans = actionSpans(b, beatDurationMs(b));
+  const anchor = say.indexOf("six") / say.length;
+  const share = actionCost(first) / (actionCost(first) + actionCost(middle));
+  assert.ok(Math.abs(spans[1].start - anchor * share) < 1e-9);
+  assert.equal(spans[0].start, 0);
+  assert.equal(spans[1].start, spans[0].end);
+  assert.equal(spans[2].start, spans[1].end);
+  assert.equal(spans[2].end, 1);
+});
+
+test("action spans stay contiguous, monotonic, and sum to one", () => {
+  const say = "first phrase then second phrase finally third phrase";
+  const b = beat(say, [
+    { op: "box", at: [0, 0], w: 10, h: 10, cue: "first phrase" },
+    { op: "circle", at: [0, 0], r: 5 },
+    { op: "text", text: "x", at: [0, 0], cue: "second phrase" },
+    { op: "arrow", from: [0, 0], to: [1, 1], cue: "finally" },
+  ]);
+  const spans = actionSpans(b, beatDurationMs(b));
+  let sum = 0;
+  spans.forEach((span, i) => {
+    assert.ok(span.end > span.start, `span ${i} has nonzero width`);
+    assert.equal(span.start, i === 0 ? 0 : spans[i - 1].end);
+    sum += span.end - span.start;
+  });
+  assert.equal(spans.at(-1).end, 1);
+  assert.ok(Math.abs(sum - 1) < 1e-9);
+});
+
+test("out-of-order cues are clamped monotonic", () => {
+  const say = "alpha beta gamma delta";
+  const b = beat(say, [
+    { op: "box", at: [0, 0], w: 10, h: 10, cue: "delta" },
+    { op: "box", at: [0, 0], w: 10, h: 10, cue: "alpha" },
+  ]);
+  const spans = actionSpans(b, beatDurationMs(b));
+  assert.ok(spans[1].start >= spans[0].end);
+  assert.ok(spans[1].end > spans[1].start);
+  assert.equal(spans[1].end, 1);
+});
+
+test("action spans fall back to cost proportions when cues are missing or unmatched", () => {
+  const write = [
+    { op: "text", text: "A", at: [0, 0] },
+    { op: "arrow", from: [0, 0], to: [100, 100] },
+  ];
+  const plain = beat("Write two things.", write);
+  const unmatched = beat("Write two things.", [
+    { op: "text", text: "A", at: [0, 0], cue: "not spoken" },
+    { op: "arrow", from: [0, 0], to: [100, 100], cue: "also missing" },
+  ]);
+  const expected = [
+    { start: 0, end: actionCost(write[0]) / (actionCost(write[0]) + actionCost(write[1])) },
+    { start: actionCost(write[0]) / (actionCost(write[0]) + actionCost(write[1])), end: 1 },
+  ];
+  assert.deepEqual(actionSpans(plain, 2000), expected);
+  assert.deepEqual(actionSpans(unmatched, 2000), expected);
+});
+
+test("a single action spans the whole beat", () => {
+  const cued = beat("Only one.", [{ op: "text", text: "A", at: [0, 0], cue: "one" }]);
+  const plain = beat("Only one.", [{ op: "text", text: "A", at: [0, 0] }]);
+  assert.deepEqual(actionSpans(cued, 2000), [{ start: 0, end: 1 }]);
+  assert.deepEqual(actionSpans(plain, 2000), [{ start: 0, end: 1 }]);
+});
+
+test("action progress maps a beat fraction onto its span", () => {
+  const span = { start: 0.25, end: 0.75 };
+  assert.equal(actionProgress(span, 0.1), 0);
+  assert.equal(actionProgress(span, 0.25), 0);
+  assert.equal(actionProgress(span, 0.5), 0.5);
+  assert.equal(actionProgress(span, 0.9), 1);
+});
+
+test("speech wrapper ignores stale callbacks and falls back on blocked speech", () => {
+  const spoken = [];
+  class FakeUtterance {
+    constructor(text) {
+      this.text = text;
+    }
+  }
+  const synth = { cancel: () => {}, speak: (u) => spoken.push(u) };
+  const prevWindow = globalThis.window;
+  const prevUtter = globalThis.SpeechSynthesisUtterance;
+  globalThis.window = { speechSynthesis: synth };
+  globalThis.SpeechSynthesisUtterance = FakeUtterance;
+  try {
+    assert.equal(speechAvailable(), true);
+
+    let firstEnded = 0;
+    let secondEnded = 0;
+    speak("first", () => firstEnded++);
+    speak("second", () => secondEnded++);
+    const [first, second] = spoken;
+    first.onend?.();
+    assert.equal(firstEnded, 0, "replaced utterance must not end the new beat");
+    const endSecond = second.onend;
+    endSecond();
+    endSecond();
+    assert.equal(secondEnded, 1, "onEnd fires once");
+
+    let blockedEnded = 0;
+    const blocked = speak("third", () => blockedEnded++);
+    spoken.at(-1).onerror?.({ error: "not-allowed" });
+    assert.equal(blocked.settled(), true);
+    assert.equal(blockedEnded, 0, "blocked speech leaves the timer to advance");
+
+    let cancelledEnded = 0;
+    speak("fourth", () => cancelledEnded++);
+    const fourth = spoken.at(-1);
+    cancelSpeech();
+    fourth.onend?.();
+    assert.equal(cancelledEnded, 0, "cancel detaches the active utterance");
+
+    let stoppedEnded = 0;
+    let sixthEnded = 0;
+    const handle = speak("fifth", () => stoppedEnded++);
+    const fifth = spoken.at(-1);
+    speak("sixth", () => sixthEnded++);
+    const sixth = spoken.at(-1);
+    handle.stop();
+    fifth.onend?.();
+    assert.equal(stoppedEnded, 0);
+    sixth.onend?.();
+    assert.equal(sixthEnded, 1, "a stale handle must not stop the new utterance");
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.SpeechSynthesisUtterance = prevUtter;
+  }
+});

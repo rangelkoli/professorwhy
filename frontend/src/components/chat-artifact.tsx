@@ -12,7 +12,9 @@ import {
   type ReactNode,
 } from "react";
 
+import { BoardPlayer } from "@/components/board";
 import { SceneView } from "@/components/scene";
+import { hasBeats } from "@/lib/scene";
 import {
   ARTIFACT_HEIGHT_TYPE,
   buildHtmlDocument,
@@ -90,7 +92,11 @@ function Preview({ kind, code }: { kind: ArtifactKind; code: string }) {
     return (
       <PreviewBoundary fallback={<PlainCode code={code} label="Diagram source" />}>
         <div className="flex justify-center overflow-x-auto py-1">
-          <SceneView scene={scene} className="block max-w-none" />
+          {hasBeats(scene) ? (
+            <BoardPlayer scene={scene} />
+          ) : (
+            <SceneView scene={scene} className="block max-w-none" />
+          )}
         </div>
       </PreviewBoundary>
     );

@@ -23,7 +23,7 @@ import {
   motionsOf,
   type PlacedLeaf,
   revealTime,
-  type Scene,
+  type LayoutScene,
   type ShapeLeaf,
   shapeOrigin,
   stepRanks,
@@ -304,7 +304,7 @@ export function SceneView({
   active,
   className,
 }: {
-  scene: Scene;
+  scene: LayoutScene;
   step?: number;
   active?: boolean;
   className?: string;

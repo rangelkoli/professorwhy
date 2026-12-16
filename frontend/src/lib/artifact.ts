@@ -1,4 +1,4 @@
-import type { Scene } from "./scene";
+import type { Beat, Point, Scene } from "./scene";
 
 export type ArtifactKind = "scene" | "html" | "svg";
 
@@ -18,11 +18,52 @@ export function artifactKind(language: string): ArtifactKind | null {
   return lang === "scene" || lang === "html" || lang === "svg" ? lang : null;
 }
 
+const isNum = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+const isPoint = (p: unknown): p is Point =>
+  Array.isArray(p) && p.length === 2 && p.every(isNum);
+
+function isAction(action: unknown): boolean {
+  if (!action || typeof action !== "object") return false;
+  const a = action as Record<string, unknown>;
+  switch (a.op) {
+    case "text":
+      return typeof a.text === "string" && isPoint(a.at);
+    case "stroke":
+      return Array.isArray(a.points) && a.points.length >= 2 && a.points.every(isPoint);
+    case "arrow":
+      return isPoint(a.from) && isPoint(a.to);
+    case "box":
+      return isPoint(a.at) && isNum(a.w) && isNum(a.h);
+    case "circle":
+      return isPoint(a.at) && isNum(a.r);
+    case "clear":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isBeat(beat: unknown): beat is Beat {
+  if (!beat || typeof beat !== "object") return false;
+  const b = beat as { say?: unknown; write?: unknown };
+  return (
+    typeof b.say === "string" &&
+    b.say.trim().length > 0 &&
+    Array.isArray(b.write) &&
+    b.write.every(isAction)
+  );
+}
+
 export function parseSceneCode(code: string): Scene | null {
   try {
     const parsed: unknown = JSON.parse(code);
     if (!parsed || typeof parsed !== "object") return null;
-    const scene = parsed as { root?: unknown; edges?: unknown };
+    const scene = parsed as { root?: unknown; edges?: unknown; beats?: unknown };
+    if (Array.isArray(scene.beats)) {
+      if (scene.beats.length === 0 || !scene.beats.every(isBeat)) return null;
+      if (scene.edges !== undefined) return null;
+      return parsed as Scene;
+    }
     if (!scene.root || typeof scene.root !== "object") return null;
     const root = scene.root as { t?: unknown; kids?: unknown };
     if (typeof root.t !== "string" || !CONTAINERS.has(root.t)) return null;

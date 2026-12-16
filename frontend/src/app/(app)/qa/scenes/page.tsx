@@ -1,9 +1,56 @@
 "use client";
 
+import { BoardPlayer } from "@/components/board";
 import { SceneView } from "@/components/scene";
-import type { Scene } from "@/lib/scene";
+import type { BoardScene, LayoutScene } from "@/lib/scene";
 
-const scenes: Scene[] = [
+const boardScene: BoardScene = {
+  title: "How a cache TTL works",
+  beats: [
+    {
+      say: "Start with a cache: a small, fast store between your app and the database.",
+      audio: "/demo/board/beat-0.wav",
+      write: [
+        { op: "box", at: [40, 70], w: 150, h: 60, label: "Cache", tone: 1, cue: "cache" },
+        { op: "box", at: [330, 70], w: 150, h: 60, label: "Database", tone: 2, cue: "database" },
+        { op: "text", at: [40, 180], text: "fast memory", tone: 1, cue: "fast store" },
+      ],
+    },
+    {
+      say: "When your app asks for data, it checks the cache first.",
+      audio: "/demo/board/beat-1.wav",
+      write: [
+        { op: "arrow", from: [195, 100], to: [325, 100], tone: 3, cue: "asks for data" },
+        { op: "text", at: [200, 150], text: "1. ask cache", tone: 3, cue: "checks the cache" },
+      ],
+    },
+    {
+      say: "A cache hit returns the answer immediately, with no database round trip.",
+      audio: "/demo/board/beat-2.wav",
+      write: [
+        { op: "circle", at: [250, 220], r: 36, label: "HIT", tone: 3, cue: "cache hit" },
+        { op: "text", at: [300, 225], text: "fast path", tone: 3, cue: "immediately" },
+        {
+          op: "stroke",
+          points: [[40, 270], [120, 250], [200, 275], [280, 255]],
+          tone: 4,
+          cue: "no database round trip",
+        },
+      ],
+    },
+    {
+      say: "Each cached answer carries a lifetime called a TTL, so stale data expires.",
+      audio: "/demo/board/beat-3.wav",
+      write: [
+        { op: "text", at: [40, 310], text: "TTL = 60s", tone: 5, cue: "TTL" },
+        { op: "arrow", from: [115, 70], to: [115, 30], tone: 5, cue: "lifetime" },
+        { op: "circle", at: [420, 220], r: 42, label: "TTL", tone: 5, cue: "expires" },
+      ],
+    },
+  ],
+};
+
+const scenes: LayoutScene[] = [
   {
     title: "State machine",
     root: {
@@ -226,13 +273,19 @@ const scenes: Scene[] = [
 
 export default function ScenesQa() {
   return (
-    <main className="grid gap-6 p-6 sm:grid-cols-2">
-      {scenes.map((scene) => (
-        <figure key={scene.title} className="rounded-2xl border border-border bg-card p-4">
-          <figcaption className="mb-2 text-xs text-muted-foreground">{scene.title}</figcaption>
-          <SceneView scene={scene} />
-        </figure>
-      ))}
+    <main className="flex flex-col gap-8 p-6">
+      <div className="grid gap-6 sm:grid-cols-2">
+        {scenes.map((scene) => (
+          <figure key={scene.title} className="rounded-2xl border border-border bg-card p-4">
+            <figcaption className="mb-2 text-xs text-muted-foreground">{scene.title}</figcaption>
+            <SceneView scene={scene} />
+          </figure>
+        ))}
+      </div>
+      <section className="max-w-2xl">
+        <h2 className="mb-3 text-sm font-medium text-muted-foreground">Board script player</h2>
+        <BoardPlayer scene={boardScene} />
+      </section>
     </main>
   );
 }

@@ -27,6 +27,36 @@ test("parseSceneCode accepts a valid scene and rejects broken shapes", () => {
   assert.equal(parseSceneCode(JSON.stringify({ root: { t: "row" }, edges: {} })), null);
 });
 
+test("parseSceneCode accepts a board script and rejects malformed beats", () => {
+  const scene = {
+    title: "Cached answer",
+    beats: [
+      { say: "A resolver asks upstream.", write: [{ op: "box", at: [40, 80], w: 150, h: 56, label: "Resolver" }] },
+      { say: "The answer carries a TTL.", write: [{ op: "arrow", from: [200, 108], to: [330, 108] }] },
+    ],
+  };
+  assert.deepEqual(parseSceneCode(JSON.stringify(scene)), scene);
+  assert.deepEqual(
+    parseSceneCode(JSON.stringify({ beats: [{ say: "Clear it.", write: [{ op: "clear" }] }] })),
+    { beats: [{ say: "Clear it.", write: [{ op: "clear" }] }] },
+  );
+  assert.equal(parseSceneCode(JSON.stringify({ beats: [] })), null);
+  assert.equal(parseSceneCode(JSON.stringify({ beats: [{ say: "No write." }] })), null);
+  assert.equal(parseSceneCode(JSON.stringify({ beats: [{ say: "  ", write: [] }] })), null);
+  assert.equal(
+    parseSceneCode(JSON.stringify({ beats: [{ say: "Bad op.", write: [{ op: "erase" }] }] })),
+    null,
+  );
+  assert.equal(
+    parseSceneCode(JSON.stringify({ beats: [{ say: "Bad box.", write: [{ op: "box", at: [1, 2] }] }] })),
+    null,
+  );
+  assert.equal(
+    parseSceneCode(JSON.stringify({ beats: [{ say: "Edges.", write: [] }], edges: [] })),
+    null,
+  );
+});
+
 test("buildHtmlDocument wraps fragments with a strict CSP and resize bridge", () => {
   const doc = buildHtmlDocument("<div>hi</div>");
   assert.ok(doc.startsWith("<!doctype html>"));

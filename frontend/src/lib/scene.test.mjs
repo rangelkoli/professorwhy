@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import {
   between,
+  hasBeats,
   layout,
   motionDur,
   motionEnd,
@@ -454,6 +455,12 @@ test("motionEnd holds one-shot motions and reports Infinity for repeats and cont
   assert.equal(motionEnd(0, { kind: "grow", loop: true }), Infinity);
   assert.equal(motionEnd(0, { kind: "pulse", period: 1 }), Infinity);
   assert.equal(motionEnd(0, { kind: "pulse", period: 1, dur: 2, at: 0.5 }), 2.5);
+});
+
+test("hasBeats tells a board script from a layout scene", () => {
+  assert.equal(hasBeats({ beats: [{ say: "Hi.", write: [{ op: "clear" }] }] }), true);
+  assert.equal(hasBeats({ root: { t: "row", kids: [] } }), false);
+  assert.equal(hasBeats({ root: { t: "row", kids: [] }, beats: null }), false);
 });
 
 test("layout carries an edge's motion into the placed edge", () => {

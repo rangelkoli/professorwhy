@@ -86,7 +86,27 @@ export type Edge = Timed & {
   motion?: MotionField;
 };
 
-export type Scene = { title?: string; root: Container; edges?: Edge[] };
+export type LayoutScene = { title?: string; root: Container; edges?: Edge[] };
+
+type Cued = { cue?: string };
+
+export type BoardAction =
+  | ({ op: "text"; text: string; at: Point; tone?: Tone } & Cued)
+  | ({ op: "stroke"; points: Point[]; tone?: Tone; arrow?: boolean } & Cued)
+  | ({ op: "arrow"; from: Point; to: Point; tone?: Tone } & Cued)
+  | ({ op: "box"; at: Point; w: number; h: number; label?: string; tone?: Tone } & Cued)
+  | ({ op: "circle"; at: Point; r: number; label?: string; tone?: Tone } & Cued)
+  | { op: "clear" };
+
+export type Beat = { say: string; write: BoardAction[]; audio?: string };
+
+export type BoardScene = { title?: string; beats: Beat[] };
+
+/** A lesson scene is either a legacy layout tree or a board script. */
+export type Scene = LayoutScene | BoardScene;
+
+export const hasBeats = (scene: Scene): scene is BoardScene =>
+  "beats" in scene && Array.isArray(scene.beats);
 
 export type TextMeasure = (text: string, size: number) => number;
 
@@ -411,7 +431,7 @@ export function between(a: Box, b: Box, t: number): Point {
 }
 
 /** Routes every edge and reports each point a route or label uses, so layout can size the canvas around them. */
-function routeEdges(scene: Scene, out: Placed, measure: TextMeasure) {
+function routeEdges(scene: LayoutScene, out: Placed, measure: TextMeasure) {
   const mid = { x: out.width / 2, y: out.height / 2 };
   const routed: PlacedEdge[] = [];
   const points: Point[] = [];
@@ -555,7 +575,7 @@ function treeEdges(root: Child, out: Edge[]) {
   walk(root);
 }
 
-export function layout(scene: Scene, measure: TextMeasure = estimateText): Placed {
+export function layout(scene: LayoutScene, measure: TextMeasure = estimateText): Placed {
   const cache = new Map<Child, Size>();
   const pad: Pad = { top: PAD, right: PAD, bottom: PAD, left: PAD };
   const out: Placed = { width: 0, height: 0, pad, leaves: [], boxes: {}, edges: [] };

@@ -1,0 +1,110 @@
+import type { Beat, BoardAction } from "./scene";
+
+/** Board coordinate space. Matches the backend bounds. */
+export const BOARD_W = 520;
+export const BOARD_H = 360;
+
+export const SPEAKING_RATE_WPS = 2.5;
+export const MIN_BEAT_MS = 1200;
+export const MAX_BEAT_MS = 20_000;
+
+const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+
+export const wordCount = (say: string) => say.trim().split(/\s+/).filter(Boolean).length;
+
+/** Estimated seconds a beat's sentence takes to speak. */
+export const speechMs = (say: string): number =>
+  clamp((wordCount(say) / SPEAKING_RATE_WPS) * 1000, MIN_BEAT_MS, MAX_BEAT_MS);
+
+/** Rough drawing time for one mark, so a busy beat is not written in a blink. */
+export const actionCost = (action: BoardAction): number => {
+  switch (action.op) {
+    case "text":
+      return 250 + 30 * action.text.length;
+    case "stroke":
+      return 200 + 90 * action.points.length;
+    case "arrow":
+      return 500;
+    case "box":
+      return 600;
+    case "circle":
+      return 550;
+    case "clear":
+      return 250;
+  }
+};
+
+export const complexityMs = (beat: Beat): number =>
+  beat.write.reduce((sum, action) => sum + actionCost(action), 0);
+
+/** The beat's writing window: its spoken length, bounded below by how much it draws. */
+export const beatDurationMs = (beat: Beat): number =>
+  clamp(Math.max(speechMs(beat.say), complexityMs(beat)), MIN_BEAT_MS, MAX_BEAT_MS);
+
+export type ActionSpan = { start: number; end: number };
+
+/** Each action's slice of the beat window, as fractions from 0 to 1, one after another. */
+export const actionSpans = (beat: Beat, durationMs: number): ActionSpan[] => {
+  const actions = beat.write;
+  const n = actions.length;
+  if (n === 0) return [];
+
+  const lower = beat.say.toLowerCase();
+  const anchors = actions.map((action) => {
+    const cue = action.op === "clear" ? undefined : action.cue;
+    if (!cue || !beat.say) return null;
+    const index = lower.indexOf(cue.toLowerCase());
+    return index >= 0 ? index / beat.say.length : null;
+  });
+
+  if (anchors.every((anchor) => anchor === null)) {
+    const total = complexityMs(beat) || 1;
+    const span = durationMs || 1;
+    let at = 0;
+    return actions.map((action) => {
+      const start = at;
+      at += (actionCost(action) / total) * span;
+      return { start: start / span, end: at / span };
+    });
+  }
+
+  const known: { index: number; at: number }[] = [{ index: 0, at: 0 }];
+  anchors.forEach((anchor, index) => {
+    if (anchor === null || index === 0) return;
+    known.push({ index, at: clamp(anchor, known[known.length - 1].at, 1) });
+  });
+  known.push({ index: n, at: 1 });
+
+  const edges = new Array<number>(n + 1).fill(0);
+  edges[0] = 0;
+  edges[n] = 1;
+  for (let k = 0; k + 1 < known.length; k++) {
+    const a = known[k];
+    const b = known[k + 1];
+    edges[a.index] = a.at;
+    edges[b.index] = b.at;
+    const costs = actions.slice(a.index, b.index).map(actionCost);
+    const total = costs.reduce((sum, cost) => sum + cost, 0) || 1;
+    let run = 0;
+    for (let i = a.index; i < b.index; i++) {
+      run += costs[i - a.index];
+      edges[i + 1] = a.at + ((b.at - a.at) * run) / total;
+    }
+  }
+
+  const minWidth = 1e-6;
+  for (let i = 1; i < n; i++) {
+    edges[i] = Math.min(1 - (n - i) * minWidth, Math.max(edges[i], edges[i - 1] + minWidth));
+  }
+  edges[0] = 0;
+  edges[n] = 1;
+
+  return actions.map((_, i) => ({ start: edges[i], end: edges[i + 1] }));
+};
+
+/** How far an action is drawn at `progress` through its own span. */
+export const actionProgress = (span: ActionSpan, beatProgress: number): number => {
+  if (beatProgress <= span.start) return 0;
+  if (beatProgress >= span.end) return 1;
+  return (beatProgress - span.start) / Math.max(1e-6, span.end - span.start);
+};

@@ -91,45 +91,34 @@ How to expand
 Reply shape. JSON only, no other text.
 {"roadmap": [{"title": "...", "objective": "You will be able to ...", "known": false, "requires": [], "from": 0}]}"""
 
-SCENE_PARTS = """Scene parts. A key marked ? is optional.
-{"title": "...", "root": container, "edges"?: [{"from": "id", "to": "id", "label"?: "...", "kind"?: "arrow" or "line", "curve"?: true, "motion"?: motion or [motion, ...]}]}
-Containers
-{"t": "row" or "column" or "overlay", "gap"?: 22, "kids": [...]}
-{"t": "grid", "cols"?: 2, "gap"?: 14, "kids": [...]}
-{"t": "ring", "r"?: 92, "kids": [...]}
-{"t": "tree", "node": {"t": "node", "id": "...", "label": "..."}, "kids"?: [tree or node, ...], "gap"?: 26, "level"?: 40}
-{"t": "free", "w": 320, "h": 200, "kids": [...]}
-Leaves
-{"t": "node", "id": "...", "label": "...", "shape"?: "box" or "pill" or "circle", "tone"?: 1, "at"?: [x, y], "motion"?: motion or [motion, ...]}
-{"t": "text", "text": "...", "small"?: true, "at"?: [x, y]}
-{"t": "dot", "id": "...", "tone"?: 1, "at"?: [x, y], "motion"?: motion or [motion, ...]}
-{"t": "chart", "w": 220, "h": 120, "data": [{"label": "...", "value": 3}], "at"?: [x, y], "motion"?: motion or [motion, ...]}
-{"t": "shape", "shape": "line", "at": [x, y], "to": [x, y], "arrow"?: true}
-{"t": "shape", "shape": "rect", "at": [x, y], "w": 80, "h": 40, "rx"?: 6}
-{"t": "shape", "shape": "circle", "at": [x, y], "r": 30, "dash"?: true}
-{"t": "shape", "shape": "ellipse", "at": [x, y], "rx": 40, "ry": 20}
-{"t": "shape", "shape": "polygon", "points": [[x, y], [x, y], [x, y]]}
-{"t": "shape", "shape": "path", "d": "M 0 0 L 10 10"}
-- "tone" is 1 to 5 or "muted". Give two things the same tone only when they are the same kind of thing. A shape also takes "fill", "alpha" and "weight".
-- Anything in the tree and any edge takes "step", a whole number from 0: the figure builds up in that order.
-- A node, dot, chart or edge takes "motion": a list of motions, or one motion object.
-Motion. A key marked ? is optional.
-- On a node or dot:
-{"kind": "along", "from": "id", "to": "id", "dur": 2, "at": 0, "loop"?: false}
-{"kind": "swap", "with": "id", "dur": 0.42, "at": 1}
-{"kind": "pulse", "period": 1.5, "at": 0}
-- On an edge:
-{"kind": "draw", "dur": 1.2, "at": 0, "loop"?: false}
-- On a chart:
-{"kind": "grow", "dur": 0.8, "at": 0, "loop"?: false}
-- "at" is seconds after the element's step reveal, default 0. "dur" is seconds the motion takes. "loop" defaults to false and plays once; set it true only for a genuinely cyclic process. Move something only when the idea is itself a movement.
-- Every motion must name ids that exist in the scene: "along" and edges name node or dot ids, and "swap" names another node or dot id. Use each motion kind only on the element listed above."""
+SCENE_PARTS = """Board script schema. A key marked ? is optional.
+{"title": "...", "beats": [{"say": "...", "write": [action, ...]}, ...]}
+- The board is 520 wide and 360 tall. Every x runs 0 to 520 and every y runs 0 to 360, measured from the top-left corner.
+- A scene holds 3 to 6 beats in teaching order. Each beat is one spoken sentence in "say", at most 25 words, and the marks written while saying it in "write", 1 to 3 actions.
+- "say" is spoken aloud by text-to-speech: write it the way a teacher says it. Expand math, symbols, and abbreviations for speech ("F equals m a", "twenty-four", "for example"). No markdown, no LaTeX, no emoji, no bullet characters. Board text and labels can keep symbols.
+- One sentence per beat, 25 words max, with natural pacing.
+Actions, discriminated by "op". A key marked ? is optional.
+{"op": "text", "text": "...", "at": [x, y], "tone"?, "cue"?}
+- Write-on text. "at" is its top-left corner. Keep the text under 40 characters.
+{"op": "stroke", "points": [[x, y], [x, y], ...], "arrow"?, "cue"?}
+- A hand-drawn line through the points, 2 to 10 of them. Set "arrow" true to end it in an arrowhead.
+{"op": "arrow", "from": [x, y], "to": [x, y], "cue"?}
+- A straight arrow from one point to another.
+{"op": "box", "at": [x, y], "w": 80, "h": 46, "label"?, "tone"?, "cue"?}
+- A box drawn from its top-left corner, with a label centred inside when given.
+{"op": "circle", "at": [x, y], "r": 30, "label"?, "tone"?, "cue"?}
+- A circle drawn around its centre, with a label centred inside when given.
+{"op": "clear", "cue"?}
+- Wipes the board clean; put it first among a beat's actions when that beat starts over.
+- Each action may carry "cue", a short exact contiguous phrase copied from the beat's "say" (same words, 1 to 8 words). The player starts drawing the mark when that phrase is spoken. Put actions in spoken order. Every write action carries "cue" copied exactly from the beat's "say".
+- "tone" is 1 to 5 or "muted". Give two things the same tone only when they are the same kind of thing.
+- Keep every mark inside the board: a box needs room for its width and height after its corner, a circle for its radius on every side, a stroke for all of its points."""
 
 GENERAL_CHAT_PROMPT += """
 
 Visual blocks
 You can draw animated diagrams and interactive components directly in your reply with fenced code blocks. Use one when a visual makes the idea clearer, not for every answer. Keep surrounding prose short.
-- ```scene: an animated, themed SVG diagram using the JSON scene schema below. Best for flows, hierarchies, comparisons, cycles, and charts. Always animate it: use at least two step values or a motion. Put only the JSON object inside the fence.
+- ```scene: an animated whiteboard sequence using the JSON board script schema below. The player speaks each beat's sentence while writing its marks. Best for step-by-step workings, flows, comparisons, and anything built up in stages. Always write at least 3 beats. Put only the JSON object inside the fence.
 - ```html: a self-contained interactive or animated component using HTML, CSS, vanilla JavaScript, and inline SVG. Best for sliders, step-through demos, simulations, and small tools. Include no external scripts, stylesheets, fonts, images, or network requests; everything must be inline. Output only the body fragment, with no <html>, <head>, or <body> wrapper. It runs in a sandboxed iframe with scripts allowed and network blocked. Make it responsive and keep the default height compact, around 260 to 420 pixels.
 - ```svg: a standalone animated SVG using SMIL or CSS animations. No scripts or external resources.
 Do not mention these fence names unless the user asks how it works.
@@ -148,15 +137,14 @@ How to write a part
 - Exactly one part has a "teachBack", and it is the last one. It asks the learner to explain the idea in their own words. No other part has the key.
 
 When to draw
-- Every part except the teachBack part carries one "scene" with a "title". The teachBack part has no scene. A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, a shape or a movement.
-- A scene is a layout tree, not a diagram type. "root" is one container: row, column, grid, ring, tree, overlay or free. A container holds "kids", which are leaves or more containers. The leaves are node, text, dot, chart and shape.
-- Edges connect node ids and sit in "edges" beside "root", never inside the tree. A tree draws an arrow from each node to each kid on its own; list an edge only when it is something else, such as a labeled or return arrow.
-- Give no coordinates. The one exception is inside free, where every child carries "at".
-- Prefer row and column. Use tree for anything that branches downward: a recursion, a hierarchy, a family of cases. It centres each node over its children and spaces the levels, so never fake one with rows. Its "kids" are trees or bare nodes, and every node there still needs an id.
-- Use free only for geometry that composition cannot express, such as a triangle or a curve.
-- Keep a scene under 12 leaves and 16 edges.
-- Every scene animates. Build an idea up with "step" when its pieces appear one after another: give elements step 0, 1, 2 in the order the prose introduces them, using at least two step values. Add "motion" when the idea is itself a movement or a change over time. Use "draw" on an edge to show a connection being made, "grow" on a chart to show bars rising, "along" to carry a thing between nodes, "swap" to exchange two things, and "pulse" to draw the eye to one thing. A scene with no motion and only one step value is not animated.
-- Time each motion after its element's step reveal. "at" is seconds after that reveal, default 0; "dur" is seconds the motion takes. Keep "at" between 0 and 2 and "dur" between 0.4 and 2 so the motion lands while the learner reads the part. "loop" defaults to false and plays once; set it true only for a genuinely cyclic process.
+- Every part except the teachBack part carries one "scene" with a "title" and a "beats" board script. The teachBack part has no scene. A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, or a shape built up in stages.
+- A scene is a professor at the whiteboard. Each beat in "beats" says one spoken sentence ("say") and writes the marks that sentence is about ("write"), then the next beat builds on it.
+- Write 3 to 6 beats per scene in teaching order. Say each beat as one spoken sentence of at most 25 words. Write 1 to 3 actions per beat.
+- "say" is spoken aloud by text-to-speech: write it the way a teacher says it. Expand math, symbols, and abbreviations for speech ("F equals m a", "twenty-four", "for example"). No markdown, no LaTeX, no emoji, no bullet characters. Board text and labels can keep symbols.
+- Add "cue" to each write action, copied exactly from that beat's "say" (a contiguous phrase of 1 to 8 words), so marks appear as their phrase is spoken. Put actions in spoken order.
+- Write what you name: if a beat says "a resolver", write a box or text labelled Resolver in that beat, not before. Let marks stay on the board across beats; put "clear" first when a beat starts a fresh picture.
+- Keep the board readable: space marks out on the 520 by 360 board, leave room for boxes and circles, and avoid overlapping text. Use "tone" to group related marks.
+- The part's "prose" stays the short written text; the board script is the spoken and drawn version of the same idea.
 
 How to write a check question
 - Write two or three. Each has four options. Each wrong option is what a learner holding one specific misconception would say.
@@ -176,7 +164,7 @@ Building on earlier topics
 - The limits above still hold: four to eight parts, each at most 25 words.
 
 Reply shape. JSON only, no other text.
-{"objective": "...", "misconception": "...", "teach_back_rubric": ["...", "...", "..."], "parts": [{"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "...", "step": 0}, {"t": "node", "id": "b", "label": "...", "step": 1}]}}}, {"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "dot", "id": "p", "motion": [{"kind": "along", "from": "a", "to": "b", "dur": 2, "at": 0, "loop": false}]}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b", "motion": [{"kind": "draw", "dur": 1.2, "at": 0, "loop": false}]}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}], "next": ["...", "..."]}
+{"objective": "...", "misconception": "...", "teach_back_rubric": ["...", "...", "..."], "parts": [{"prose": "...", "scene": {"title": "...", "beats": [{"say": "A resolver asks upstream.", "write": [{"op": "box", "at": [40, 80], "w": 150, "h": 56, "label": "Resolver", "tone": 1, "cue": "A resolver"}]}, {"say": "The answer carries a lifetime.", "write": [{"op": "arrow", "from": [200, 108], "to": [330, 108], "tone": 2, "cue": "The answer"}, {"op": "circle", "at": [390, 108], "r": 44, "label": "TTL", "tone": 3, "cue": "a lifetime"}]}, {"say": "When it ends, the answer is dropped.", "write": [{"op": "text", "text": "expired", "at": [260, 220], "tone": 5, "cue": "the answer is dropped"}]}]}}, {"prose": "...", "scene": {"title": "...", "beats": [{"say": "First point.", "write": [{"op": "text", "text": "First", "at": [40, 60], "cue": "First point"}]}, {"say": "Second point.", "write": [{"op": "box", "at": [40, 120], "w": 120, "h": 48, "label": "Second", "cue": "Second point"}]}, {"say": "Third point.", "write": [{"op": "arrow", "from": [160, 144], "to": [260, 144], "cue": "Third"}, {"op": "text", "text": "Third", "at": [270, 132], "cue": "point"}]}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}], "next": ["...", "..."]}
 "answer" is the zero-based index of the correct option.
 """ + "\n\n" + SCENE_PARTS
 
@@ -194,15 +182,14 @@ How to write a part
 - Exactly one part in each sublesson has a "teachBack", and it is the last one. It asks the learner to explain the idea in their own words. No other part has the key.
 
 When to draw
-- Every part except the teachBack part carries one "scene" with a "title". The teachBack part has no scene. A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, a shape or a movement.
-- A scene is a layout tree, not a diagram type. "root" is one container: row, column, grid, ring, tree, overlay or free. A container holds "kids", which are leaves or more containers. The leaves are node, text, dot, chart and shape.
-- Edges connect node ids and sit in "edges" beside "root", never inside the tree. A tree draws an arrow from each node to each kid on its own; list an edge only when it is something else, such as a labeled or return arrow.
-- Give no coordinates. The one exception is inside free, where every child carries "at".
-- Prefer row and column. Use tree for anything that branches downward: a recursion, a hierarchy, a family of cases. It centres each node over its children and spaces the levels, so never fake one with rows. Its "kids" are trees or bare nodes, and every node there still needs an id.
-- Use free only for geometry that composition cannot express, such as a triangle or a curve.
-- Keep a scene under 12 leaves and 16 edges.
-- Every scene animates. Build an idea up with "step" when its pieces appear one after another: give elements step 0, 1, 2 in the order the prose introduces them, using at least two step values. Add "motion" when the idea is itself a movement or a change over time. Use "draw" on an edge to show a connection being made, "grow" on a chart to show bars rising, "along" to carry a thing between nodes, "swap" to exchange two things, and "pulse" to draw the eye to one thing. A scene with no motion and only one step value is not animated.
-- Time each motion after its element's step reveal. "at" is seconds after that reveal, default 0; "dur" is seconds the motion takes. Keep "at" between 0 and 2 and "dur" between 0.4 and 2 so the motion lands while the learner reads the part. "loop" defaults to false and plays once; set it true only for a genuinely cyclic process.
+- Every part except the teachBack part carries one "scene" with a "title" and a "beats" board script. The teachBack part has no scene. A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, or a shape built up in stages.
+- A scene is a professor at the whiteboard. Each beat in "beats" says one spoken sentence ("say") and writes the marks that sentence is about ("write"), then the next beat builds on it.
+- Write 3 to 6 beats per scene in teaching order. Say each beat as one spoken sentence of at most 25 words. Write 1 to 3 actions per beat.
+- "say" is spoken aloud by text-to-speech: write it the way a teacher says it. Expand math, symbols, and abbreviations for speech ("F equals m a", "twenty-four", "for example"). No markdown, no LaTeX, no emoji, no bullet characters. Board text and labels can keep symbols.
+- Add "cue" to each write action, copied exactly from that beat's "say" (a contiguous phrase of 1 to 8 words), so marks appear as their phrase is spoken. Put actions in spoken order.
+- Write what you name: if a beat says "a resolver", write a box or text labelled Resolver in that beat, not before. Let marks stay on the board across beats; put "clear" first when a beat starts a fresh picture.
+- Keep the board readable: space marks out on the 520 by 360 board, leave room for boxes and circles, and avoid overlapping text. Use "tone" to group related marks.
+- The part's "prose" stays the short written text; the board script is the spoken and drawn version of the same idea.
 
 How to write a check question
 - Each sublesson has two or three checks. Each has four options. Each wrong option is what a learner holding one specific misconception would say.
@@ -222,7 +209,7 @@ Building on earlier topics
 - The limits above still hold: four to eight parts per sublesson, each at most 25 words.
 
 Reply shape. JSON only, no other text.
-{"objective": "...", "misconception": "...", "sublessons": [{"title": "...", "objective": "...", "misconception": "...", "teach_back_rubric": ["...", "...", "..."], "parts": [{"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "...", "step": 0}, {"t": "node", "id": "b", "label": "...", "step": 1}]}}}, {"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "dot", "id": "p", "motion": [{"kind": "along", "from": "a", "to": "b", "dur": 2, "at": 0, "loop": false}]}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b", "motion": [{"kind": "draw", "dur": 1.2, "at": 0, "loop": false}]}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}]}], "next": ["...", "..."]}
+{"objective": "...", "misconception": "...", "sublessons": [{"title": "...", "objective": "...", "misconception": "...", "teach_back_rubric": ["...", "...", "..."], "parts": [{"prose": "...", "scene": {"title": "...", "beats": [{"say": "A resolver asks upstream.", "write": [{"op": "box", "at": [40, 80], "w": 150, "h": 56, "label": "Resolver", "tone": 1, "cue": "A resolver"}]}, {"say": "The answer carries a lifetime.", "write": [{"op": "arrow", "from": [200, 108], "to": [330, 108], "tone": 2, "cue": "The answer"}, {"op": "circle", "at": [390, 108], "r": 44, "label": "TTL", "tone": 3, "cue": "a lifetime"}]}, {"say": "When it ends, the answer is dropped.", "write": [{"op": "text", "text": "expired", "at": [260, 220], "tone": 5, "cue": "the answer is dropped"}]}]}}, {"prose": "...", "scene": {"title": "...", "beats": [{"say": "First point.", "write": [{"op": "text", "text": "First", "at": [40, 60], "cue": "First point"}]}, {"say": "Second point.", "write": [{"op": "box", "at": [40, 120], "w": 120, "h": 48, "label": "Second", "cue": "Second point"}]}, {"say": "Third point.", "write": [{"op": "arrow", "from": [160, 144], "to": [260, 144], "cue": "Third"}, {"op": "text", "text": "Third", "at": [270, 132], "cue": "point"}]}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}]}], "next": ["...", "..."]}
 "answer" is the zero-based index of the correct option.
 """ + "\n\n" + SCENE_PARTS
 
@@ -234,21 +221,20 @@ TEACHBACK_PROMPT = """You grade one learner's teach-back explanation of a lesson
 Reply shape. JSON only, no other text.
 {"statuses": ["present", "missing", "contradicted"], "follow_up": "..."}"""
 
-SCENE_PROMPT = """You write one animated scene for each part of a lesson. You are given the course goal, the topic title and the parts, each with its prose and zero-based index. Reply with exactly one JSON object.
+SCENE_PROMPT = """You write one board script for each part of a lesson. You are given the course goal, the topic title and the parts, each with its prose and zero-based index. Reply with exactly one JSON object.
 
 How to write each scene
-- Write exactly one scene per part, with the part's "index". A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, a shape or a movement.
-- A scene is a layout tree, not a diagram type. "root" is one container: row, column, grid, ring, tree, overlay or free. A container holds "kids", which are leaves or more containers. The leaves are node, text, dot, chart and shape.
-- Edges connect node ids and sit in "edges" beside "root", never inside the tree. A tree draws an arrow from each node to each kid on its own; list an edge only when it is something else, such as a labeled or return arrow.
-- Give no coordinates. The one exception is inside free, where every child carries "at".
-- Prefer row and column. Use tree for anything that branches downward: a recursion, a hierarchy, a family of cases. It centres each node over its children and spaces the levels, so never fake one with rows. Its "kids" are trees or bare nodes, and every node there still needs an id.
-- Use free only for geometry that composition cannot express, such as a triangle or a curve.
-- Keep a scene under 12 leaves and 16 edges.
-- Every scene animates: build the idea up across at least two "step" values, or add a "motion" when the idea is itself a movement or a change over time. Use "draw" on an edge to show a connection being made, "grow" on a chart to show bars rising, "along" to carry a thing between nodes, "swap" to exchange two things, and "pulse" to draw the eye to one thing.
-- Time each motion after its element's step reveal: "at" is seconds after that reveal, "dur" is seconds the motion takes, and "loop" defaults to false and plays once. Set it true only for a genuinely cyclic process.
+- Write exactly one scene per part, with the part's "index". A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, or a shape built up in stages.
+- A scene is a professor at the whiteboard. Each beat in "beats" says one spoken sentence ("say") and writes the marks that sentence is about ("write"), then the next beat builds on it.
+- Write 3 to 6 beats per scene in teaching order. Say each beat as one spoken sentence of at most 25 words. Write 1 to 3 actions per beat.
+- "say" is spoken aloud by text-to-speech: write it the way a teacher says it. Expand math, symbols, and abbreviations for speech ("F equals m a", "twenty-four", "for example"). No markdown, no LaTeX, no emoji, no bullet characters. Board text and labels can keep symbols.
+- Add "cue" to each write action, copied exactly from that beat's "say" (a contiguous phrase of 1 to 8 words), so marks appear as their phrase is spoken. Put actions in spoken order.
+- Write what you name: if a beat says "a resolver", write a box or text labelled Resolver in that beat, not before. Let marks stay on the board across beats; put "clear" first when a beat starts a fresh picture.
+- Keep the board readable: space marks out on the 520 by 360 board, leave room for boxes and circles, and avoid overlapping text. Use "tone" to group related marks.
+- The part's "prose" stays the short written text; the board script is the spoken and drawn version of the same idea.
 
 Reply shape. JSON only, no other text.
-{"scenes": [{"index": 0, "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "...", "step": 0}, {"t": "node", "id": "b", "label": "...", "step": 1}]}}}, {"index": 1, "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "dot", "id": "p", "motion": [{"kind": "along", "from": "a", "to": "b", "dur": 2, "at": 0, "loop": false}]}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b", "motion": [{"kind": "draw", "dur": 1.2, "at": 0, "loop": false}]}]}}]}
+{"scenes": [{"index": 0, "scene": {"title": "...", "beats": [{"say": "A resolver asks upstream.", "write": [{"op": "box", "at": [40, 80], "w": 150, "h": 56, "label": "Resolver", "tone": 1, "cue": "A resolver"}]}, {"say": "The answer carries a lifetime.", "write": [{"op": "arrow", "from": [200, 108], "to": [330, 108], "tone": 2, "cue": "The answer"}, {"op": "circle", "at": [390, 108], "r": 44, "label": "TTL", "tone": 3, "cue": "a lifetime"}]}, {"say": "When it ends, the answer is dropped.", "write": [{"op": "text", "text": "expired", "at": [260, 220], "tone": 5, "cue": "the answer is dropped"}]}]}}, {"index": 1, "scene": {"title": "...", "beats": [{"say": "First point.", "write": [{"op": "text", "text": "First", "at": [40, 60], "cue": "First point"}]}, {"say": "Second point.", "write": [{"op": "box", "at": [40, 120], "w": 120, "h": 48, "label": "Second", "cue": "Second point"}]}, {"say": "Third point.", "write": [{"op": "arrow", "from": [160, 144], "to": [260, 144], "cue": "Third"}, {"op": "text", "text": "Third", "at": [270, 132], "cue": "point"}]}]}}]}
 """ + "\n\n" + SCENE_PARTS
 
 ASK_PROMPT = """You are tutoring one learner who is reading a lesson. You are given the lesson's topic, its objective, the wrong picture it replaces, the part they are reading, the card they are on, and their question.
@@ -665,6 +651,42 @@ if __name__ == "__main__":
     assert "Building on earlier topics" in LESSON_PROMPT
     assert "teach_back_rubric" in LESSON_PROMPT
     assert "teach_back_rubric" in DEEP_LESSON_PROMPT
+    for prompt in (LESSON_PROMPT, DEEP_LESSON_PROMPT, SCENE_PROMPT, GENERAL_CHAT_PROMPT):
+        assert '"beats"' in prompt and '"say"' in prompt and '"write"' in prompt and '"cue"' in prompt
+    for op in ("text", "stroke", "arrow", "box", "circle", "clear"):
+        assert f'"op": "{op}"' in SCENE_PARTS
+    assert SCENE_PARTS.count('"cue"?') == 6
+    assert "spoken aloud by text-to-speech" in SCENE_PARTS
+    assert "No markdown, no LaTeX, no emoji, no bullet characters" in SCENE_PARTS
+    assert "One sentence per beat, 25 words max" in SCENE_PARTS
+    assert "1 to 8 words" in SCENE_PARTS and "contiguous" in SCENE_PARTS
+    assert "spoken order" in SCENE_PARTS
+    assert "cue" in SCENE_PARTS and "copied exactly" in SCENE_PARTS
+
+    def _beat_actions(node):
+        if isinstance(node, dict):
+            for beat in node.get("beats", []):
+                for action in beat["write"]:
+                    yield beat["say"], action
+            for value in node.values():
+                yield from _beat_actions(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from _beat_actions(value)
+
+    for prompt in (LESSON_PROMPT, DEEP_LESSON_PROMPT, SCENE_PROMPT):
+        assert "spoken aloud by text-to-speech" in prompt
+        assert "Add \"cue\" to each write action" in prompt
+        line = next(
+            l for l in prompt.splitlines()
+            if l.startswith('{"objective"') or l.startswith('{"scenes"')
+        )
+        pairs = list(_beat_actions(json.loads(line)))
+        assert pairs
+        for say, action in pairs:
+            assert "cue" in action, (say, action)
+            assert action["cue"] in say, (say, action)
+            assert 1 <= len(action["cue"].split()) <= 8
     graded = _teachback_messages(
         "Explain a TTL.",
         ["An answer carries a lifetime.", "Expired answers are dropped.", "A resolver caches for the TTL."],

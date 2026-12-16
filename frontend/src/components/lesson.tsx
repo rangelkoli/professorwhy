@@ -31,8 +31,10 @@ import {
   type ReactNode,
 } from "react";
 
+import { BoardPlayer } from "@/components/board";
 import { ProjectNotesDrawer } from "@/components/project-notes-drawer";
 import { SceneView } from "@/components/scene";
+import { hasBeats } from "@/lib/scene";
 import { Button } from "@/components/ui/button";
 import {
   completeTopic,
@@ -431,7 +433,11 @@ function PartBody({ part, index, current }: { part: LessonPart; index: number; c
       </div>
       {part.scene && (
         <div className="board-drawing">
-          <SceneView scene={part.scene} active={current} className="block max-w-none" />
+          {hasBeats(part.scene) ? (
+            <BoardPlayer scene={part.scene} active={current} />
+          ) : (
+            <SceneView scene={part.scene} active={current} className="block max-w-none" />
+          )}
         </div>
       )}
     </div>

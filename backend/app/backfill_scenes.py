@@ -36,6 +36,9 @@ def scene_animated(scene: Scene | dict | None) -> bool:
     title = data.get("title")
     if not isinstance(title, str) or not title.strip():
         return False
+    beats = data.get("beats")
+    if isinstance(beats, list) and beats:
+        return True
     nodes = list(_dicts(data))
     has_motion = any(node.get("motion") for node in nodes)
     steps = {
