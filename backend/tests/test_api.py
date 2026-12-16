@@ -606,6 +606,197 @@ def test_lesson_round_trips_as_the_frontend_reads_it(reply):
     assert main.Lesson.model_validate(reply).stored() == reply
 
 
+def pattern_scene(pattern, data, beats=None, **overrides):
+    return {
+        "title": "A concept pattern",
+        "pattern": pattern,
+        "data": data,
+        "beats": [{"say": "One idea per beat."}] if beats is None else beats,
+        **overrides,
+    }
+
+
+PATTERN_SCENES = {
+    "flow": pattern_scene(
+        "flow",
+        {"items": [{"id": "ask", "label": "Ask"}, {"id": "answer", "label": "Answer"}]},
+        [{"say": "The resolver asks.", "reveal": ["ask"], "focus": ["ask"]},
+         {"say": "The answer returns.", "reveal": ["answer"], "focus": ["answer"], "hold": 0.4}],
+    ),
+    "compare": pattern_scene(
+        "compare",
+        {
+            "left": {"title": "Cache hit", "items": [{"id": "fast", "label": "Fast", "icon": "cache"}]},
+            "right": {"title": "Cache miss", "items": [{"id": "slow", "label": "Slow", "icon": "server"}]},
+        },
+        [{"say": "A hit is fast.", "reveal": ["left:title", "fast"], "focus": ["fast"]}],
+    ),
+    "cycle": pattern_scene(
+        "cycle",
+        {"items": [
+            {"id": "ask", "label": "Ask"},
+            {"id": "store", "label": "Store"},
+            {"id": "reuse", "label": "Reuse"},
+        ]},
+        [{"say": "It loops back.", "reveal": ["reuse"], "focus": ["ask"]}],
+    ),
+    "trace": pattern_scene(
+        "trace",
+        {"items": [{"id": "a", "label": "Start"}, {"id": "b", "label": "End"}], "pointerLabel": "Pointer"},
+        [{"say": "The pointer moves.", "reveal": ["pointer"], "focus": ["b"]}],
+    ),
+    "transform": pattern_scene(
+        "transform",
+        {
+            "before": {"title": "Before", "items": [{"id": "stale", "label": "Stale"}]},
+            "after": {"title": "After", "items": [{"id": "fresh", "label": "Fresh"}]},
+            "label": "Expire",
+        },
+        [{"say": "The arrow shows the change.", "reveal": ["before:title", "after:title", "transform:arrow"], "focus": ["fresh"]}],
+    ),
+    "cause": pattern_scene(
+        "cause",
+        {
+            "trigger": {"id": "ttl", "label": "TTL ends"},
+            "mechanism": [{"id": "drop", "label": "Drop"}],
+            "effect": {"id": "miss", "label": "Miss"},
+        },
+        [{"say": "The trigger starts it.", "reveal": ["trigger", "ttl"], "focus": ["drop"]}],
+    ),
+    "plot": pattern_scene(
+        "plot",
+        {"kind": "bars", "values": [{"label": "A", "value": 1.0}, {"label": "B", "value": 2.5}],
+         "yLabel": "Hits", "threshold": 2.0, "thresholdLabel": "Limit"},
+        [{"say": "The axes frame the data.", "reveal": ["axes", "v0"], "focus": ["v1"]}],
+    ),
+    "hierarchy": pattern_scene(
+        "hierarchy",
+        {"root": {"id": "root", "label": "Root", "children": [
+            {"id": "kid", "label": "Child", "children": [{"id": "leaf", "label": "Leaf"}]},
+        ]}},
+        [{"say": "The child sits under the root.", "reveal": ["kid"], "focus": ["leaf"]}],
+    ),
+    "timeline": pattern_scene(
+        "timeline",
+        {"events": [{"id": "then", "label": "Then"}, {"id": "now", "label": "Now"}]},
+        [{"say": "Events sit on the line.", "reveal": ["timeline:line", "then"], "focus": ["now"]}],
+    ),
+    "build": pattern_scene(
+        "build",
+        {"layers": [{"id": "base", "label": "Base"}, {"id": "top", "label": "Top"}]},
+        [{"say": "Each layer stacks up.", "reveal": ["base", "top"], "focus": ["top"]}],
+    ),
+}
+
+
+@pytest.mark.parametrize("pattern", sorted(PATTERN_SCENES))
+def test_each_pattern_scene_round_trips_and_counts_as_animated(pattern):
+    reply = drawn(PATTERN_SCENES[pattern])
+    lesson_model = main.usable_lesson(reply, "standard")
+    assert lesson_model.stored() == reply
+
+
+BAD_PATTERN_SCENES = [
+    pytest.param(pattern_scene("flow", {"items": [{"id": "a", "label": "A"}]}), id="flow with one item"),
+    pytest.param(pattern_scene("flow", PATTERN_SCENES["compare"]["data"]), id="compare data on a flow"),
+    pytest.param(pattern_scene("plot", {"values": [{"label": "A", "value": 1.0}]}), id="plot with one value"),
+    pytest.param(pattern_scene("compare", {"left": {"title": "L", "items": [{"id": "a", "label": "A"}]}}), id="compare missing a side"),
+    pytest.param(pattern_scene("flow", PATTERN_SCENES["flow"]["data"], [{"say": "x", "reveal": ["missing"]}]), id="unknown reveal id"),
+    pytest.param(pattern_scene("flow", PATTERN_SCENES["flow"]["data"], [{"say": "x", "focus": ["missing"]}]), id="unknown focus id"),
+    pytest.param(pattern_scene("flow", {"items": [{"id": "a", "label": "A"}, {"id": "a", "label": "B"}]}), id="duplicate flow ids"),
+    pytest.param(pattern_scene("compare", {
+        "left": {"title": "L", "items": [{"id": "same", "label": "A"}]},
+        "right": {"title": "R", "items": [{"id": "same", "label": "B"}]},
+    }), id="duplicate ids across compare sides"),
+    pytest.param(pattern_scene("hierarchy", {"root": {"id": "a", "label": "A", "children": [{"id": "a", "label": "B"}]}}), id="duplicate tree ids"),
+    pytest.param(pattern_scene("flow", PATTERN_SCENES["flow"]["data"], beats=[]), id="pattern with no beats"),
+    pytest.param(pattern_scene("flow", PATTERN_SCENES["flow"]["data"], root={"t": "row", "kids": []}), id="pattern with a root"),
+    pytest.param({k: v for k, v in PATTERN_SCENES["flow"].items() if k != "title"}, id="pattern without a title"),
+    pytest.param({k: v for k, v in PATTERN_SCENES["flow"].items() if k != "data"}, id="pattern without data"),
+    pytest.param({"title": "T", "data": PATTERN_SCENES["flow"]["data"], "beats": [{"say": "x", "write": [{"op": "clear"}]}]}, id="data without a pattern"),
+    pytest.param(pattern_scene("flow", PATTERN_SCENES["flow"]["data"], [{"say": "x", "write": [{"op": "clear"}]}]), id="pattern beat with a raw write"),
+    pytest.param(pattern_scene("plot", {"values": [{"label": "A", "value": 1.0}, {"label": "B", "value": float("nan")}]}), id="plot value is not a number"),
+    pytest.param(pattern_scene("flow", PATTERN_SCENES["flow"]["data"], [{"say": "x", "reveal": ["a" * 33]}]), id="reveal id too long"),
+]
+
+PATTERN_EDGE_CASES = [
+    pytest.param(
+        pattern_scene("cause", {
+            "trigger": {"id": "t", "label": "T"},
+            "mechanism": [],
+            "effect": {"id": "e", "label": "E"},
+        }),
+        id="cause with empty mechanism",
+    ),
+    pytest.param(
+        pattern_scene("compare", PATTERN_SCENES["compare"]["data"], [{"say": "x", "focus": ["left:title"]}]),
+        id="focus on a compare title handle",
+    ),
+]
+
+
+@pytest.mark.parametrize("scene_data", BAD_PATTERN_SCENES)
+def test_bad_pattern_scene_is_rejected(scene_data):
+    with pytest.raises(ValueError):
+        main.usable_lesson(drawn(scene_data), "standard")
+
+
+@pytest.mark.parametrize("scene_data", PATTERN_EDGE_CASES)
+def test_pattern_edge_cases_round_trip(scene_data):
+    reply = drawn(scene_data)
+    assert main.usable_lesson(reply, "standard").stored() == reply
+
+
+RICH_BEATS = {
+    "title": "Richer board actions",
+    "beats": [
+        {
+            "say": "The server talks to the database.",
+            "write": [
+                {"op": "box", "id": "srv", "at": [20, 40], "w": 120, "h": 50, "label": "Server", "icon": "server"},
+                {"op": "arrow", "from": [140, 65], "to": [280, 65], "curve": True, "label": "query", "labelAt": [190, 50], "id": "link"},
+                {"op": "icon", "name": "database", "at": [300, 40], "size": 32, "label": "DB"},
+                {"op": "text", "text": "small", "at": [20, 110], "small": True},
+                {"op": "stroke", "points": [[20, 150], [120, 160]], "label": "note"},
+            ],
+            "focus": ["srv", "link"],
+            "hold": 0.4,
+            "audio": "audio/one.mp3",
+        },
+        {
+            "say": "Move the server next to the database.",
+            "write": [{"op": "move", "id": "mv", "target": "srv", "to": [180, 40], "cue": "Move the server"}],
+            "focus": ["srv"],
+            "hold": 1.0,
+        },
+    ],
+}
+
+
+def test_new_board_actions_and_beat_fields_round_trip():
+    reply = drawn(RICH_BEATS)
+    assert main.usable_lesson(reply, "standard").stored() == reply
+
+
+@pytest.mark.parametrize(
+    "beat_data",
+    [
+        pytest.param({"say": "x", "write": [{"op": "icon", "name": "rocket", "at": [10, 10]}]}, id="unknown icon name"),
+        pytest.param({"say": "x", "write": [{"op": "box", "at": [10, 10], "w": 40, "h": 40, "icon": "rocket"}]}, id="unknown box icon"),
+        pytest.param({"say": "x", "write": [{"op": "icon", "name": "gear", "at": [10, 10], "size": 11}]}, id="icon too small"),
+        pytest.param({"say": "x", "write": [{"op": "icon", "name": "gear", "at": [10, 10], "size": 65}]}, id="icon too large"),
+        pytest.param({"say": "x", "write": [{"op": "move", "target": "has space", "to": [10, 10]}]}, id="move target is not a short id"),
+        pytest.param({"say": "x", "write": [{"op": "text", "text": "x", "at": [10, 10], "id": "bad id"}]}, id="action id is not a short id"),
+        pytest.param({"say": "x", "write": [{"op": "arrow", "from": [10, 10], "to": [40, 40], "labelAt": [600, 10]}]}, id="arrow label off the board"),
+        pytest.param({"say": "x", "write": [{"op": "clear"}], "hold": 6}, id="hold over five seconds"),
+        pytest.param({"say": "x", "write": [{"op": "clear"}], "focus": ["a"] * 9}, id="too many focus ids"),
+    ],
+)
+def test_bad_new_board_fields_are_rejected(beat_data):
+    with pytest.raises(ValueError):
+        main.usable_lesson(beat(beat_data), "standard")
+
+
 def graph(**overrides):
     return {
         "ideas": [

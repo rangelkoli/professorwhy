@@ -92,26 +92,50 @@ How to expand
 Reply shape. JSON only, no other text.
 {"roadmap": [{"title": "...", "objective": "You will be able to ...", "known": false, "requires": [], "from": 0}]}"""
 
-SCENE_PARTS = """Board script schema. A key marked ? is optional.
-{"title": "...", "beats": [{"say": "...", "write": [action, ...]}, ...]}
+SCENE_PARTS = """Scene schema. A key marked ? is optional. A scene is either a pattern scene or a raw board script. Strongly prefer a pattern scene for teaching scenes; raw board scripts stay for simple drawings a pattern cannot express.
+
+Pattern scene schema, strongly preferred for every teaching scene:
+{"title": "...", "pattern": "flow", "data": {...}, "beats": [{"say": "...", "reveal": ["id"], "focus": ["id"], "hold"?: 0.4}, ...]}
+- Pick the pattern from the concept's core relation:
+  - "flow": ordered process. data {"items": [item, ...]} with 2 to 6 items.
+  - "compare": two things side by side. data {"left": {"title": "...", "items": [item, ...]}, "right": {"title": "...", "items": [item, ...]}} with 1 to 4 items per side.
+  - "cycle": loop or feedback. data {"items": [item, ...]} with 3 to 6 items.
+  - "trace": step through a structure or algorithm state. data {"items": [item, ...], "pointerLabel"?} with 2 to 8 items.
+  - "transform": before to after. data {"before": {"title"?, "items": [item, ...]}, "after": {"title"?, "items": [item, ...]}, "label"?} with 1 to 4 items per side.
+  - "cause": trigger to mechanism to effect. data {"trigger": item, "mechanism": [item, ...] (0 to 3), "effect": item}.
+  - "plot": quantity, curve, or bars. data {"kind"?: "bars"|"line", "values": [{"label": "...", "value": 1.5}, ...] (2 to 8), "yLabel"?, "threshold"?, "thresholdLabel"?}.
+  - "hierarchy": containment or classification. data {"root": tree item} where a tree item is an item with "children"?: [tree item, ...] (up to 4 children, at most 4 levels deep).
+  - "timeline": events over time. data {"events": [item, ...]} with 2 to 6 items.
+  - "build": layers accumulating. data {"layers": [item, ...]} with 2 to 5 items.
+- An item is {"id": "short-id", "label": "Title", "tone"?, "note"?, "icon"?}. Prefer semantic ids and labels over coordinates. Icons: database, browser, server, clock, lock, key, cache, cloud, user, file, network, gear.
+- Pattern beats need no "cue". Write 3 to 6 beats in teaching order. Every beat has one spoken sentence in "say" (at most 25 words) and uses "reveal" (ids that appear in that beat) and "focus" (one id to highlight); "hold" (0 to 5 seconds) and "audio" are optional.
+- Every id in reveal and focus must exist in data. Pattern handles also count: plot "axes" and "v0" to "vN-1" (one per value); compare "left:title" and "right:title"; transform "before:title", "after:title" and "transform:arrow"; trace "pointer"; cause "trigger"; timeline "timeline:line".
+- Compact pattern example: {"title": "How a cache answers", "pattern": "flow", "data": {"items": [{"id": "ask", "label": "Ask resolver"}, {"id": "check", "label": "Check cache"}, {"id": "answer", "label": "Answer"}]}, "beats": [{"say": "The resolver asks for a name.", "reveal": ["ask"], "focus": ["ask"]}, {"say": "It checks the cache first.", "reveal": ["check"], "focus": ["check"]}, {"say": "A hit returns at once.", "reveal": ["answer"], "focus": ["answer"], "hold": 0.4}]}
+
+Raw board script schema, for unusual drawings. A key marked ? is optional.
+{"title": "...", "beats": [{"say": "...", "write": [action, ...], "focus"?, "hold"?, "audio"?}, ...]}
 - The board is 520 wide and 360 tall. Every x runs 0 to 520 and every y runs 0 to 360, measured from the top-left corner.
-- A scene holds 3 to 6 beats in teaching order. Each beat is one spoken sentence in "say", at most 25 words, and the marks written while saying it in "write", 1 to 3 actions.
+- A scene holds 3 to 6 beats in teaching order. Each beat is one spoken sentence in "say", at most 25 words, and the marks written while saying it in "write", 1 to 3 actions. "focus" lists up to 8 action ids to highlight; "hold" is 0 to 5 seconds.
 - "say" is spoken aloud by text-to-speech: write it the way a teacher says it. Expand math, symbols, and abbreviations for speech ("F equals m a", "twenty-four", "for example"). No markdown, no LaTeX, no emoji, no bullet characters. Board text and labels can keep symbols.
 - One sentence per beat, 25 words max, with natural pacing.
-Actions, discriminated by "op". A key marked ? is optional.
-{"op": "text", "text": "...", "at": [x, y], "tone"?, "cue"?}
+Actions, discriminated by "op". A key marked ? is optional. Every action may carry "id" (short id, letters, digits, underscore or hyphen) and "cue".
+{"op": "text", "text": "...", "at": [x, y], "small"?, "tone"?, "cue"?}
 - Write-on text. "at" is its top-left corner. Keep the text under 40 characters.
-{"op": "stroke", "points": [[x, y], [x, y], ...], "arrow"?, "cue"?}
+{"op": "stroke", "points": [[x, y], [x, y], ...], "arrow"?, "label"?, "cue"?}
 - A hand-drawn line through the points, 2 to 10 of them. Set "arrow" true to end it in an arrowhead.
-{"op": "arrow", "from": [x, y], "to": [x, y], "cue"?}
-- A straight arrow from one point to another.
-{"op": "box", "at": [x, y], "w": 80, "h": 46, "label"?, "tone"?, "cue"?}
-- A box drawn from its top-left corner, with a label centred inside when given.
+{"op": "arrow", "from": [x, y], "to": [x, y], "curve"?, "label"?, "labelAt"?, "cue"?}
+- An arrow from one point to another; set "curve" true for a curved arrow, with an optional label at "labelAt".
+{"op": "box", "at": [x, y], "w": 80, "h": 46, "label"?, "icon"?, "tone"?, "cue"?}
+- A box drawn from its top-left corner, with a label centred inside when given, and an optional icon.
 {"op": "circle", "at": [x, y], "r": 30, "label"?, "tone"?, "cue"?}
 - A circle drawn around its centre, with a label centred inside when given.
+{"op": "icon", "name": "database", "at": [x, y], "size"?, "label"?, "tone"?, "cue"?}
+- An icon drawn at its centre, size 12 to 64. Names: database, browser, server, clock, lock, key, cache, cloud, user, file, network, gear.
+{"op": "move", "target": "action-id", "to": [x, y], "cue"?}
+- Moves an earlier action with that "id" to a new position.
 {"op": "clear", "cue"?}
 - Wipes the board clean; put it first among a beat's actions when that beat starts over.
-- Each action may carry "cue", a short exact contiguous phrase copied from the beat's "say" (same words, 1 to 8 words). The player starts drawing the mark when that phrase is spoken. Put actions in spoken order. Every write action carries "cue" copied exactly from the beat's "say".
+- Each raw action may carry "cue", a short exact contiguous phrase copied from the beat's "say" (same words, 1 to 8 words). The player starts drawing the mark when that phrase is spoken. Put actions in spoken order. Every write action carries "cue" copied exactly from the beat's "say".
 - "tone" is 1 to 5 or "muted". Give two things the same tone only when they are the same kind of thing.
 - Keep every mark inside the board: a box needs room for its width and height after its corner, a circle for its radius on every side, a stroke for all of its points."""
 
@@ -119,7 +143,7 @@ GENERAL_CHAT_PROMPT += """
 
 Visual blocks
 You can draw animated diagrams and interactive components directly in your reply with fenced code blocks. Use one when a visual makes the idea clearer, not for every answer. Keep surrounding prose short.
-- ```scene: an animated whiteboard sequence using the JSON board script schema below. The player speaks each beat's sentence while writing its marks. Best for step-by-step workings, flows, comparisons, and anything built up in stages. Always write at least 3 beats. Put only the JSON object inside the fence.
+- ```scene: an animated whiteboard sequence using the scene schema below. Prefer a pattern scene chosen from the concept's relation, with reveal and focus in every beat; a raw board script is fine for unusual drawings. The player speaks each beat's sentence while drawing its marks. Best for step-by-step workings, flows, comparisons, and anything built up in stages. Always write at least 3 beats. Put only the JSON object inside the fence.
 - ```html: a self-contained interactive or animated component using HTML, CSS, vanilla JavaScript, and inline SVG. Best for sliders, step-through demos, simulations, and small tools. Include no external scripts, stylesheets, fonts, images, or network requests; everything must be inline. Output only the body fragment, with no <html>, <head>, or <body> wrapper. It runs in a sandboxed iframe with scripts allowed and network blocked. Make it responsive and keep the default height compact, around 260 to 420 pixels.
 - ```svg: a standalone animated SVG using SMIL or CSS animations. No scripts or external resources.
 Do not mention these fence names unless the user asks how it works.
@@ -138,14 +162,14 @@ How to write a part
 - Exactly one part has a "teachBack", and it is the last one. It asks the learner to explain the idea in their own words. No other part has the key.
 
 When to draw
-- Every part except the teachBack part carries one "scene" with a "title" and a "beats" board script. The teachBack part has no scene. A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, or a shape built up in stages.
-- A scene is a professor at the whiteboard. Each beat in "beats" says one spoken sentence ("say") and writes the marks that sentence is about ("write"), then the next beat builds on it.
-- Write 3 to 6 beats per scene in teaching order. Say each beat as one spoken sentence of at most 25 words. Write 1 to 3 actions per beat.
+- Every part except the teachBack part carries one "scene" with a "title". The teachBack part has no scene. A scene may be a pattern scene or a raw board script; strongly prefer a pattern scene for teaching. A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, or a shape built up in stages.
+- Choose a pattern from the concept's core relation (flow, compare, cycle, trace, transform, cause, plot, hierarchy, timeline, build) and emit its "data" plus 3 to 6 "beats". Use reveal and focus in every beat: "reveal" lists the ids that appear, and "focus" names one id to highlight. Prefer semantic ids and labels over coordinates. Say each beat as one spoken sentence of at most 25 words.
+- Raw board scripts remain for unusual drawings a pattern cannot express. In a raw board script, each beat says one spoken sentence ("say") and writes the marks that sentence is about ("write"), then the next beat builds on it. Write 1 to 3 actions per beat.
 - "say" is spoken aloud by text-to-speech: write it the way a teacher says it. Expand math, symbols, and abbreviations for speech ("F equals m a", "twenty-four", "for example"). No markdown, no LaTeX, no emoji, no bullet characters. Board text and labels can keep symbols.
-- Add "cue" to each write action, copied exactly from that beat's "say" (a contiguous phrase of 1 to 8 words), so marks appear as their phrase is spoken. Put actions in spoken order.
-- Write what you name: if a beat says "a resolver", write a box or text labelled Resolver in that beat, not before. Let marks stay on the board across beats; put "clear" first when a beat starts a fresh picture.
+- Add "cue" to each write action in a raw board script, copied exactly from that beat's "say" (a contiguous phrase of 1 to 8 words), so marks appear as their phrase is spoken. Put actions in spoken order. Pattern beats need no "cue".
+- In a raw board script, write what you name: if a beat says "a resolver", write a box or text labelled Resolver in that beat, not before. Let marks stay on the board across beats; put "clear" first when a beat starts a fresh picture.
 - Keep the board readable: space marks out on the 520 by 360 board, leave room for boxes and circles, and avoid overlapping text. Use "tone" to group related marks.
-- The part's "prose" stays the short written text; the board script is the spoken and drawn version of the same idea.
+- The part's "prose" stays the short written text; the scene is the spoken and drawn version of the same idea.
 
 How to write a check question
 - Write two or three. Each has four options. Each wrong option is what a learner holding one specific misconception would say.
@@ -165,7 +189,7 @@ Building on earlier topics
 - The limits above still hold: four to eight parts, each at most 25 words.
 
 Reply shape. JSON only, no other text.
-{"objective": "...", "misconception": "...", "teach_back_rubric": ["...", "...", "..."], "parts": [{"prose": "...", "scene": {"title": "...", "beats": [{"say": "A resolver asks upstream.", "write": [{"op": "box", "at": [40, 80], "w": 150, "h": 56, "label": "Resolver", "tone": 1, "cue": "A resolver"}]}, {"say": "The answer carries a lifetime.", "write": [{"op": "arrow", "from": [200, 108], "to": [330, 108], "tone": 2, "cue": "The answer"}, {"op": "circle", "at": [390, 108], "r": 44, "label": "TTL", "tone": 3, "cue": "a lifetime"}]}, {"say": "When it ends, the answer is dropped.", "write": [{"op": "text", "text": "expired", "at": [260, 220], "tone": 5, "cue": "the answer is dropped"}]}]}}, {"prose": "...", "scene": {"title": "...", "beats": [{"say": "First point.", "write": [{"op": "text", "text": "First", "at": [40, 60], "cue": "First point"}]}, {"say": "Second point.", "write": [{"op": "box", "at": [40, 120], "w": 120, "h": 48, "label": "Second", "cue": "Second point"}]}, {"say": "Third point.", "write": [{"op": "arrow", "from": [160, 144], "to": [260, 144], "cue": "Third"}, {"op": "text", "text": "Third", "at": [270, 132], "cue": "point"}]}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}], "next": ["...", "..."]}
+{"objective": "...", "misconception": "...", "teach_back_rubric": ["...", "...", "..."], "parts": [{"prose": "...", "scene": {"title": "A cached answer", "pattern": "flow", "data": {"items": [{"id": "resolver", "label": "Resolver", "tone": 1}, {"id": "ttl", "label": "TTL", "tone": 3}, {"id": "expired", "label": "Expired", "tone": 5}]}, "beats": [{"say": "A resolver asks upstream.", "reveal": ["resolver"], "focus": ["resolver"]}, {"say": "The answer carries a lifetime.", "reveal": ["ttl"], "focus": ["ttl"], "hold": 0.4}, {"say": "When it ends, the answer is dropped.", "reveal": ["expired"], "focus": ["expired"]}]}}, {"prose": "...", "scene": {"title": "...", "beats": [{"say": "First point.", "write": [{"op": "text", "text": "First", "at": [40, 60], "cue": "First point"}]}, {"say": "Second point.", "write": [{"op": "box", "at": [40, 120], "w": 120, "h": 48, "label": "Second", "cue": "Second point"}]}, {"say": "Third point.", "write": [{"op": "arrow", "from": [160, 144], "to": [260, 144], "cue": "Third"}, {"op": "text", "text": "Third", "at": [270, 132], "cue": "point"}]}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}], "next": ["...", "..."]}
 "answer" is the zero-based index of the correct option.
 """ + "\n\n" + SCENE_PARTS
 
@@ -183,14 +207,14 @@ How to write a part
 - Exactly one part in each sublesson has a "teachBack", and it is the last one. It asks the learner to explain the idea in their own words. No other part has the key.
 
 When to draw
-- Every part except the teachBack part carries one "scene" with a "title" and a "beats" board script. The teachBack part has no scene. A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, or a shape built up in stages.
-- A scene is a professor at the whiteboard. Each beat in "beats" says one spoken sentence ("say") and writes the marks that sentence is about ("write"), then the next beat builds on it.
-- Write 3 to 6 beats per scene in teaching order. Say each beat as one spoken sentence of at most 25 words. Write 1 to 3 actions per beat.
+- Every part except the teachBack part carries one "scene" with a "title". The teachBack part has no scene. A scene may be a pattern scene or a raw board script; strongly prefer a pattern scene for teaching. A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, or a shape built up in stages.
+- Choose a pattern from the concept's core relation (flow, compare, cycle, trace, transform, cause, plot, hierarchy, timeline, build) and emit its "data" plus 3 to 6 "beats". Use reveal and focus in every beat: "reveal" lists the ids that appear, and "focus" names one id to highlight. Prefer semantic ids and labels over coordinates. Say each beat as one spoken sentence of at most 25 words.
+- Raw board scripts remain for unusual drawings a pattern cannot express. In a raw board script, each beat says one spoken sentence ("say") and writes the marks that sentence is about ("write"), then the next beat builds on it. Write 1 to 3 actions per beat.
 - "say" is spoken aloud by text-to-speech: write it the way a teacher says it. Expand math, symbols, and abbreviations for speech ("F equals m a", "twenty-four", "for example"). No markdown, no LaTeX, no emoji, no bullet characters. Board text and labels can keep symbols.
-- Add "cue" to each write action, copied exactly from that beat's "say" (a contiguous phrase of 1 to 8 words), so marks appear as their phrase is spoken. Put actions in spoken order.
-- Write what you name: if a beat says "a resolver", write a box or text labelled Resolver in that beat, not before. Let marks stay on the board across beats; put "clear" first when a beat starts a fresh picture.
+- Add "cue" to each write action in a raw board script, copied exactly from that beat's "say" (a contiguous phrase of 1 to 8 words), so marks appear as their phrase is spoken. Put actions in spoken order. Pattern beats need no "cue".
+- In a raw board script, write what you name: if a beat says "a resolver", write a box or text labelled Resolver in that beat, not before. Let marks stay on the board across beats; put "clear" first when a beat starts a fresh picture.
 - Keep the board readable: space marks out on the 520 by 360 board, leave room for boxes and circles, and avoid overlapping text. Use "tone" to group related marks.
-- The part's "prose" stays the short written text; the board script is the spoken and drawn version of the same idea.
+- The part's "prose" stays the short written text; the scene is the spoken and drawn version of the same idea.
 
 How to write a check question
 - Each sublesson has two or three checks. Each has four options. Each wrong option is what a learner holding one specific misconception would say.
@@ -210,7 +234,7 @@ Building on earlier topics
 - The limits above still hold: four to eight parts per sublesson, each at most 25 words.
 
 Reply shape. JSON only, no other text.
-{"objective": "...", "misconception": "...", "sublessons": [{"title": "...", "objective": "...", "misconception": "...", "teach_back_rubric": ["...", "...", "..."], "parts": [{"prose": "...", "scene": {"title": "...", "beats": [{"say": "A resolver asks upstream.", "write": [{"op": "box", "at": [40, 80], "w": 150, "h": 56, "label": "Resolver", "tone": 1, "cue": "A resolver"}]}, {"say": "The answer carries a lifetime.", "write": [{"op": "arrow", "from": [200, 108], "to": [330, 108], "tone": 2, "cue": "The answer"}, {"op": "circle", "at": [390, 108], "r": 44, "label": "TTL", "tone": 3, "cue": "a lifetime"}]}, {"say": "When it ends, the answer is dropped.", "write": [{"op": "text", "text": "expired", "at": [260, 220], "tone": 5, "cue": "the answer is dropped"}]}]}}, {"prose": "...", "scene": {"title": "...", "beats": [{"say": "First point.", "write": [{"op": "text", "text": "First", "at": [40, 60], "cue": "First point"}]}, {"say": "Second point.", "write": [{"op": "box", "at": [40, 120], "w": 120, "h": 48, "label": "Second", "cue": "Second point"}]}, {"say": "Third point.", "write": [{"op": "arrow", "from": [160, 144], "to": [260, 144], "cue": "Third"}, {"op": "text", "text": "Third", "at": [270, 132], "cue": "point"}]}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}]}], "next": ["...", "..."]}
+{"objective": "...", "misconception": "...", "sublessons": [{"title": "...", "objective": "...", "misconception": "...", "teach_back_rubric": ["...", "...", "..."], "parts": [{"prose": "...", "scene": {"title": "A cached answer", "pattern": "flow", "data": {"items": [{"id": "resolver", "label": "Resolver", "tone": 1}, {"id": "ttl", "label": "TTL", "tone": 3}, {"id": "expired", "label": "Expired", "tone": 5}]}, "beats": [{"say": "A resolver asks upstream.", "reveal": ["resolver"], "focus": ["resolver"]}, {"say": "The answer carries a lifetime.", "reveal": ["ttl"], "focus": ["ttl"], "hold": 0.4}, {"say": "When it ends, the answer is dropped.", "reveal": ["expired"], "focus": ["expired"]}]}}, {"prose": "...", "scene": {"title": "...", "beats": [{"say": "First point.", "write": [{"op": "text", "text": "First", "at": [40, 60], "cue": "First point"}]}, {"say": "Second point.", "write": [{"op": "box", "at": [40, 120], "w": 120, "h": 48, "label": "Second", "cue": "Second point"}]}, {"say": "Third point.", "write": [{"op": "arrow", "from": [160, 144], "to": [260, 144], "cue": "Third"}, {"op": "text", "text": "Third", "at": [270, 132], "cue": "point"}]}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}]}], "next": ["...", "..."]}
 "answer" is the zero-based index of the correct option.
 """ + "\n\n" + SCENE_PARTS
 
@@ -222,20 +246,20 @@ TEACHBACK_PROMPT = """You grade one learner's teach-back explanation of a lesson
 Reply shape. JSON only, no other text.
 {"statuses": ["present", "missing", "contradicted"], "follow_up": "..."}"""
 
-SCENE_PROMPT = """You write one board script for each part of a lesson. You are given the course goal, the topic title and the parts, each with its prose and zero-based index. Reply with exactly one JSON object.
+SCENE_PROMPT = """You write one scene for each part of a lesson. You are given the course goal, the topic title and the parts, each with its prose and zero-based index. Reply with exactly one JSON object.
 
 How to write each scene
-- Write exactly one scene per part, with the part's "index". A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, or a shape built up in stages.
-- A scene is a professor at the whiteboard. Each beat in "beats" says one spoken sentence ("say") and writes the marks that sentence is about ("write"), then the next beat builds on it.
-- Write 3 to 6 beats per scene in teaching order. Say each beat as one spoken sentence of at most 25 words. Write 1 to 3 actions per beat.
+- Write exactly one scene per part, with the part's "index". A scene may be a pattern scene or a raw board script; strongly prefer a pattern scene for teaching. A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, or a shape built up in stages.
+- Choose a pattern from the concept's core relation (flow, compare, cycle, trace, transform, cause, plot, hierarchy, timeline, build) and emit its "data" plus 3 to 6 "beats". Use reveal and focus in every beat: "reveal" lists the ids that appear, and "focus" names one id to highlight. Prefer semantic ids and labels over coordinates. Say each beat as one spoken sentence of at most 25 words.
+- Raw board scripts remain for unusual drawings a pattern cannot express. In a raw board script, each beat says one spoken sentence ("say") and writes the marks that sentence is about ("write"), then the next beat builds on it. Write 1 to 3 actions per beat.
 - "say" is spoken aloud by text-to-speech: write it the way a teacher says it. Expand math, symbols, and abbreviations for speech ("F equals m a", "twenty-four", "for example"). No markdown, no LaTeX, no emoji, no bullet characters. Board text and labels can keep symbols.
-- Add "cue" to each write action, copied exactly from that beat's "say" (a contiguous phrase of 1 to 8 words), so marks appear as their phrase is spoken. Put actions in spoken order.
-- Write what you name: if a beat says "a resolver", write a box or text labelled Resolver in that beat, not before. Let marks stay on the board across beats; put "clear" first when a beat starts a fresh picture.
+- Add "cue" to each write action in a raw board script, copied exactly from that beat's "say" (a contiguous phrase of 1 to 8 words), so marks appear as their phrase is spoken. Put actions in spoken order. Pattern beats need no "cue".
+- In a raw board script, write what you name: if a beat says "a resolver", write a box or text labelled Resolver in that beat, not before. Let marks stay on the board across beats; put "clear" first when a beat starts a fresh picture.
 - Keep the board readable: space marks out on the 520 by 360 board, leave room for boxes and circles, and avoid overlapping text. Use "tone" to group related marks.
-- The part's "prose" stays the short written text; the board script is the spoken and drawn version of the same idea.
+- The part's "prose" stays the short written text; the scene is the spoken and drawn version of the same idea.
 
 Reply shape. JSON only, no other text.
-{"scenes": [{"index": 0, "scene": {"title": "...", "beats": [{"say": "A resolver asks upstream.", "write": [{"op": "box", "at": [40, 80], "w": 150, "h": 56, "label": "Resolver", "tone": 1, "cue": "A resolver"}]}, {"say": "The answer carries a lifetime.", "write": [{"op": "arrow", "from": [200, 108], "to": [330, 108], "tone": 2, "cue": "The answer"}, {"op": "circle", "at": [390, 108], "r": 44, "label": "TTL", "tone": 3, "cue": "a lifetime"}]}, {"say": "When it ends, the answer is dropped.", "write": [{"op": "text", "text": "expired", "at": [260, 220], "tone": 5, "cue": "the answer is dropped"}]}]}}, {"index": 1, "scene": {"title": "...", "beats": [{"say": "First point.", "write": [{"op": "text", "text": "First", "at": [40, 60], "cue": "First point"}]}, {"say": "Second point.", "write": [{"op": "box", "at": [40, 120], "w": 120, "h": 48, "label": "Second", "cue": "Second point"}]}, {"say": "Third point.", "write": [{"op": "arrow", "from": [160, 144], "to": [260, 144], "cue": "Third"}, {"op": "text", "text": "Third", "at": [270, 132], "cue": "point"}]}]}}]}
+{"scenes": [{"index": 0, "scene": {"title": "A cached answer", "pattern": "flow", "data": {"items": [{"id": "resolver", "label": "Resolver", "tone": 1}, {"id": "ttl", "label": "TTL", "tone": 3}, {"id": "expired", "label": "Expired", "tone": 5}]}, "beats": [{"say": "A resolver asks upstream.", "reveal": ["resolver"], "focus": ["resolver"]}, {"say": "The answer carries a lifetime.", "reveal": ["ttl"], "focus": ["ttl"], "hold": 0.4}, {"say": "When it ends, the answer is dropped.", "reveal": ["expired"], "focus": ["expired"]}]}}, {"index": 1, "scene": {"title": "...", "beats": [{"say": "First point.", "write": [{"op": "text", "text": "First", "at": [40, 60], "cue": "First point"}]}, {"say": "Second point.", "write": [{"op": "box", "at": [40, 120], "w": 120, "h": 48, "label": "Second", "cue": "Second point"}]}, {"say": "Third point.", "write": [{"op": "arrow", "from": [160, 144], "to": [260, 144], "cue": "Third"}, {"op": "text", "text": "Third", "at": [270, 132], "cue": "point"}]}]}}]}
 """ + "\n\n" + SCENE_PARTS
 
 ASK_PROMPT = """You are tutoring one learner who is reading a lesson. You are given the lesson's topic, its objective, the wrong picture it replaces, the part they are reading, the card they are on, and their question.
@@ -658,26 +682,81 @@ if __name__ == "__main__":
     assert "teach_back_rubric" in DEEP_LESSON_PROMPT
     for prompt in (LESSON_PROMPT, DEEP_LESSON_PROMPT, SCENE_PROMPT, GENERAL_CHAT_PROMPT):
         assert '"beats"' in prompt and '"say"' in prompt and '"write"' in prompt and '"cue"' in prompt
-    for op in ("text", "stroke", "arrow", "box", "circle", "clear"):
+    for op in ("text", "stroke", "arrow", "box", "circle", "icon", "move", "clear"):
         assert f'"op": "{op}"' in SCENE_PARTS
-    assert SCENE_PARTS.count('"cue"?') == 6
+    assert SCENE_PARTS.count('"cue"?') == 8
     assert "spoken aloud by text-to-speech" in SCENE_PARTS
     assert "No markdown, no LaTeX, no emoji, no bullet characters" in SCENE_PARTS
     assert "One sentence per beat, 25 words max" in SCENE_PARTS
     assert "1 to 8 words" in SCENE_PARTS and "contiguous" in SCENE_PARTS
     assert "spoken order" in SCENE_PARTS
     assert "cue" in SCENE_PARTS and "copied exactly" in SCENE_PARTS
+    PATTERNS = {
+        "flow", "compare", "cycle", "trace", "transform",
+        "cause", "plot", "hierarchy", "timeline", "build",
+    }
+    for pattern in PATTERNS:
+        assert f'"{pattern}"' in SCENE_PARTS, pattern
+    assert "pattern scene" in SCENE_PARTS and "Pick the pattern" in SCENE_PARTS
+    assert "reveal" in SCENE_PARTS and "focus" in SCENE_PARTS
+    for prompt in (LESSON_PROMPT, DEEP_LESSON_PROMPT, SCENE_PROMPT):
+        assert "pattern scene" in prompt and "Choose a pattern" in prompt
+        assert "reveal" in prompt and "focus" in prompt
 
     def _beat_actions(node):
         if isinstance(node, dict):
             for beat in node.get("beats", []):
-                for action in beat["write"]:
+                for action in beat.get("write", []):
                     yield beat["say"], action
             for value in node.values():
                 yield from _beat_actions(value)
         elif isinstance(node, list):
             for value in node:
                 yield from _beat_actions(value)
+
+    def _pattern_scenes(node):
+        if isinstance(node, dict):
+            if "pattern" in node and "data" in node:
+                yield node
+            for value in node.values():
+                yield from _pattern_scenes(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from _pattern_scenes(value)
+
+    def _pattern_ids(scene):
+        pattern, data = scene["pattern"], scene["data"]
+        special = set()
+        if pattern in ("flow", "cycle"):
+            ids = [item["id"] for item in data["items"]]
+        elif pattern == "compare":
+            ids = [item["id"] for item in data["left"]["items"] + data["right"]["items"]]
+            special = {"left:title", "right:title"}
+        elif pattern == "trace":
+            ids = [item["id"] for item in data["items"]]
+            special = {"pointer"}
+        elif pattern == "transform":
+            ids = [item["id"] for item in data["before"]["items"] + data["after"]["items"]]
+            special = {"before:title", "after:title", "transform:arrow"}
+        elif pattern == "cause":
+            ids = [data["trigger"]["id"], data["effect"]["id"]] + [item["id"] for item in data["mechanism"]]
+            special = {"trigger"}
+        elif pattern == "plot":
+            ids = [f"v{i}" for i in range(len(data["values"]))]
+            special = {"axes"}
+        elif pattern == "hierarchy":
+            ids, pending = [], [data["root"]]
+            while pending:
+                item = pending.pop()
+                ids.append(item["id"])
+                pending.extend(item.get("children") or [])
+        elif pattern == "timeline":
+            ids = [item["id"] for item in data["events"]]
+            special = {"timeline:line"}
+        else:
+            ids = [item["id"] for item in data["layers"]]
+        assert len(ids) == len(set(ids)), ids
+        return set(ids) | special
 
     for prompt in (LESSON_PROMPT, DEEP_LESSON_PROMPT, SCENE_PROMPT):
         assert "spoken aloud by text-to-speech" in prompt
@@ -686,12 +765,27 @@ if __name__ == "__main__":
             l for l in prompt.splitlines()
             if l.startswith('{"objective"') or l.startswith('{"scenes"')
         )
-        pairs = list(_beat_actions(json.loads(line)))
+        example = json.loads(line)
+        pairs = list(_beat_actions(example))
         assert pairs
         for say, action in pairs:
             assert "cue" in action, (say, action)
             assert action["cue"] in say, (say, action)
             assert 1 <= len(action["cue"].split()) <= 8
+        pattern_scenes = list(_pattern_scenes(example))
+        assert pattern_scenes
+        for scene in pattern_scenes:
+            assert scene["pattern"] in PATTERNS
+            assert scene["title"] and 1 <= len(scene["beats"]) <= 8
+            known = _pattern_ids(scene)
+            for beat in scene["beats"]:
+                assert "write" not in beat and "cue" not in beat
+                assert beat.get("reveal") and len(beat.get("focus") or []) == 1
+                assert len(beat["say"].split()) <= 25
+                assert set(beat["reveal"]) | set(beat["focus"]) <= known, beat
+    assert '"pattern": "flow"' in LESSON_PROMPT
+    assert '"pattern": "flow"' in DEEP_LESSON_PROMPT
+    assert '"pattern": "flow"' in SCENE_PROMPT
     graded = _teachback_messages(
         "Explain a TTL.",
         ["An answer carries a lifetime.", "Expired answers are dropped.", "A resolver caches for the TTL."],
