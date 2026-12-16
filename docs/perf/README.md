@@ -1,6 +1,6 @@
 # Performance pass: before and after
 
-Every number below comes from the scripts in `frontend/scripts` and `backend/scripts`, run against a production build (`next build` + `next start`) and the real API and Neon database, before and after this branch, except three one-off figures marked as such in the text (the 400–600ms reveal delay, the per-view JS bytes, and the gzipped size of `/api/projects`). The raw outputs are in this directory: `flows.json`, `bundles-before.json`, `bundles-after.json`, `api-before-run{1,2}.json`, `api-after-run{1,2}.json`, `api-after-nogzip.json` (same bench with gzip and the warm pool turned off) and `view-js.json` (per-view JS bytes, one Playwright run per view, no committed script). `api.json` is the before/after average computed from the four API run files. `pages-before.json` and `pages-after.json` are unauthenticated page-load metrics from `frontend/scripts/page-perf.py`; they showed no consistent change and no claim here rests on them.
+Every number below comes from the scripts in `frontend/scripts` and `backend/scripts`, run against a production build (`next build` + `next start`) and the real API and Neon database, before and after this branch, except four figures marked as such in the text (the 400–600ms reveal delay, the per-view JS bytes, the gzipped size of `/api/projects`, and the earlier 7-run pass in git history). The raw outputs are in this directory: `flows.json`, `bundles-before.json`, `bundles-after.json`, `api-before-run{1,2}.json`, `api-after-run{1,2}.json`, `api-after-nogzip.json` (same bench with gzip and the warm pool turned off) and `view-js.json` (per-view JS bytes, one Playwright run per view, no committed script). `api.json` is the before/after average computed from the four API run files. `pages-before.json` and `pages-after.json` are unauthenticated page-load metrics from `frontend/scripts/page-perf.py`; their transferred JS fell 20–44 KB on all five routes, timing was mixed, and no claim here rests on them.
 
 ## Signed-in user flows
 
@@ -14,7 +14,7 @@ Every number below comes from the scripts in `frontend/scripts` and `backend/scr
 | Dashboard (project cards) | 215 | 214 | flat |
 | Roadmap (topics drawn) | 211 | 207 | flat |
 
-The dashboard and roadmap are unchanged within noise (an earlier 7-run pass showed them at +4–6%). Two changes meant to speed them up were reverted after measuring: streaming the sidebar project list and a home-page `loading.tsx` boundary both made the content appear 400–600ms later (one-off timing run, not stored), because React throttles Suspense reveals and `/api/projects` returns in ~40ms anyway.
+The dashboard and roadmap are unchanged within noise (an earlier 7-run pass, kept only in git history at commit 211904c, showed them at +4–6%). Two changes meant to speed them up were reverted after measuring: streaming the sidebar project list and a home-page `loading.tsx` boundary both made the content appear 400–600ms later (one-off timing run, not stored), because React throttles Suspense reveals and `/api/projects` returns in ~40ms anyway.
 
 ## First-load JavaScript
 
@@ -30,7 +30,7 @@ The dashboard and roadmap are unchanged within noise (an earlier 7-run pass show
 | `/qa/scenes` | 274 | 253 | -21 |
 | `/qa/lesson` | 372 | 352 | -20 |
 
-The remaining routes (`/dashboard/mastery`, `/new`, `/projects`, `/[id]/review`) grew by 2–3 KB gzip from the new lazy loaders.
+Four routes (`/dashboard/mastery`, `/new`, `/projects`, `/[id]/review`) grew by 2–3 KB gzip from the new lazy loaders; `/dashboard/notes`, `/` and `/_not-found` moved by at most 1 KB.
 
 Inside the project route, each view now downloads only its own code (raw JS bytes measured in the browser, `view-js.json`): roadmap 2594 → 2476 KB, concepts 2594 → 2231 KB, lesson 2594 → 2574 KB. React Flow and the lesson code no longer load on views that don't render them.
 
@@ -50,7 +50,7 @@ Inside the project route, each view now downloads only its own code (raw JS byte
 | `GET /api/general-chat` | 30.6 | 35.4 | +4.8 |
 | `GET /api/mastery/nodes` | 29.2 | 31.6 | +2.4 |
 
-Lesson opens now overlap their two reads instead of running them one after another. The small regressions on single-query endpoints sit within run-to-run spread and are not attributed to any one change: the two after runs differ by more than the gap (for `/api/projects`, run1 measured 56.2ms and run2 39.9ms against 37.5ms before), and the no-gzip, cold-pool probe (`api-after-nogzip.json`) measured 40.5ms, inside that spread, so no gzip cost is measurable here. `/api/projects` returns 60.7KB JSON (measured, about 8KB gzipped, one-off check), so gzip still cuts that transfer several-fold. Streaming responses are not compressed.
+Lesson opens now overlap their two reads instead of running them one after another. The small regressions on single-query endpoints sit within run-to-run spread and are not attributed to any one change: the two after runs differ by more than the gap (for `/api/projects`, run1 measured 56.2ms and run2 39.9ms against 37.5ms before; for `/notes` the two runs' difference equals the gap), and the no-gzip, cold-pool probe (`api-after-nogzip.json`) measured 40.5ms, inside that spread, so no gzip cost is measurable here. `/api/projects` returns 60.7KB JSON (measured, about 8KB gzipped, one-off check), so gzip still cuts that transfer several-fold. Streaming responses are not compressed.
 
 ## Not measured here
 
