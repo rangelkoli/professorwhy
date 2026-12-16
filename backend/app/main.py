@@ -1553,6 +1553,8 @@ async def _await_inflight(future: asyncio.Future) -> None:
 
 
 STREAM_KEEPALIVE = 10
+SPEED_EVERY = 0.25
+_clock = time.monotonic
 
 
 async def _await_inflight_keepalive(future: asyncio.Future):
@@ -1724,6 +1726,17 @@ def sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
+def speed_payload(ttft_ms: int, tokens: int, decode_seconds: float) -> dict:
+    payload: dict[str, int | float] = {"ttft_ms": ttft_ms, "tokens": tokens}
+    if tokens >= 2 and decode_seconds > 0:
+        payload["tok_per_sec"] = tokens / decode_seconds
+    return payload
+
+
+def stream_tokens(delta_count: int, chars: int) -> int:
+    return max(delta_count, round(chars / 4))
+
+
 @app.post("/api/lessons/stream")
 async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) -> StreamingResponse:
     """The same lesson draft as `/api/lessons`, written out as it arrives."""
@@ -1763,12 +1776,44 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
                         # The client drops the cards it drew from the unusable draft.
                         yield sse("reset", {})
                     pieces = []
+                    started = _clock()
+                    first_at = None
+                    last_at = None
+                    last_speed_at = None
+                    delta_count = 0
+                    chars = 0
+                    usage_tokens = None
+                    ttft_ms = 0
                     try:
                         async for piece in lesson_turn_stream(
                             req.goal, req.topic.model_dump(exclude_none=True), prior, depth
                         ):
-                            pieces.append(piece)
-                            yield sse("delta", {"text": piece})
+                            kind = piece.get("kind")
+                            if kind == "usage":
+                                usage_tokens = piece["tokens"]
+                                continue
+                            if kind != "delta":
+                                continue
+                            text = piece.get("text", "")
+                            if not text:
+                                continue
+                            now = _clock()
+                            if first_at is None:
+                                first_at = now
+                                ttft_ms = round((first_at - started) * 1000)
+                            delta_count += 1
+                            chars += len(text)
+                            last_at = now
+                            pieces.append(text)
+                            yield sse("delta", {"text": text})
+                            if last_speed_at is None or now - last_speed_at >= SPEED_EVERY:
+                                last_speed_at = now
+                                yield sse(
+                                    "speed",
+                                    speed_payload(
+                                        ttft_ms, stream_tokens(delta_count, chars), now - first_at
+                                    ),
+                                )
                         drafted = usable_lesson(json.loads("".join(pieces)), depth)
                     except Exception as exc:
                         log_unusable("Lesson", exc)
@@ -1781,7 +1826,14 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
                         yield sse("error", {"message": "No such project"})
                         return
                     _settle_inflight(key, future, stored)
-                    yield sse("done", Lesson.model_validate(stored).stored())
+                    if first_at is not None and last_at is not None:
+                        tokens = (
+                            usage_tokens
+                            if usage_tokens is not None
+                            else stream_tokens(delta_count, chars)
+                        )
+                        yield sse("speed", speed_payload(ttft_ms, tokens, last_at - first_at))
+                    yield sse("done", Lesson.model_validate(stored).public())
                     return
                 yield sse("error", {"message": "Could not draft this lesson"})
             finally:
