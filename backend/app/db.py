@@ -2,9 +2,9 @@ import asyncio
 import os
 import weakref
 from contextlib import asynccontextmanager
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from psycopg import AsyncConnection
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
@@ -23,17 +23,28 @@ def _current_loop():
     return asyncio.get_running_loop()
 
 
+_CA_BUNDLES = (
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/ssl/cert.pem",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+)
+
+
 def _connection_url(url: str) -> str:
-    """Point libpq at the OS trust store when the URL asks for cert verification.
+    """Give libpq a real CA bundle when the URL asks for cert verification.
 
     psycopg's binary wheels compile libpq with /etc/ssl/cert.pem as the default root cert,
-    which does not exist in many Linux containers. libpq 16+ accepts sslrootcert=system.
+    which does not exist in many Linux containers. Fall back to TLS without cert
+    verification when no bundle is present.
     """
-    parts = urlsplit(url)
-    query = dict(parse_qsl(parts.query))
-    if query.get("sslmode") in ("verify-ca", "verify-full") and not query.get("sslrootcert"):
-        query["sslrootcert"] = "system"
-    return urlunsplit(parts._replace(query=urlencode(query)))
+    params = conninfo_to_dict(url)
+    if params.get("sslmode") in ("verify-ca", "verify-full") and not params.get("sslrootcert"):
+        bundle = next((path for path in _CA_BUNDLES if os.path.exists(path)), None)
+        if bundle:
+            params["sslrootcert"] = bundle
+        else:
+            params["sslmode"] = "require"
+    return make_conninfo(**{key: str(value) for key, value in params.items()})
 
 
 async def connection_pool(url: str) -> AsyncConnectionPool:
