@@ -1467,9 +1467,7 @@ async def get_lesson(
     background_tasks.add_task(quiet_graph, user_id, project_id, topic_id)
     if index is not None:
         schedule_prefetch(background_tasks, user_id, project_id, index + 1, PREFETCH_AHEAD)
-    result = Lesson.model_validate(lesson)
-    schedule_warm(result)
-    return result
+    return Lesson.model_validate(lesson)
 
 
 async def ensure_graph(user_id: str, project_id: int, topic_id: str) -> TopicGraph | None:
@@ -1508,35 +1506,6 @@ async def quiet_graph(user_id: str, project_id: int, topic_id: str) -> None:
         await ensure_graph(user_id, project_id, topic_id)
     except Exception as exc:
         logger.warning("Graph extraction failed: %s", type(exc).__name__)
-
-
-def lesson_say_texts(lesson: Lesson) -> list[str]:
-    return list(
-        dict.fromkeys(
-            beat.say
-            for part in lesson.flat_parts()
-            for beat in (part.scene.beats if part.scene and part.scene.beats else [])
-        )
-    )
-
-
-async def warm_lesson_audio(lesson: Lesson) -> None:
-    for text in lesson_say_texts(lesson):
-        try:
-            await asyncio.to_thread(tts.synthesize, text)
-        except Exception as exc:
-            logger.warning("TTS warm failed: %s", type(exc).__name__)
-
-
-_warm_tasks: set[asyncio.Task] = set()
-
-
-def schedule_warm(lesson: Lesson) -> None:
-    if not lesson_say_texts(lesson):
-        return
-    task = asyncio.create_task(warm_lesson_audio(lesson))
-    _warm_tasks.add(task)
-    task.add_done_callback(_warm_tasks.discard)
 
 
 @app.post("/api/projects/{project_id}/graphs/{topic_id}")
@@ -1906,7 +1875,6 @@ async def prefetch_topic(user_id: str, project_id: int, index: int) -> None:
         stored = await db.write_lesson(user_id, project_id, topic_id, drafted.shuffled().stored())
         if stored is None:
             return
-        schedule_warm(Lesson.model_validate(stored))
         _settle_inflight(key, future, stored)
         await quiet_graph(user_id, project_id, topic_id)
     finally:
@@ -1949,9 +1917,7 @@ async def draft_lesson(
         index = topic_index(await db.course(user_id, req.project_id), req.topic_id)
         if index is not None:
             schedule_prefetch(background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD)
-        result = Lesson.model_validate(lesson)
-        schedule_warm(result)
-        return result
+        return Lesson.model_validate(lesson)
     course = await db.course(user_id, req.project_id)
     if course is None:
         raise HTTPException(status_code=404, detail="No such project")
@@ -1970,9 +1936,7 @@ async def draft_lesson(
         if lesson is not None:
             background_tasks.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
             schedule_prefetch(background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD)
-            result = Lesson.model_validate(lesson)
-            schedule_warm(result)
-            return result
+            return Lesson.model_validate(lesson)
     try:
         for _ in range(2):
             try:
@@ -1996,9 +1960,7 @@ async def draft_lesson(
                 schedule_prefetch(
                     background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD
                 )
-                result = Lesson.model_validate(lesson)
-                schedule_warm(result)
-                return result
+                return Lesson.model_validate(lesson)
         raise HTTPException(status_code=502, detail="Could not draft this lesson")
     finally:
         _settle_inflight(key, future)
@@ -2039,9 +2001,7 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
         nonlocal lesson
         try:
             if lesson is not None:
-                result = Lesson.model_validate(lesson)
-                schedule_warm(result)
-                yield sse("done", result.public())
+                yield sse("done", Lesson.model_validate(lesson).public())
                 return
             key = (user_id, req.project_id, req.topic_id)
             while True:
@@ -2052,9 +2012,7 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
                     yield beat
                 lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
                 if lesson is not None:
-                    result = Lesson.model_validate(lesson)
-                    schedule_warm(result)
-                    yield sse("done", result.public())
+                    yield sse("done", Lesson.model_validate(lesson).public())
                     return
             try:
                 for attempt in range(2):
@@ -2111,7 +2069,6 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
                     if stored is None:
                         yield sse("error", {"message": "No such project"})
                         return
-                    schedule_warm(Lesson.model_validate(stored))
                     _settle_inflight(key, future, stored)
                     if first_at is not None and last_at is not None:
                         tokens = (

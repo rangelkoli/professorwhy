@@ -3,6 +3,7 @@ import type { Beat } from "./scene";
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 const cache = new Map<string, string>();
+const pending = new Map<string, Promise<string | null>>();
 
 export type TokenGetter = () => Promise<string | null>;
 
@@ -11,21 +12,30 @@ export async function beatAudioUrl(beat: Beat, getToken: TokenGetter): Promise<s
   if (beat.audio) return beat.audio;
   const hit = cache.get(beat.say);
   if (hit) return hit;
+  const inflight = pending.get(beat.say);
+  if (inflight) return inflight;
+  const request = (async () => {
+    try {
+      const token = await getToken();
+      if (!token) return null;
+      const res = await fetch(`${API_URL}/api/tts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ text: beat.say }),
+      });
+      if (!res.ok) throw new Error(`tts ${res.status}`);
+      const url = URL.createObjectURL(await res.blob());
+      cache.set(beat.say, url);
+      return url;
+    } catch {
+      return null;
+    }
+  })();
+  pending.set(beat.say, request);
   try {
-    const token = await getToken();
-    if (!token) return null;
-    const res = await fetch(`${API_URL}/api/tts`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ text: beat.say }),
-    });
-    if (!res.ok) throw new Error(`tts ${res.status}`);
-    const url = URL.createObjectURL(await res.blob());
-    cache.set(beat.say, url);
-    return url;
-  } catch {
-    cache.delete(beat.say);
-    return null;
+    return await request;
+  } finally {
+    pending.delete(beat.say);
   }
 }
 

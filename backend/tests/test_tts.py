@@ -1,4 +1,3 @@
-import asyncio
 import hashlib
 import io
 import threading
@@ -78,73 +77,6 @@ def test_tts_failure_returns_503(signed_in, monkeypatch):
     res = client.post("/api/tts", json={"text": "hello"})
     assert res.status_code == 503
     assert res.json() == {"detail": "Voice is not available"}
-
-
-def check(index):
-    return {
-        "question": f"Question {index}?",
-        "options": ["a", "b", "c", "d"],
-        "explanation": "Because.",
-        "answer": 0,
-    }
-
-
-def beat_part(says):
-    return {
-        "prose": "Prose.",
-        "scene": {
-            "title": "Board",
-            "beats": [{"say": say, "write": [{"op": "clear"}]} for say in says],
-        },
-    }
-
-
-def standard_lesson(says_per_part):
-    return main.Lesson.model_validate(
-        {
-            "objective": "Objective.",
-            "misconception": "Misconception.",
-            "parts": [beat_part(says) for says in says_per_part],
-            "check": [check(0), check(1)],
-        }
-    )
-
-
-def deep_lesson(says_per_part):
-    return main.Lesson.model_validate(
-        {
-            "objective": "Objective.",
-            "misconception": "Misconception.",
-            "sublessons": [
-                {
-                    "title": f"Section {index}",
-                    "objective": "Objective.",
-                    "misconception": "Misconception.",
-                    "parts": [beat_part(says) for says in says_per_part],
-                    "check": [check(0), check(1)],
-                }
-                for index in range(2)
-            ],
-        }
-    )
-
-
-def test_lesson_say_texts_collects_unique_beats():
-    standard = standard_lesson([["One.", "Two."], ["Two.", "Three."], ["Four."], ["Five."]])
-    assert main.lesson_say_texts(standard) == ["One.", "Two.", "Three.", "Four.", "Five."]
-    deep = deep_lesson([["Alpha.", "Beta."], ["Beta."], ["Gamma."], ["Delta."]])
-    assert main.lesson_say_texts(deep) == ["Alpha.", "Beta.", "Gamma.", "Delta."]
-    assert main.lesson_say_texts(standard_lesson([["x"], ["y"], ["z"], ["w"]])) == [
-        "x", "y", "z", "w",
-    ]
-
-
-def test_warm_lesson_audio_synthesizes_each_unique_say(monkeypatch):
-    calls = []
-    monkeypatch.setattr(main.tts, "synthesize", lambda text: calls.append(text) or b"")
-    lesson = standard_lesson([["One.", "Two."], ["Two."], ["Three."], ["Four."]])
-    asyncio.run(main.warm_lesson_audio(lesson))
-    assert calls == ["One.", "Two.", "Three.", "Four."]
 
 
 def test_synthesize_double_checks_cache_under_lock(monkeypatch, tmp_path):

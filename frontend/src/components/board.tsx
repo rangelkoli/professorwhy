@@ -225,10 +225,9 @@ function Player({ scene, active = true, className }: BoardPlayerProps) {
 
   const reducedRef = useRef(reduced);
   const playingRef = useRef(active);
-  const readyRef = useRef(false);
   const beatIndexRef = useRef(0);
   const elapsedRef = useRef(0);
-  const beatStartRef = useRef(0);
+  const beatStartRef = useRef<number | null>(null);
   const genRef = useRef(0);
   const timerRef = useRef<number | null>(null);
   const frameRef = useRef<number | null>(null);
@@ -290,42 +289,62 @@ function Player({ scene, active = true, className }: BoardPlayerProps) {
       clearTimers();
       const beat = beats[index];
       if (!beat) return;
-      const duration = audioDurationsRef.current[index] ?? beatDurationMs(beat);
       const gen = genRef.current;
       elapsedRef.current = fromElapsed;
-      beatStartRef.current = performance.now() - fromElapsed;
+      beatStartRef.current = null;
       if (genRef.current > 0 || fromElapsed > 0) {
+        const duration = audioDurationsRef.current[index] ?? beatDurationMs(beat);
         setProgress(reducedRef.current ? 1 : Math.min(1, fromElapsed / duration));
       }
       stopAudio();
-      const url = audioUrlsRef.current[index] ?? null;
-      if (url) {
-        speechRef.current?.stop();
-        speechRef.current = null;
-        cancelSpeech();
-        const el = new Audio(url);
-        audioElRef.current = el;
-        el.onended = () => {
-          if (genRef.current === gen && playingRef.current) advanceRef.current(gen);
-        };
-        if (fromElapsed > 0) el.currentTime = fromElapsed / 1000;
-        playCurrentAudio();
-      } else {
-        setBlocked(false);
-        if (resuming) {
-          resumeSpeech();
-        } else {
+      const begin = (url: string | null) => {
+        if (genRef.current !== gen) return;
+        const duration = audioDurationsRef.current[index] ?? beatDurationMs(beat);
+        beatStartRef.current = performance.now() - fromElapsed;
+        if (url) {
           speechRef.current?.stop();
-          speechRef.current = speak(beat.say, () => {
-            if (playingRef.current) advanceRef.current(gen);
-          });
+          speechRef.current = null;
+          cancelSpeech();
+          const el = new Audio(url);
+          audioElRef.current = el;
+          el.onended = () => {
+            if (genRef.current === gen && playingRef.current) advanceRef.current(gen);
+          };
+          if (fromElapsed > 0) el.currentTime = fromElapsed / 1000;
+          playCurrentAudio();
+        } else {
+          setBlocked(false);
+          if (resuming) {
+            resumeSpeech();
+          } else {
+            speechRef.current?.stop();
+            speechRef.current = speak(beat.say, () => {
+              if (playingRef.current) advanceRef.current(gen);
+            });
+          }
         }
+        const next = beats[index + 1];
+        if (next) void beatAudioUrl(next, () => tokenRef.current());
+        timerRef.current = window.setTimeout(
+          () => advanceRef.current(gen),
+          Math.max(0, duration - fromElapsed),
+        );
+        if (!reducedRef.current) startLoop(duration, gen);
+      };
+      const known = audioUrlsRef.current[index];
+      if (known !== undefined) {
+        begin(known);
+        return;
       }
-      timerRef.current = window.setTimeout(
-        () => advanceRef.current(gen),
-        Math.max(0, duration - fromElapsed),
-      );
-      if (!reducedRef.current) startLoop(duration, gen);
+      void beatAudioUrl(beat, () => tokenRef.current()).then(async (url) => {
+        if (genRef.current !== gen) return;
+        audioUrlsRef.current[index] = url;
+        const ms = url ? await audioDurationMs(url) : null;
+        if (genRef.current !== gen) return;
+        audioDurationsRef.current[index] = ms;
+        setAudioTick((n) => n + 1);
+        begin(url);
+      });
     },
     [beats, clearTimers, playCurrentAudio, startLoop, stopAudio],
   );
@@ -360,14 +379,18 @@ function Player({ scene, active = true, className }: BoardPlayerProps) {
   }, [advance]);
 
   const pause = useCallback(() => {
+    genRef.current++;
     const index = beatIndexRef.current;
     const beat = beats[index];
     if (beat) {
       const duration = audioDurationsRef.current[index] ?? beatDurationMs(beat);
       const el = audioElRef.current;
+      const startedAt = beatStartRef.current;
       elapsedRef.current = el
         ? Math.min(duration, Math.max(0, el.currentTime * 1000))
-        : Math.min(duration, Math.max(0, performance.now() - beatStartRef.current));
+        : startedAt === null
+          ? Math.min(duration, elapsedRef.current)
+          : Math.min(duration, Math.max(0, performance.now() - startedAt));
     }
     clearTimers();
     audioElRef.current?.pause();
@@ -384,7 +407,6 @@ function Player({ scene, active = true, className }: BoardPlayerProps) {
   const resume = useCallback(() => {
     playingRef.current = true;
     setPlaying(true);
-    if (!readyRef.current) return;
     const elapsed = elapsedRef.current;
     startBeat(beatIndexRef.current, elapsed, elapsed > 0);
   }, [startBeat]);
@@ -404,7 +426,7 @@ function Player({ scene, active = true, className }: BoardPlayerProps) {
       setProgress(0);
       playingRef.current = true;
       setPlaying(true);
-      if (readyRef.current) startBeat(index, 0, false);
+      startBeat(index, 0, false);
     },
     [clearTimers, startBeat, stopAudio],
   );
@@ -425,36 +447,20 @@ function Player({ scene, active = true, className }: BoardPlayerProps) {
   }, [beats.length, replay, resume, stop]);
 
   useEffect(() => {
-    const gen = genRef;
-    let cancelled = false;
-    const load = async (index: number) => {
-      const beat = beats[index];
-      if (!beat) return;
-      const url = await beatAudioUrl(beat, () => tokenRef.current());
-      if (cancelled) return;
-      audioUrlsRef.current[index] = url;
-      const ms = url ? await audioDurationMs(url) : null;
-      if (cancelled) return;
-      audioDurationsRef.current[index] = ms;
-      setAudioTick((n) => n + 1);
-    };
-    void (async () => {
-      await load(0);
-      if (cancelled) return;
-      readyRef.current = true;
-      if (playingRef.current) startBeat(beatIndexRef.current, 0, false);
-      for (let i = 1; i < beats.length; i++) await load(i);
-    })();
-    return () => {
-      cancelled = true;
-      gen.current++;
+    if (playingRef.current) startBeat(beatIndexRef.current, 0, false);
+  }, [startBeat]);
+
+  useEffect(
+    () => () => {
+      genRef.current++;
       clearTimers();
       stopAudio();
       speechRef.current?.stop();
       speechRef.current = null;
       cancelSpeech();
-    };
-  }, [startBeat, clearTimers, beats, stopAudio]);
+    },
+    [clearTimers, stopAudio],
+  );
 
   useEffect(() => {
     if (!active) {
