@@ -351,12 +351,19 @@ export async function draftLessonStream(
   }
 }
 
-export async function completeTopic(token: string, projectId: string, topicId: string): Promise<void> {
+export type TopicCompletion = { review_due?: Record<string, string> };
+
+export async function completeTopic(
+  token: string,
+  projectId: string,
+  topicId: string,
+): Promise<TopicCompletion> {
   const res = await fetch(
     `${API_URL}/api/projects/${projectId}/topics/${encodeURIComponent(topicId)}/complete`,
     { method: "POST", headers: auth(token) },
   );
   if (!res.ok) throw new Error(`Could not complete this topic (${res.status})`);
+  return (await res.json()) as TopicCompletion;
 }
 
 export type Confidence = "guessing" | "fairly_sure" | "certain";
@@ -379,6 +386,8 @@ export async function saveCheckAttempt(
   return (await res.json()) as { correct: boolean };
 }
 
+export type ReviewState = "learning" | "solid" | "fading" | "lapsed";
+
 export type ReviewQuestion = {
   topic_id: string;
   title: string;
@@ -390,18 +399,87 @@ export type ReviewQuestion = {
   answer: number;
 };
 
-export type ReviewQueue = {
-  items: { topic_id: string; title: string; state: "solid" | "fading" | "lapsed"; due: string | null }[];
-  questions: ReviewQuestion[];
+export type ReviewRecall = { section: number; prompt: string };
+
+export type ReviewTopic = {
+  topic_id: string;
+  title: string;
+  state: ReviewState;
+  due: string | null;
+  recall: ReviewRecall | null;
+  checks: ReviewQuestion[];
 };
 
-export async function loadReviewQueue(token: string, projectId: string): Promise<ReviewQueue> {
-  const res = await fetch(`${API_URL}/api/projects/${projectId}/review-queue`, {
+export type ReviewQueue = { topics: ReviewTopic[] };
+
+export async function loadReviewQueue(
+  token: string,
+  projectId: string,
+  limit = 3,
+): Promise<ReviewQueue> {
+  const res = await fetch(`${API_URL}/api/projects/${projectId}/review-queue?limit=${limit}`, {
     headers: auth(token),
     cache: "no-store",
   });
   if (!res.ok) throw new Error(`Could not load the review queue (${res.status})`);
   return (await res.json()) as ReviewQueue;
+}
+
+export type ReviewSubmitBody = {
+  due: string | null;
+  recall: { section: number; text: string } | null;
+  checks: { section: number; question: number; choice: number; confidence: Confidence }[];
+};
+
+export type ReviewRating = "again" | "hard" | "good";
+
+export type ReviewSubmitResult = {
+  checks: { correct: boolean }[];
+  recall: { score: number; ideas: TeachBackIdea[]; followUp: string | null } | null;
+  rating: ReviewRating;
+  next_due: string;
+};
+
+/** 409 means the due time moved since the queue loaded; 502 means grading failed and a retry may work. */
+export class ReviewSubmitError extends Error {
+  status: number;
+
+  constructor(status: number) {
+    super(`Could not submit this review (${status})`);
+    this.status = status;
+  }
+}
+
+export async function submitReview(
+  token: string,
+  projectId: string,
+  topicId: string,
+  body: ReviewSubmitBody,
+): Promise<ReviewSubmitResult> {
+  const res = await fetch(`${API_URL}/api/projects/${projectId}/reviews/${encodeURIComponent(topicId)}`, {
+    method: "POST",
+    headers: { ...auth(token), "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new ReviewSubmitError(res.status);
+  const raw = (await res.json()) as {
+    checks: { correct: boolean }[];
+    recall: { score: number; ideas: TeachBackIdea[]; follow_up?: string | null } | null;
+    rating: ReviewRating;
+    next_due: string;
+  };
+  return {
+    checks: raw.checks,
+    recall: raw.recall
+      ? {
+          score: raw.recall.score,
+          ideas: raw.recall.ideas,
+          followUp: raw.recall.follow_up ?? null,
+        }
+      : null,
+    rating: raw.rating,
+    next_due: raw.next_due,
+  };
 }
 
 export type TeachBackIdea = { idea: string; status: "present" | "missing" | "contradicted" };

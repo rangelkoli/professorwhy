@@ -704,22 +704,28 @@ def test_prior_knowledge_derives_state_from_status_and_lessons():
 
 def test_prior_knowledge_uses_live_review_state():
     now = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
-    solid = review.review(review.review(None, Rating.Good, now), Rating.Good, now)
-    fading = review.review(None, Rating.Good, now)
+    solid = review.review(None, Rating.Good, now)
+    fading = review.review(None, Rating.Good, now - timedelta(days=5))
     lapsed = review.review(solid, Rating.Again, now)
+    learning = review.start_card(now)
     topics = [
         {"id": "a", "title": "A", "status": "done", "requires": []},
         {"id": "b", "title": "B", "status": "done", "requires": []},
         {"id": "c", "title": "C", "status": "done", "requires": []},
         {"id": "d", "title": "D", "status": "todo", "requires": []},
-        {"id": "e", "title": "E", "status": "todo", "requires": ["a", "b", "c", "d"]},
+        {"id": "f", "title": "F", "status": "done", "requires": []},
+        {"id": "e", "title": "E", "status": "todo", "requires": ["a", "b", "c", "d", "f"]},
     ]
     prior = main.prior_knowledge(
-        course(topics, taught=["d"], reviews={"a": solid, "b": fading, "c": lapsed}),
+        course(
+            topics,
+            taught=["d"],
+            reviews={"a": solid, "b": fading, "c": lapsed, "f": learning},
+        ),
         "e",
         now,
     )
-    assert [item["state"] for item in prior] == ["solid", "fading", "lapsed", "taught"]
+    assert [item["state"] for item in prior] == ["solid", "fading", "lapsed", "taught", "learning"]
 
 
 def test_prior_knowledge_keeps_valid_graphs_and_drops_corrupt_ones():
@@ -1847,19 +1853,12 @@ def test_check_attempt_rejects_and_records_nothing(check_attempts, topic_id, bod
     assert check_attempts == []
 
 
-def test_check_attempt_rates_the_topic_review(check_attempts, review_updates):
+def test_check_attempt_leaves_the_topic_review_alone(check_attempts, review_updates):
     post_check(choice=0, confidence="certain")
     post_check(choice=3, confidence="certain")
     post_check(choice=0, confidence="guessing")
-    assert [entry[:3] for entry in review_updates] == [
-        ("user", 1, "step-1"),
-        ("user", 1, "step-1"),
-        ("user", 1, "step-1"),
-    ]
-    good, again, hard = (entry[3] for entry in review_updates)
-    assert (good["state"], good["step"]) == (1, 1)
-    assert again["stability"] < good["stability"]
-    assert hard["step"] == 0
+    assert len(check_attempts) == 3
+    assert review_updates == []
 
 
 def test_check_attempt_requires_auth():
@@ -1874,24 +1873,34 @@ def test_rating_for_check_result():
     assert review.rating_for(True, "certain") == Rating.Good
 
 
-def test_review_queue_lists_due_topics_and_round_robins_five_questions():
-    now = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
-    topics = [
-        {"id": "a", "title": "A", "status": "done"},
-        {"id": "b", "title": "B", "status": "done"},
-        {"id": "c", "title": "C", "status": "done"},
-        {"id": "d", "title": "D", "status": "todo"},
-    ]
-    lessons = {topic["id"]: lesson(checks=3) for topic in topics}
-    future = review.review(review.review(None, Rating.Good, now), Rating.Good, now)
-    source = {"topics": topics, "lessons": lessons, "reviews": {"c": future}}
-    queue = main.build_review_queue(source, now)
-    assert [item["topic_id"] for item in queue["items"]] == ["a", "b"]
-    assert [item["state"] for item in queue["items"]] == ["solid", "solid"]
-    assert [item["due"] for item in queue["items"]] == [None, None]
-    assert [q["topic_id"] for q in queue["questions"]] == ["a", "b", "a", "b", "a"]
-    assert [q["index"] for q in queue["questions"]] == [0, 0, 1, 1, 2]
-    assert set(queue["questions"][0]) == {
+NOW = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
+
+
+def done_topics(*ids, status="done"):
+    return [{"id": id, "title": id.upper(), "status": status} for id in ids]
+
+
+def card_due_in(delta):
+    return review.start_card(NOW + delta - review.FIRST_REVIEW)
+
+
+def test_review_queue_only_lists_due_done_topics_with_lessons():
+    topics = [*done_topics("a", "b", "c", "e"), {"id": "d", "title": "D", "status": "todo"}]
+    lessons = {topic["id"]: lesson(checks=3) for topic in topics if topic["id"] != "e"}
+    reviews = {
+        "b": card_due_in(timedelta(hours=-1)),
+        "c": card_due_in(timedelta(hours=1)),
+        # A card on a topic that is not done never queues.
+        "d": card_due_in(timedelta(hours=-1)),
+    }
+    queue = main.build_review_queue({"topics": topics, "lessons": lessons, "reviews": reviews}, NOW)
+    assert [t["topic_id"] for t in queue["topics"]] == ["a", "b"]
+    legacy, learning = queue["topics"]
+    assert (legacy["state"], legacy["due"]) == ("solid", None)
+    assert (learning["state"], learning["due"]) == ("learning", reviews["b"]["due"])
+    assert legacy["recall"] == {"section": 0, "prompt": "Explain A in your own words."}
+    assert [q["index"] for q in legacy["checks"]] == [0, 1, 2]
+    assert set(legacy["checks"][0]) == {
         "topic_id",
         "title",
         "section",
@@ -1903,33 +1912,74 @@ def test_review_queue_lists_due_topics_and_round_robins_five_questions():
     }
 
 
-def test_review_queue_filters_to_due_topics_and_uses_memory_state():
-    now = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
-    past = now - timedelta(days=5)
-    fading = review.review(review.review(None, Rating.Good, past), Rating.Good, past)
-    lapsed = review.review(fading, Rating.Again, past + timedelta(hours=1))
-    future = review.review(review.review(None, Rating.Good, now), Rating.Good, now)
-    topics = [
-        {"id": "a", "title": "A", "status": "done"},
-        {"id": "b", "title": "B", "status": "done"},
-        {"id": "c", "title": "C", "status": "done"},
-        {"id": "d", "title": "D", "status": "todo"},
-    ]
+def test_review_queue_sorts_by_due_with_legacy_first_and_caps_topics():
+    topics = done_topics("a", "b", "c", "d", "e")
     lessons = {topic["id"]: lesson() for topic in topics}
+    reviews = {
+        "a": card_due_in(timedelta(hours=-1)),
+        "b": card_due_in(timedelta(hours=-5)),
+        "d": card_due_in(timedelta(hours=-3)),
+        "e": card_due_in(timedelta(hours=-2)),
+    }
+    source = {"topics": topics, "lessons": lessons, "reviews": reviews}
+    assert [t["topic_id"] for t in main.build_review_queue(source, NOW)["topics"]] == ["c", "b", "d"]
+    assert [t["topic_id"] for t in main.build_review_queue(source, NOW, limit=1)["topics"]] == ["c"]
+    assert [t["topic_id"] for t in main.build_review_queue(source, NOW, limit=5)["topics"]] == [
+        "c", "b", "d", "e", "a",
+    ]
+
+
+def test_review_queue_uses_memory_state():
+    past = NOW - timedelta(days=5)
+    fading = review.review(None, Rating.Good, past)
+    lapsed = review.review(fading, Rating.Again, past + timedelta(hours=1))
+    topics = done_topics("a", "b", "c")
     source = {
         "topics": topics,
-        "lessons": lessons,
-        "reviews": {"a": lapsed, "b": fading, "c": future},
+        "lessons": {topic["id"]: lesson() for topic in topics},
+        "reviews": {"a": lapsed, "b": fading, "c": review.review(None, Rating.Good, NOW)},
     }
-    queue = main.build_review_queue(source, now)
-    assert [item["topic_id"] for item in queue["items"]] == ["a", "b"]
-    assert [item["state"] for item in queue["items"]] == ["lapsed", "fading"]
+    queue = main.build_review_queue(source, NOW)
+    assert [(t["topic_id"], t["state"]) for t in queue["topics"]] == [("a", "lapsed"), ("b", "fading")]
+
+
+def test_review_queue_deep_section_follows_the_due_timestamp():
+    card = card_due_in(timedelta(hours=-1))
+    stamp = int(review.due_at(card).timestamp())
+    topics = done_topics("a", "b")
+    deep = deep_lesson(count=3)
+    source = {
+        "topics": topics,
+        "lessons": {"a": deep, "b": lesson()},
+        "reviews": {"a": card, "b": card},
+    }
+    queue = main.build_review_queue(source, NOW)
+    by_id = {t["topic_id"]: t for t in queue["topics"]}
+    section = stamp % 3
+    assert by_id["a"]["recall"] == {
+        "section": section,
+        "prompt": f"Explain Sublesson {section} in your own words.",
+    }
+    assert {q["section"] for q in by_id["a"]["checks"]} == {section}
+    assert main.build_review_queue(source, NOW) == queue
+    assert by_id["b"]["recall"]["section"] == 0
+    legacy = main.build_review_queue({**source, "reviews": {}}, NOW)["topics"][0]
+    assert legacy["recall"]["section"] == 0
+
+
+def test_review_queue_has_no_recall_without_a_rubric():
+    no_rubric = lesson()
+    no_rubric.pop("teach_back_rubric")
+    source = {"topics": done_topics("a"), "lessons": {"a": no_rubric}, "reviews": {}}
+    topic = main.build_review_queue(source, NOW)["topics"][0]
+    assert topic["recall"] is None
+    assert len(topic["checks"]) == 2
 
 
 def test_review_queue_route(signed_in, monkeypatch):
     source = {
-        "topics": [{"id": "step-1", "title": "One", "status": "done"}],
-        "lessons": {"step-1": lesson()},
+        "topics": done_topics("step-1", "step-2", "step-3", "step-4"),
+        "lessons": {f"step-{i}": lesson() for i in range(1, 5)},
         "reviews": {},
     }
 
@@ -1940,11 +1990,242 @@ def test_review_queue_route(signed_in, monkeypatch):
     res = client.get("/api/projects/1/review-queue")
     assert res.status_code == 200
     assert res.headers["Cache-Control"] == "no-store"
-    assert [item["topic_id"] for item in res.json()["items"]] == ["step-1"]
-    assert len(res.json()["questions"]) == 2
+    assert [t["topic_id"] for t in res.json()["topics"]] == ["step-1", "step-2", "step-3"]
+    assert len(res.json()["topics"][0]["checks"]) == 2
+    assert [t["topic_id"] for t in client.get("/api/projects/1/review-queue?limit=1").json()["topics"]] == ["step-1"]
+    assert client.get("/api/projects/1/review-queue?limit=0").status_code == 422
+    assert client.get("/api/projects/1/review-queue?limit=4").status_code == 422
     assert client.get("/api/projects/2/review-queue").status_code == 404
     monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": "someone-else"})
     assert client.get("/api/projects/1/review-queue").status_code == 404
+
+
+@pytest.fixture
+def review_submit(signed_in, monkeypatch):
+    no_rubric = lesson()
+    no_rubric.pop("teach_back_rubric")
+    lessons = {
+        "step-1": lesson(),
+        "step-2": deep_lesson(),
+        "step-3": no_rubric,
+        "step-5": lesson(),
+        "step-6": {"broken": True},
+    }
+    topics = done_topics("step-1", "step-2", "step-3", "step-6", "step-7") + done_topics("step-5", status="current")
+    state = {
+        "cards": {"step-1": review.start_card(NOW - timedelta(hours=5))},
+        "updates": 0,
+        "checks": [],
+        "recalls": [],
+        "fail_inserts": False,
+    }
+
+    async def review_source(user_id, project_id):
+        if (user_id, project_id) != ("user", 1):
+            return None
+        return {"topics": topics, "lessons": lessons, "reviews": dict(state["cards"])}
+
+    async def record_review(user_id, project_id, topic_id, update, check_attempts, teach_back):
+        if not any(topic["id"] == topic_id for topic in topics):
+            return None
+        card = update(state["cards"].get(topic_id))
+        if state["fail_inserts"]:
+            raise RuntimeError("insert failed")  # the real transaction rolls the card back
+        state["cards"][topic_id] = card
+        state["updates"] += 1
+        state["checks"] += check_attempts
+        if teach_back is not None:
+            state["recalls"].append(teach_back)
+        return card
+
+    monkeypatch.setattr(db, "review_source", review_source)
+    monkeypatch.setattr(db, "record_review", record_review)
+    return state
+
+
+def post_review(topic_id="step-1", **body):
+    due = body.pop("due", ...)
+    return client.post(
+        f"/api/projects/1/reviews/{topic_id}",
+        json={
+            "due": review_submit_due if due is ... else due,
+            "recall": {"section": 0, "text": "A TTL is how long an answer lives."},
+            "checks": [
+                {"section": 0, "question": 0, "choice": 0, "confidence": "certain"},
+                {"section": 0, "question": 1, "choice": 0, "confidence": "fairly_sure"},
+            ],
+            **body,
+        },
+    )
+
+
+review_submit_due = (NOW - timedelta(hours=1)).isoformat()
+ALL_PRESENT = {"statuses": ["present", "present", "present"], "follow_up": None}
+
+
+def test_review_submit_updates_the_card_once_and_records_review_attempts(review_submit, monkeypatch):
+    serve_teachbacks(monkeypatch, ALL_PRESENT)
+    res = post_review()
+    assert res.status_code == 200
+    body = res.json()
+    assert body["checks"] == [{"correct": True}, {"correct": True}]
+    assert body["recall"]["score"] == 100
+    assert body["rating"] == "good"
+    assert review_submit["updates"] == 1
+    assert body["next_due"] == review.due_at(review_submit["cards"]["step-1"]).isoformat()
+    assert [attempt["question"] for attempt in review_submit["checks"]] == [0, 1]
+    (recall,) = review_submit["recalls"]
+    assert (recall["section"], recall["text"], recall["score"]) == (0, "A TTL is how long an answer lives.", 100)
+
+
+def test_review_submit_rates_the_minimum_of_checks_and_recall(review_submit, monkeypatch):
+    serve_teachbacks(monkeypatch, {"statuses": ["present", "contradicted", "present"], "follow_up": "Why?"})
+    assert post_review().json()["rating"] == "again"
+    serve_teachbacks(monkeypatch, {"statuses": ["present", "missing", "missing"], "follow_up": "Why?"})
+    res = post_review(due=review.due_at(review_submit["cards"]["step-1"]).isoformat())
+    assert res.json()["rating"] == "hard"
+
+
+def test_review_submit_without_a_recall_rates_from_checks(review_submit):
+    res = post_review(recall=None, checks=[{"section": 0, "question": 0, "choice": 3, "confidence": "certain"}])
+    assert res.status_code == 200
+    assert (res.json()["rating"], res.json()["recall"]) == ("again", None)
+    assert review_submit["recalls"] == []
+    assert review_submit["updates"] == 1
+
+
+def test_review_submit_for_a_topic_without_a_card_matches_null_due(review_submit, monkeypatch):
+    serve_teachbacks(monkeypatch, ALL_PRESENT)
+    assert post_review("step-2", due=None, recall=None).status_code == 200
+    assert review_submit["updates"] == 1
+
+
+def test_review_submit_with_stale_due_conflicts_and_writes_nothing(review_submit, monkeypatch):
+    serve_teachbacks(monkeypatch, ALL_PRESENT)
+    assert post_review().status_code == 200
+    current = review.due_at(review_submit["cards"]["step-1"]).isoformat()
+    res = post_review()
+    assert res.status_code == 409
+    assert res.json()["detail"]["due"] == current
+    assert post_review("step-2", due=NOW.isoformat(), recall=None).status_code == 409
+    assert review_submit["updates"] == 1
+    assert len(review_submit["checks"]) == 2
+    assert len(review_submit["recalls"]) == 1
+
+
+def test_review_submit_stale_due_conflicts_before_grading(review_submit, monkeypatch):
+    calls = serve_teachbacks(monkeypatch, ALL_PRESENT)
+    res = post_review(due=(NOW - timedelta(hours=9)).isoformat())
+    assert res.status_code == 409
+    assert calls == []
+    assert post_review("step-2", due=NOW.isoformat(), recall=None).status_code == 409
+
+
+def test_review_submit_due_compares_at_millisecond_precision(review_submit, monkeypatch):
+    serve_teachbacks(monkeypatch, ALL_PRESENT)
+    review_submit["cards"]["step-1"] = review.start_card(NOW - timedelta(hours=5, microseconds=-123456))
+    exact = review.due_at(review_submit["cards"]["step-1"])
+    assert exact.microsecond % 1000 != 0
+    shown = exact.replace(microsecond=exact.microsecond // 1000 * 1000).isoformat().replace("+00:00", "Z")
+    assert post_review(due=shown).status_code == 200
+    assert post_review("step-2", due=None, recall=None).status_code == 200
+    assert post_review(due=shown).status_code == 409
+
+
+def test_review_submit_insert_failure_leaves_the_card_unchanged(review_submit, monkeypatch):
+    serve_teachbacks(monkeypatch, ALL_PRESENT)
+    review_submit["fail_inserts"] = True
+    before = dict(review_submit["cards"])
+    with pytest.raises(RuntimeError):
+        post_review()
+    assert review_submit["cards"] == before
+    assert review_submit["checks"] == review_submit["recalls"] == []
+
+
+def test_review_submit_grader_failure_is_502_and_writes_nothing(review_submit, monkeypatch):
+    calls = serve_teachbacks(monkeypatch, RuntimeError("down"))
+    before = dict(review_submit["cards"])
+    res = post_review()
+    assert res.status_code == 502
+    assert len(calls) == 2
+    assert review_submit["updates"] == 0
+    assert review_submit["cards"] == before
+    assert review_submit["checks"] == review_submit["recalls"] == []
+
+
+def test_review_submit_recall_on_a_section_without_a_rubric_is_422(review_submit, monkeypatch):
+    serve_teachbacks(monkeypatch, ALL_PRESENT)
+    assert post_review("step-3").status_code == 422
+    assert post_review("step-1", recall={"section": 1, "text": "x"}).status_code == 422
+    checks_only = post_review("step-3", due=None, recall=None)
+    assert checks_only.status_code == 200
+    assert checks_only.json()["recall"] is None
+    assert review_submit["updates"] == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({"checks": []}, id="no checks"),
+        pytest.param({"checks": [{"section": 0, "question": i % 2, "choice": 0, "confidence": "certain"} for i in range(4)]}, id="too many"),
+        pytest.param({"checks": [{"section": 0, "question": 0, "choice": 0, "confidence": "certain"}] * 2}, id="duplicate"),
+        pytest.param({"checks": [{"section": 0, "question": 9, "choice": 0, "confidence": "certain"}]}, id="no such check"),
+        pytest.param({"recall": {"section": 0, "text": "   "}}, id="blank recall"),
+        pytest.param({"recall": {"section": 0, "text": "x" * 5001}}, id="long recall"),
+        pytest.param({"due": "not a date"}, id="bad due"),
+    ],
+)
+def test_review_submit_rejects_and_writes_nothing(review_submit, monkeypatch, body):
+    serve_teachbacks(monkeypatch, ALL_PRESENT)
+    assert post_review(**body).status_code == 422
+    assert review_submit["updates"] == 0
+    assert review_submit["checks"] == review_submit["recalls"] == []
+
+
+def test_review_submit_missing_lesson_or_topic_is_404(review_submit, monkeypatch):
+    calls = serve_teachbacks(monkeypatch, ALL_PRESENT)
+    assert post_review("step-9").status_code == 404
+    assert post_review("step-5").status_code == 404  # not done yet
+    assert post_review("step-6").status_code == 404  # stored lesson is invalid
+    assert post_review("step-7").status_code == 404  # done without a lesson
+    assert calls == []
+    assert review_submit["updates"] == 0
+    other_project = client.post(
+        "/api/projects/2/reviews/step-1",
+        json={"due": None, "checks": [{"section": 0, "question": 0, "choice": 0, "confidence": "certain"}]},
+    )
+    assert other_project.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(
+            {
+                "checks": [
+                    {"section": 0, "question": 0, "choice": 0, "confidence": "certain"},
+                    {"section": 1, "question": 0, "choice": 0, "confidence": "certain"},
+                ],
+                "recall": None,
+            },
+            id="checks span sections",
+        ),
+        pytest.param(
+            {"checks": [{"section": 0, "question": 0, "choice": 0, "confidence": "certain"}],
+             "recall": {"section": 1, "text": "x"}},
+            id="recall in another section",
+        ),
+    ],
+)
+def test_review_submit_must_cover_one_section(review_submit, monkeypatch, body):
+    calls = serve_teachbacks(monkeypatch, ALL_PRESENT)
+    assert post_review("step-2", due=None, **body).status_code == 422
+    assert calls == []
+    assert review_submit["updates"] == 0
+
+
+def test_review_submit_requires_auth():
+    assert client.post("/api/projects/1/reviews/step-1", json={}).status_code == 401
 
 
 def test_review_queue_requires_auth():
@@ -2717,7 +2998,7 @@ def test_review_state_persists_and_isolates_users(chat_users):
         card = await db.update_review(
             user_id, project_id, "step-1", lambda card: review.review(card, Rating.Good)
         )
-        assert card["step"] == 1
+        assert card["state"] == 2
         assert await db.update_review(user_id, project_id, "step-9", lambda c: c) is None
         assert await db.update_review(other_user, project_id, "step-1", lambda c: c) is None
         source = await db.review_source(user_id, project_id)
@@ -4016,3 +4297,48 @@ def test_failed_prefetch_lets_open_draft(prefetch_stores, monkeypatch):
     assert res.status_code == 200
     assert calls == ["Topic 1", "Topic 1", "Caching and TTLs"]
     assert ("user", 1, "step-1") in prefetch_stores["lessons"]
+
+
+def test_complete_topic_seeds_one_review_card_and_lists_review_due(chat_users):
+    user_id, _ = chat_users
+
+    async def run():
+        roadmap = [
+            {"id": "step-1", "title": "One", "status": "current"},
+            {"id": "step-2", "title": "Two", "status": "todo"},
+            {"id": "legacy", "title": "Legacy", "status": "done"},
+        ]
+        project_id = await db.add_project(user_id, "Course", GOAL, roadmap, {})
+        stored = main.Lesson.model_validate(lesson()).stored()
+        for topic_id in ("step-1", "legacy"):
+            await db.write_lesson(user_id, project_id, topic_id, stored)
+
+        before = datetime.now(timezone.utc)
+        await db.complete_topic(user_id, project_id, "step-1")
+        card = (await db.review_source(user_id, project_id))["reviews"]["step-1"]
+        assert review.state(card) == "learning"
+        due = review.due_at(card)
+        assert before + review.FIRST_REVIEW <= due <= datetime.now(timezone.utc) + review.FIRST_REVIEW
+
+        await db.complete_topic(user_id, project_id, "step-1")
+        assert (await db.review_source(user_id, project_id))["reviews"]["step-1"] == card
+
+        await db.complete_topic(user_id, project_id, "step-2")
+        listed = (await db.project(user_id, project_id))["review_due"]
+        assert set(listed) == {"step-1", "legacy"}
+        assert listed["step-1"] == due.isoformat()
+        assert datetime.fromisoformat(listed["legacy"]) <= datetime.now(timezone.utc)
+        projects = (await db.projects(user_id))[0]["review_due"]
+        assert projects["step-1"] == due.isoformat() and set(projects) == set(listed)
+
+        await db.add_check_attempt(user_id, project_id, "step-1", 0, 0, "Q?", 0, True, "certain", source="review")
+        await db.add_teach_back_attempt(user_id, project_id, "step-1", 0, "text", 100, [], None, False, source="review")
+        async with db.database() as conn:
+            rows = await conn.execute(
+                "SELECT source FROM check_attempts WHERE project_id = %s UNION ALL "
+                "SELECT source FROM teach_back_attempts WHERE project_id = %s",
+                (project_id, project_id),
+            )
+            assert [row[0] for row in await rows.fetchall()] == ["review", "review"]
+
+    asyncio.run(run())

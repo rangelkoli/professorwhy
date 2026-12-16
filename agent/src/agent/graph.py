@@ -415,6 +415,7 @@ async def probe_turn(goal: str, turns: list[dict], allowed: list[str], skipped: 
 
 PRIOR_STATES = {
     "solid": "the learner recalled this recently; build on it directly",
+    "learning": "the learner just finished this topic and its first revision is pending; build on it directly",
     "fading": "the learner studied this earlier and is due for review; anchor it briefly",
     "lapsed": "the learner studied this earlier but failed a recent review; re-establish the essentials",
     "taught": "taught in an earlier lesson",
@@ -648,6 +649,8 @@ if __name__ == "__main__":
     assert "brisk review" in _lesson_messages("goal", {**topic, "known": True})[-1][1]
     assert _lesson_messages("goal", topic) == _lesson_messages("goal", topic, None) == _lesson_messages("goal", topic, [])
     assert "Earlier topics" not in _lesson_messages("goal", topic)[-1][1]
+    assert "first revision is pending" in PRIOR_STATES["learning"]
+    assert "(" + PRIOR_STATES["learning"] + "): obj" in _prior_lines([{"title": "T", "state": "learning", "objective": "obj"}])[1]
     assert "Building on earlier topics" in LESSON_PROMPT
     assert "teach_back_rubric" in LESSON_PROMPT
     assert "teach_back_rubric" in DEEP_LESSON_PROMPT

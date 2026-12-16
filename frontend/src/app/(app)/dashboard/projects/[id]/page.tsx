@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { ViewTransition } from "react";
 
+import { DueLabel } from "@/components/due-label";
 import { KnowledgeGraph } from "@/components/knowledge-graph";
 import { LessonStage } from "@/components/lesson-stage";
 import { ProjectLogo } from "@/components/project-logo";
@@ -11,6 +12,7 @@ import { RoadmapMap } from "@/components/roadmap-map";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { loadLesson, loadProjects, type Project } from "@/lib/projects";
+import { dueCount, nextDue } from "@/lib/review";
 
 // ponytail: auth() needs the request, so this route can't prerender
 export const instant = false;
@@ -26,6 +28,8 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
   const active = concepts ? project.topics.find((topic) => topic.id === concepts) : undefined;
   const percent = total === 0 ? 0 : Math.round((done / total) * 100);
   const focus = active ?? current;
+  const due = dueCount(project.review_due);
+  const upcoming = nextDue(project.review_due);
   const tab = (on: boolean) =>
     `rounded-full px-3 py-1 font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${
       on
@@ -113,6 +117,35 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
                 </Button>
               </section>
             )
+          )}
+          {(due > 0 || upcoming !== null) && (
+            <section
+              aria-labelledby="revision-label"
+              className="rounded-xl bg-card p-4 ring-1 ring-foreground/10"
+            >
+              <p id="revision-label" className="text-xs font-medium text-[#5B3FD0]">
+                Revision
+              </p>
+              <p className="mt-1.5 font-marker text-lg leading-snug">
+                {due > 0 ? `${due} ${due === 1 ? "topic" : "topics"} due` : "Nothing due yet"}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+                {due > 0 ? "Retrieve it before it fades. " : "Next revision: "}
+                {due === 0 && <DueLabel due={upcoming} />}
+              </p>
+              {due > 0 && (
+                <Button
+                  asChild
+                  size="lg"
+                  className="mt-4 w-full bg-[#5B3FD0] text-white hover:bg-[#7251FA]"
+                >
+                  <Link href={`/dashboard/projects/${project.id}/review`}>
+                    Start revision
+                    <ArrowRight />
+                  </Link>
+                </Button>
+              )}
+            </section>
           )}
           <section aria-label="Progress" className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
             <p className="flex items-center justify-between text-sm">

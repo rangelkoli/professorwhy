@@ -21,6 +21,7 @@ export type Project = {
   topics: Topic[];
   logo?: string | null;
   depth?: Depth;
+  review_due?: Record<string, string>;
 };
 
 // ponytail: the sidebar and the page render in one pass, so they share a single request

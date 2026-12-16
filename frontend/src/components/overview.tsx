@@ -2,7 +2,9 @@ import { ArrowRight, Plus } from "lucide-react";
 import Link from "next/link";
 
 import { DeleteProject } from "@/components/delete-project";
+import { DueLabel } from "@/components/due-label";
 import type { Project, Topic } from "@/lib/projects";
+import { dueCount, nextDue } from "@/lib/review";
 
 function ProgressRing({ percent }: { percent: number }) {
   const radius = 6.5;
@@ -64,6 +66,7 @@ export function Overview({ projects }: { projects: Project[] }) {
     0,
   );
   const percent = totalTopics === 0 ? 0 : Math.round((doneTopics / totalTopics) * 100);
+  const totalDue = projects.reduce((sum, project) => sum + dueCount(project.review_due), 0);
   const ordered = [...projects].sort((a, b) => projectRank(a) - projectRank(b));
 
   return (
@@ -129,7 +132,14 @@ export function Overview({ projects }: { projects: Project[] }) {
       </div>
 
       <div className="mt-7 mb-3 flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">Your projects</h2>
+        <h2 className="flex items-center gap-2 text-sm font-semibold">
+          Your projects
+          {totalDue > 0 && (
+            <span className="rounded-full bg-[#5B3FD0]/10 px-2 py-0.5 text-[11px] font-medium text-[#5B3FD0] tabular-nums">
+              {totalDue} due for revision
+            </span>
+          )}
+        </h2>
         {projects.length > 0 && (
           <Link
             href="/dashboard/new"
@@ -164,10 +174,23 @@ export function Overview({ projects }: { projects: Project[] }) {
             const next = explicitCurrent ?? remaining[0] ?? null;
             const isActive = done > 0 && remaining.length > 0;
             const isComplete = total > 0 && remaining.length === 0;
-            const actionHref = next
-              ? `/dashboard/projects/${project.id}?topic=${next.id}`
-              : `/dashboard/projects/${project.id}`;
-            const actionLabel = isComplete ? "Review" : isActive ? "Continue" : "Start";
+            const due = dueCount(project.review_due);
+            const upcoming = nextDue(project.review_due);
+            const reviewHref = `/dashboard/projects/${project.id}/review`;
+            // Review leads only when the course is finished; mid-course keeps lesson progress primary.
+            const reviewFirst = due > 0 && isComplete;
+            const actionHref = reviewFirst
+              ? reviewHref
+              : next
+                ? `/dashboard/projects/${project.id}?topic=${next.id}`
+                : `/dashboard/projects/${project.id}`;
+            const actionLabel = reviewFirst
+              ? "Review"
+              : isComplete
+                ? "Revisit"
+                : isActive
+                  ? "Continue"
+                  : "Start";
 
             return (
               <div
@@ -195,8 +218,19 @@ export function Overview({ projects }: { projects: Project[] }) {
                       {project.title}
                     </span>
                   </Link>
-                  <span className="shrink-0 rounded-full border border-border bg-muted/40 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                    {done}/{total} {total === 1 ? "topic" : "topics"}
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    {due > 0 && (
+                      <Link
+                        href={reviewHref}
+                        aria-label={`Review ${due} due ${due === 1 ? "topic" : "topics"} in ${project.title}`}
+                        className="rounded-full bg-[#5B3FD0]/10 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-[#5B3FD0] transition-colors hover:bg-[#5B3FD0]/20 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                      >
+                        {due} due
+                      </Link>
+                    )}
+                    <span className="rounded-full border border-border bg-muted/40 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                      {done}/{total} {total === 1 ? "topic" : "topics"}
+                    </span>
                   </span>
                 </div>
 
@@ -220,6 +254,11 @@ export function Overview({ projects }: { projects: Project[] }) {
                 <p className="mt-2.5 truncate text-xs text-muted-foreground">
                   {next ? `Next up: ${next.title}` : "Every topic complete"}
                 </p>
+                {due === 0 && upcoming !== null && (
+                  <p className="mt-1 truncate text-xs text-muted-foreground">
+                    Revision: <DueLabel due={upcoming} />
+                  </p>
+                )}
 
                 <div className="mt-4 flex items-center justify-between gap-2 border-t border-border/60 pt-3">
                   <DeleteProject projectId={project.id} title={project.title} />

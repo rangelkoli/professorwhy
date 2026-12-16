@@ -20,6 +20,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useId } from "react";
 
 import type { Project, Topic } from "@/lib/projects";
+import { DueCount } from "@/components/due-label";
 import { ProjectLogo } from "@/components/project-logo";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
@@ -239,6 +240,10 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                           <span className="ml-auto shrink-0 text-[11px] tabular-nums text-sidebar-foreground/65 group-data-[collapsible=icon]:hidden">
                             {done}/{project.topics.length}
                           </span>
+                          <DueCount
+                            reviewDue={project.review_due}
+                            className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-[#7251FA] px-1 text-[10px] font-medium tabular-nums text-white group-data-[collapsible=icon]:hidden"
+                          />
                         </Link>
                       </SidebarMenuButton>
 
@@ -281,10 +286,14 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                           ))}
                           <SidebarMenuSubItem>
                             <SidebarMenuSubButton asChild className="w-full">
-                              <button type="button">
+                              <Link href={`/dashboard/projects/${project.id}/review`}>
                                 <ListChecks className="!text-sidebar-foreground/55" />
-                                <span>Review quiz</span>
-                              </button>
+                                <span className="min-w-0 flex-1 truncate">Review quiz</span>
+                                <DueCount
+                                  reviewDue={project.review_due}
+                                  className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-[#7251FA] px-1 text-[10px] font-medium tabular-nums text-white"
+                                />
+                              </Link>
                             </SidebarMenuSubButton>
                           </SidebarMenuSubItem>
                         </SidebarMenuSub>

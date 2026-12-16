@@ -32,6 +32,7 @@ import {
 } from "react";
 
 import { BoardPlayer } from "@/components/board";
+import { DueLabel } from "@/components/due-label";
 import { ProjectNotesDrawer } from "@/components/project-notes-drawer";
 import { SceneView } from "@/components/scene";
 import { hasBeats } from "@/lib/scene";
@@ -972,6 +973,7 @@ export function LessonView({
   const [completed, setCompleted] = useState(known);
   const [saving, setSaving] = useState(false);
   const [completeError, setCompleteError] = useState<string | null>(null);
+  const [firstDue, setFirstDue] = useState<string | null>(null);
   // Strict mode runs effects twice; drafting costs a model call, so each project, topic and retry fetches once.
   const started = useRef<string | null>(null);
 
@@ -1161,7 +1163,8 @@ export function LessonView({
     try {
       const token = await getToken();
       if (!token) throw new Error("Sign in to complete this topic");
-      await completeTopic(token, projectId, topicId);
+      const result = await completeTopic(token, projectId, topicId);
+      setFirstDue(result.review_due?.[topicId] ?? null);
       setCompleted(true);
       router.refresh();
     } catch {
@@ -1409,6 +1412,14 @@ export function LessonView({
                   className="mb-2 self-center rounded-full border border-destructive/30 bg-card px-3 py-1 text-xs whitespace-nowrap text-destructive shadow-xs"
                 >
                   {completeError}
+                </p>
+              )}
+              {completed && firstDue && (
+                <p
+                  role="status"
+                  className="mb-2 self-center rounded-full border border-border bg-card px-3 py-1 text-xs whitespace-nowrap text-muted-foreground shadow-xs"
+                >
+                  First revision: <DueLabel due={firstDue} className="font-medium text-foreground lowercase" />
                 </p>
               )}
               <LessonBar

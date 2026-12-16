@@ -2,11 +2,14 @@ import asyncio
 import os
 import weakref
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 from psycopg import AsyncConnection
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
+
+from app import review
 
 
 class DatabaseNotConfigured(Exception):
@@ -256,6 +259,12 @@ async def migrate():
             CREATE INDEX IF NOT EXISTS teach_back_attempts_user_project_topic_idx
             ON teach_back_attempts (user_id, project_id, topic_id, id)
             """)
+        for table in ("check_attempts", "teach_back_attempts"):
+            await conn.execute(f"""
+                ALTER TABLE {table}
+                ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'lesson'
+                CHECK (source IN ('lesson', 'review'))
+                """)
 
 
 async def read_history(conn: AsyncConnection, user_id: str) -> list[dict]:
@@ -271,23 +280,42 @@ async def history(user_id: str) -> list[dict]:
         return await read_history(conn, user_id)
 
 
+def review_due(roadmap: list[dict], reviews: dict | None, taught: list[str]) -> dict[str, str]:
+    """Due time per done topic with a stored lesson; a legacy topic with no card is due now."""
+    now = datetime.now(timezone.utc)
+    reviews = reviews or {}
+    return {
+        topic["id"]: (review.due_at(card) if (card := reviews.get(topic["id"])) else now).isoformat()
+        for topic in roadmap
+        if review.reviewable(topic.get("status"), topic.get("id") in taught)
+    }
+
+
+# The lesson keys only: project lists must not load the lessons JSON.
+PROJECT_COLUMNS = """
+    id, title, goal, roadmap, logo, depth, reviews, ARRAY(SELECT jsonb_object_keys(lessons))
+"""
+
+
+def project_row(row) -> dict:
+    return {
+        "id": str(row[0]),
+        "title": row[1],
+        "goal": row[2],
+        "topics": row[3],
+        "logo": row[4],
+        "depth": row[5],
+        "review_due": review_due(row[3], row[6], row[7]),
+    }
+
+
 async def projects(user_id: str) -> list[dict]:
     async with database() as conn:
         rows = await conn.execute(
-            "SELECT id, title, goal, roadmap, logo, depth FROM projects WHERE user_id = %s ORDER BY id",
+            f"SELECT {PROJECT_COLUMNS} FROM projects WHERE user_id = %s ORDER BY id",
             (user_id,),
         )
-        return [
-            {
-                "id": str(row[0]),
-                "title": row[1],
-                "goal": row[2],
-                "topics": row[3],
-                "logo": row[4],
-                "depth": row[5],
-            }
-            for row in await rows.fetchall()
-        ]
+        return [project_row(row) for row in await rows.fetchall()]
 
 
 async def add_project(
@@ -314,20 +342,11 @@ async def add_project(
 async def project(user_id: str, project_id: int) -> dict | None:
     async with database() as conn:
         rows = await conn.execute(
-            "SELECT id, title, goal, roadmap, logo, depth FROM projects WHERE user_id = %s AND id = %s",
+            f"SELECT {PROJECT_COLUMNS} FROM projects WHERE user_id = %s AND id = %s",
             (user_id, project_id),
         )
         row = await rows.fetchone()
-        if row is None:
-            return None
-        return {
-            "id": str(row[0]),
-            "title": row[1],
-            "goal": row[2],
-            "topics": row[3],
-            "logo": row[4],
-            "depth": row[5],
-        }
+        return row and project_row(row)
 
 
 async def delete_project(user_id: str, project_id: int) -> bool:
@@ -363,10 +382,13 @@ async def topic_ids(user_id: str, project_id: int) -> list[str] | None:
 
 
 async def complete_topic(user_id: str, project_id: int, topic_id: str) -> list[dict] | None:
-    """The roadmap after marking the topic done, or None when the project or topic is missing."""
+    """The roadmap after marking the topic done, or None when the project or topic is missing.
+
+    A topic that becomes done with no memory card gets one, due for its first revision.
+    """
     async with database() as conn, conn.transaction():
         rows = await conn.execute(
-            "SELECT roadmap FROM projects WHERE user_id = %s AND id = %s FOR UPDATE",
+            "SELECT roadmap, reviews FROM projects WHERE user_id = %s AND id = %s FOR UPDATE",
             (user_id, project_id),
         )
         row = await rows.fetchone()
@@ -376,14 +398,17 @@ async def complete_topic(user_id: str, project_id: int, topic_id: str) -> list[d
         target = next((topic for topic in roadmap if topic.get("id") == topic_id), None)
         if target is None:
             return None
+        reviews = dict(row[1] or {})
+        if target.get("status") != "done" and topic_id not in reviews:
+            reviews[topic_id] = review.start_card()
         target["status"] = "done"
         if not any(topic.get("status") == "current" for topic in roadmap):
             upcoming = next((topic for topic in roadmap if topic.get("status") != "done"), None)
             if upcoming is not None:
                 upcoming["status"] = "current"
         await conn.execute(
-            "UPDATE projects SET roadmap = %s WHERE user_id = %s AND id = %s",
-            (Jsonb(roadmap), user_id, project_id),
+            "UPDATE projects SET roadmap = %s, reviews = %s WHERE user_id = %s AND id = %s",
+            (Jsonb(roadmap), Jsonb(reviews), user_id, project_id),
         )
         return roadmap
 
@@ -441,6 +466,61 @@ async def update_review(user_id: str, project_id: int, topic_id: str, update) ->
         return card
 
 
+async def record_review(
+    user_id: str,
+    project_id: int,
+    topic_id: str,
+    update,
+    check_attempts: list[dict],
+    teach_back: dict | None,
+) -> dict | None:
+    """Advance the topic's card and write its review attempts in one transaction.
+
+    update may raise (a stale due time); any failure rolls the card back with the attempts.
+    check_attempts hold add_check_attempt's keyword arguments after topic_id; teach_back likewise.
+    """
+    async with database() as conn, conn.transaction():
+        rows = await conn.execute(
+            "SELECT roadmap, reviews FROM projects WHERE user_id = %s AND id = %s FOR UPDATE",
+            (user_id, project_id),
+        )
+        row = await rows.fetchone()
+        if row is None or not any(topic.get("id") == topic_id for topic in row[0]):
+            return None
+        reviews = dict(row[1] or {})
+        card = update(reviews.get(topic_id))
+        reviews[topic_id] = card
+        await conn.execute(
+            "UPDATE projects SET reviews = %s WHERE user_id = %s AND id = %s",
+            (Jsonb(reviews), user_id, project_id),
+        )
+        for attempt in check_attempts:
+            await conn.execute(
+                """
+                INSERT INTO check_attempts
+                    (user_id, project_id, topic_id, section, question, prompt, choice, correct, confidence, source)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'review')
+                """,
+                (
+                    user_id, project_id, topic_id, attempt["section"], attempt["question"],
+                    attempt["prompt"], attempt["choice"], attempt["correct"], attempt["confidence"],
+                ),
+            )
+        if teach_back is not None:
+            await conn.execute(
+                """
+                INSERT INTO teach_back_attempts
+                    (user_id, project_id, topic_id, section, text, score, ideas, follow_up, peeked, source)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'review')
+                """,
+                (
+                    user_id, project_id, topic_id, teach_back["section"], teach_back["text"],
+                    teach_back["score"], Jsonb(teach_back["ideas"]), teach_back["follow_up"], False,
+                ),
+            )
+        return card
+
+
 async def all_lessons() -> list[tuple[str, int, str, dict]]:
     """Every stored lesson as (user_id, project_id, topic_id, lesson)."""
     async with database() as conn:
@@ -474,15 +554,16 @@ async def add_check_attempt(
     choice: int,
     correct: bool,
     confidence: str,
+    source: str = "lesson",
 ) -> None:
     async with database() as conn:
         await conn.execute(
             """
             INSERT INTO check_attempts
-                (user_id, project_id, topic_id, section, question, prompt, choice, correct, confidence)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                (user_id, project_id, topic_id, section, question, prompt, choice, correct, confidence, source)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
-            (user_id, project_id, topic_id, section, question, prompt, choice, correct, confidence),
+            (user_id, project_id, topic_id, section, question, prompt, choice, correct, confidence, source),
         )
 
 
@@ -515,15 +596,16 @@ async def add_teach_back_attempt(
     ideas: list[dict],
     follow_up: str | None,
     peeked: bool,
+    source: str = "lesson",
 ) -> None:
     async with database() as conn:
         await conn.execute(
             """
             INSERT INTO teach_back_attempts
-                (user_id, project_id, topic_id, section, text, score, ideas, follow_up, peeked)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                (user_id, project_id, topic_id, section, text, score, ideas, follow_up, peeked, source)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
-            (user_id, project_id, topic_id, section, text, score, Jsonb(ideas), follow_up, peeked),
+            (user_id, project_id, topic_id, section, text, score, Jsonb(ideas), follow_up, peeked, source),
         )
 
 

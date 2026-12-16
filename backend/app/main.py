@@ -26,12 +26,13 @@ from agent import (
     run_agent,
 )
 from langchain_core.tools import tool
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg import Error as PostgresError
 from pydantic import (
     AfterValidator,
+    AwareDatetime,
     BaseModel,
     Field,
     StringConstraints,
@@ -143,6 +144,7 @@ class Project(BaseModel):
     topics: list[Topic]
     logo: str | None = None
     depth: Depth = "standard"
+    review_due: dict[str, str] = {}
 
     @field_validator("topics")
     @classmethod
@@ -916,13 +918,6 @@ def teach_back_result(rubric: list[str], reply: dict) -> TeachBackResult:
     )
 
 
-class ReviewItem(BaseModel):
-    topic_id: str
-    title: str
-    state: review.MemoryState
-    due: str | None
-
-
 class ReviewQuestion(BaseModel):
     topic_id: str
     title: str
@@ -934,9 +929,51 @@ class ReviewQuestion(BaseModel):
     answer: int
 
 
+class ReviewRecall(BaseModel):
+    section: int
+    prompt: str
+
+
+class ReviewTopic(BaseModel):
+    topic_id: str
+    title: str
+    state: review.MemoryState
+    due: str | None
+    recall: ReviewRecall | None
+    checks: list[ReviewQuestion]
+
+
 class ReviewQueue(BaseModel):
-    items: list[ReviewItem]
-    questions: list[ReviewQuestion]
+    topics: list[ReviewTopic]
+
+
+class ReviewRecallAnswer(BaseModel):
+    section: Annotated[int, Field(ge=0)]
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
+
+
+class ReviewSubmit(BaseModel):
+    # The due time the learner was shown; None when the topic has no card yet.
+    due: AwareDatetime | None
+    recall: ReviewRecallAnswer | None = None
+    checks: Annotated[list[CheckAttempt], Field(min_length=1, max_length=3)]
+
+    @model_validator(mode="after")
+    def unique_checks(self) -> Self:
+        keys = [(check.section, check.question) for check in self.checks]
+        if len(set(keys)) != len(keys):
+            raise ValueError("checks must be unique")
+        sections = {check.section for check in self.checks}
+        if len(sections) != 1 or (self.recall is not None and self.recall.section not in sections):
+            raise ValueError("a review covers one section")
+        return self
+
+
+class ReviewResult(BaseModel):
+    checks: list[CheckResult]
+    recall: TeachBackResult | None = None
+    rating: Literal["again", "hard", "good"]
+    next_due: str
 
 
 NodeId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
@@ -1059,64 +1096,64 @@ def prior_knowledge(course: dict, topic_id: str, now: datetime | None = None) ->
     return out
 
 
-REVIEW_QUESTIONS = 5
+REVIEW_TOPICS = 3
 
 
-def build_review_queue(source: dict, now: datetime | None = None) -> dict:
+def review_checks(topic: Topic, lesson: Lesson, section: int) -> list[dict]:
+    checks = []
+    while (check := lesson_check(lesson, section, len(checks))) is not None:
+        checks.append(
+            {
+                "topic_id": topic.id,
+                "title": topic.title,
+                "section": section,
+                "index": len(checks),
+                "question": check.question,
+                "options": check.options,
+                "explanation": check.explanation,
+                "answer": check.answer,
+            }
+        )
+    return checks
+
+
+def build_review_queue(source: dict, now: datetime | None = None, limit: int = REVIEW_TOPICS) -> dict:
     now = now or datetime.now(timezone.utc)
     lessons = source.get("lessons") or {}
     reviews = source.get("reviews") or {}
-    items, pools = [], []
+    due = []
     for raw in source["topics"]:
         topic = Topic.model_validate(raw)
         stored = lessons.get(topic.id)
-        if stored is None:
-            continue
         card = reviews.get(topic.id)
-        if card is not None:
-            if not review.is_due(card, now):
-                continue
-        elif topic.status != "done":
+        if not review.reviewable(topic.status, stored is not None) or not review.is_due(card, now):
             continue
         try:
             lesson = Lesson.model_validate(stored)
         except ValidationError:
             continue
-        items.append(
-            {
-                "topic_id": topic.id,
-                "title": topic.title,
-                "state": review.state(card, now),
-                "due": review.due_at(card).isoformat() if card is not None else None,
-            }
-        )
-        sections = (
-            [(index, sub.check) for index, sub in enumerate(lesson.sublessons)]
-            if lesson.sublessons is not None
-            else [(0, lesson.check or [])]
-        )
-        pools.append(
-            [
+        due_at = review.due_at(card) if card is not None else None
+        # A due time picks the deep section, so a reload shows the same section until it is reviewed.
+        section = int(due_at.timestamp()) % len(lesson.sublessons) if due_at and lesson.sublessons else 0
+        scope = teachback_scope(lesson, section)
+        prompt_title = lesson.sublessons[section].title if lesson.sublessons else topic.title
+        due.append(
+            (
+                due_at,
                 {
                     "topic_id": topic.id,
                     "title": topic.title,
-                    "section": section,
-                    "index": index,
-                    "question": check.question,
-                    "options": check.options,
-                    "explanation": check.explanation,
-                    "answer": check.answer,
-                }
-                for section, checks in sections
-                for index, check in enumerate(checks)
-            ]
+                    "state": review.state(card, now),
+                    "due": due_at.isoformat() if due_at else None,
+                    "recall": None
+                    if scope is None
+                    else {"section": section, "prompt": f"Explain {prompt_title} in your own words."},
+                    "checks": review_checks(topic, lesson, section),
+                },
+            )
         )
-    questions = []
-    while len(questions) < REVIEW_QUESTIONS and any(pools):
-        for pool in pools:
-            if pool and len(questions) < REVIEW_QUESTIONS:
-                questions.append(pool.pop(0))
-    return {"items": items, "questions": questions}
+    due.sort(key=lambda entry: (entry[0] is not None, entry[0] or now))
+    return {"topics": [entry[1] for entry in due[:limit]]}
 
 
 class LessonRequest(BaseModel):
@@ -1579,6 +1616,15 @@ async def put_note(
     return NoteOut(blocks=stored)
 
 
+async def graded_teachback(objective: str, rubric: list[str], text: str) -> TeachBackResult:
+    for _ in range(2):
+        try:
+            return teach_back_result(rubric, await grade_teachback(objective, rubric, text))
+        except Exception as exc:
+            log_unusable("Teach-back", exc)
+    raise HTTPException(status_code=502, detail="Could not grade this explanation")
+
+
 @app.post("/api/lessons/teachback", response_model_exclude_none=True)
 async def post_teachback(
     req: TeachBackRequest, user_id: str = Depends(chat_owner)
@@ -1590,27 +1636,19 @@ async def post_teachback(
     if scope is None:
         raise HTTPException(status_code=422, detail="No teach-back for this section")
     objective, rubric = scope
-    for _ in range(2):
-        try:
-            result = teach_back_result(
-                rubric, await grade_teachback(objective, rubric, req.text)
-            )
-        except Exception as exc:
-            log_unusable("Teach-back", exc)
-            continue
-        await db.add_teach_back_attempt(
-            user_id,
-            req.project_id,
-            req.topic_id,
-            req.section,
-            req.text,
-            result.score,
-            [idea.model_dump() for idea in result.ideas],
-            result.follow_up,
-            req.peeked,
-        )
-        return result
-    raise HTTPException(status_code=502, detail="Could not grade this explanation")
+    result = await graded_teachback(objective, rubric, req.text)
+    await db.add_teach_back_attempt(
+        user_id,
+        req.project_id,
+        req.topic_id,
+        req.section,
+        req.text,
+        result.score,
+        [idea.model_dump() for idea in result.ideas],
+        result.follow_up,
+        req.peeked,
+    )
+    return result
 
 
 @app.post("/api/projects/{project_id}/lessons/{topic_id}/checks")
@@ -1628,24 +1666,121 @@ async def post_check(
         user_id, project_id, topic_id, req.section, req.question,
         check.question, req.choice, correct, req.confidence,
     )
-    await db.update_review(
-        user_id,
-        project_id,
-        topic_id,
-        lambda card: review.review(card, review.rating_for(correct, req.confidence)),
-    )
     return CheckResult(correct=correct)
 
 
 @app.get("/api/projects/{project_id}/review-queue")
 async def get_review_queue(
-    response: Response, project_id: int, user_id: str = Depends(chat_owner)
+    response: Response,
+    project_id: int,
+    limit: Annotated[int, Query(ge=1, le=REVIEW_TOPICS)] = REVIEW_TOPICS,
+    user_id: str = Depends(chat_owner),
 ) -> ReviewQueue:
     response.headers["Cache-Control"] = "no-store"
     source = await db.review_source(user_id, project_id)
     if source is None:
         raise HTTPException(status_code=404, detail="No such project")
-    return ReviewQueue.model_validate(build_review_queue(source))
+    return ReviewQueue.model_validate(build_review_queue(source, limit=limit))
+
+
+class ReviewConflict(Exception):
+    def __init__(self, due: str | None):
+        self.due = due
+
+
+def same_due(a: datetime | None, b: datetime | None) -> bool:
+    """Due times match to the millisecond, the precision a browser round-trips."""
+    if a is None or b is None:
+        return a is b
+    return a.replace(microsecond=a.microsecond // 1000 * 1000) == b.replace(
+        microsecond=b.microsecond // 1000 * 1000
+    )
+
+
+@app.post("/api/projects/{project_id}/reviews/{topic_id}")
+async def post_review(
+    project_id: int, topic_id: str, req: ReviewSubmit, user_id: str = Depends(chat_owner)
+) -> ReviewResult:
+    source = await db.review_source(user_id, project_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    stored = (source.get("lessons") or {}).get(topic_id)
+    topic = next((t for t in source["topics"] if t.get("id") == topic_id), None)
+    if topic is None or not review.reviewable(topic.get("status"), stored is not None):
+        raise HTTPException(status_code=404, detail="No reviewable lesson for this topic")
+    try:
+        lesson = Lesson.model_validate(stored)
+    except ValidationError:
+        raise HTTPException(status_code=404, detail="No reviewable lesson for this topic")
+    graded = []
+    for answer in req.checks:
+        check = lesson_check(lesson, answer.section, answer.question)
+        if check is None:
+            raise HTTPException(status_code=422, detail="No such check")
+        graded.append((answer, check, answer.choice == check.answer))
+    scope = None
+    if req.recall is not None:
+        scope = teachback_scope(lesson, req.recall.section)
+        if scope is None:
+            raise HTTPException(status_code=422, detail="No teach-back for this section")
+    # Rejected before grading so a stale submit never pays for the model; the locked check decides.
+    card = (source.get("reviews") or {}).get(topic_id)
+    current = review.due_at(card) if card is not None else None
+    if not same_due(current, req.due):
+        raise HTTPException(
+            status_code=409,
+            detail={"message": "This review changed", "due": current.isoformat() if current else None},
+        )
+    # Graded before the row lock so a slow model call never holds it; a failure writes nothing.
+    recall = await graded_teachback(*scope, req.recall.text) if scope else None
+    rating = review.session_rating(
+        [(correct, answer.confidence) for answer, _, correct in graded],
+        recall.score if recall else None,
+        recall is not None and any(idea.status == "contradicted" for idea in recall.ideas),
+    )
+
+    def update(card: dict | None) -> dict:
+        current = review.due_at(card) if card is not None else None
+        if not same_due(current, req.due):
+            raise ReviewConflict(current.isoformat() if current else None)
+        return review.review(card, rating)
+
+    attempts = [
+        {
+            "section": answer.section,
+            "question": answer.question,
+            "prompt": check.question,
+            "choice": answer.choice,
+            "correct": correct,
+            "confidence": answer.confidence,
+        }
+        for answer, check, correct in graded
+    ]
+    teach_back = (
+        {
+            "section": req.recall.section,
+            "text": req.recall.text,
+            "score": recall.score,
+            "ideas": [idea.model_dump() for idea in recall.ideas],
+            "follow_up": recall.follow_up,
+        }
+        if recall is not None
+        else None
+    )
+    try:
+        card = await db.record_review(user_id, project_id, topic_id, update, attempts, teach_back)
+    except ReviewConflict as conflict:
+        raise HTTPException(
+            status_code=409, detail={"message": "This review changed", "due": conflict.due}
+        )
+    if card is None:
+        raise HTTPException(status_code=404, detail="No such topic")
+    return ReviewResult(
+        checks=[CheckResult(correct=correct) for _, _, correct in graded],
+        recall=recall,
+        rating=rating.name.lower(),
+        next_due=review.due_at(card).isoformat(),
+    )
 
 
 PREFETCH_AHEAD = 2

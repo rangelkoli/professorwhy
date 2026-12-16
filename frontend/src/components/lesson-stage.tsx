@@ -5,13 +5,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { LessonView, type Ask, type AskContext, type Selection } from "@/components/lesson";
 import { ProjectChat } from "@/components/project-chat";
-import { ReviewWarmup } from "@/components/review-warmup";
+import { ReviewSession } from "@/components/review-session";
 import {
   askLessonStream,
   loadReviewQueue,
   type Lesson,
   type LessonTopic,
-  type ReviewQuestion,
+  type ReviewTopic,
 } from "@/lib/lessons";
 import type { Depth } from "@/lib/probe";
 
@@ -34,9 +34,7 @@ export function LessonStage({
   const { getToken } = useAuth();
   const [selection, setSelection] = useState<Selection | null>(null);
   const [asks, setAsks] = useState<Ask[]>([]);
-  const [warmup, setWarmup] = useState<ReviewQuestion[] | "checking" | null>(
-    topic.known ? null : "checking",
-  );
+  const [warmup, setWarmup] = useState<ReviewTopic | "checking" | null>("checking");
   const [warmupDone, setWarmupDone] = useState(false);
   const next = useRef(0);
   const section = useRef(0);
@@ -44,22 +42,32 @@ export function LessonStage({
   const running = useRef(new Set<AbortController>());
 
   useEffect(() => {
-    if (topic.known) return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     (async () => {
       try {
         const token = await getToken();
         if (!token) throw new Error("Sign in to load reviews");
-        const queue = await loadReviewQueue(token, projectId);
-        if (!cancelled) setWarmup(queue.questions);
+        // A slow API must never hold the lesson back.
+        const queue = await Promise.race([
+          loadReviewQueue(token, projectId, 3),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("Review queue timed out")), 3000);
+          }),
+        ]);
+        const due = queue.topics.find((item) => item.topic_id !== topicId);
+        if (!cancelled) setWarmup(due ?? null);
       } catch {
         if (!cancelled) setWarmup(null);
+      } finally {
+        clearTimeout(timer);
       }
     })();
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [getToken, projectId, topic.known]);
+  }, [getToken, projectId, topicId]);
 
   const onSectionChange = useCallback((index: number) => {
     if (section.current === index) return;
@@ -152,16 +160,22 @@ export function LessonStage({
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-3 px-4 pt-24">
         <div className="h-4 w-24 animate-pulse rounded bg-muted" />
         <div className="h-7 w-2/3 animate-pulse rounded bg-muted" />
-        <p className="text-xs text-muted-foreground">Checking for reviews.</p>
+        <p role="status" className="text-xs text-muted-foreground">
+          Checking for reviews.
+        </p>
       </div>
     );
   }
-  if (!warmupDone && Array.isArray(warmup) && warmup.length) {
+  if (!warmupDone && warmup && warmup !== "checking") {
     return (
-      <ReviewWarmup
+      <ReviewSession
         projectId={projectId}
-        questions={warmup}
+        topics={[warmup]}
         onDone={() => setWarmupDone(true)}
+        doneLabel="Start lesson"
+        skipLabel="Skip warm-up"
+        heading="Quick recall before today's lesson"
+        intro="A topic you finished is due. Not a gate."
       />
     );
   }
