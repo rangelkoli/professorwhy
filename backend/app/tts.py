@@ -1,7 +1,9 @@
 import hashlib
 import io
+import json
 import logging
 import os
+import struct
 import tempfile
 import threading
 import urllib.request
@@ -13,6 +15,10 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 MODEL_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+CARTESIA_URL = "https://api.cartesia.ai/tts/bytes"
+CARTESIA_VERSION = "2026-08-14"
+CARTESIA_MODEL = "sonic-3.6"
+CARTESIA_VOICE = "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"  # Skylar
 MODEL_DIR = Path(__file__).resolve().parent.parent / "models"
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache" / "tts"
 SAMPLE_RATE = 24000
@@ -73,19 +79,53 @@ def _cache_dir() -> Path:
     return Path(override) if override else CACHE_DIR
 
 
-def synthesize(text: str) -> bytes:
-    voice = os.getenv("KOKORO_VOICE", "af_heart")
-    speed = float(os.getenv("KOKORO_SPEED", "1.0"))
-    key = hashlib.sha256(f"{voice}|{speed}|{text}".encode()).hexdigest()
+def cartesia_synthesize(text: str, api_key: str) -> bytes:
+    model = os.getenv("CARTESIA_MODEL_ID", CARTESIA_MODEL)
+    voice = os.getenv("CARTESIA_VOICE_ID", CARTESIA_VOICE)
+    speed = float(os.getenv("CARTESIA_SPEED", "1.0"))
+    payload = {
+        "model_id": model,
+        "transcript": text,
+        "voice": {"mode": "id", "id": voice},
+        "language": "en",
+        "output_format": {"container": "wav", "encoding": "pcm_s16le", "sample_rate": SAMPLE_RATE},
+        "generation_config": {"speed": speed},
+    }
+    req = urllib.request.Request(
+        CARTESIA_URL,
+        data=json.dumps(payload).encode(),
+        headers={
+            "X-API-Key": api_key,
+            "Cartesia-Version": CARTESIA_VERSION,
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as res:
+        return _fix_wav_sizes(res.read())
+
+
+def _fix_wav_sizes(data: bytes) -> bytes:
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return data
+    idx = data.find(b"data")
+    if idx == -1 or idx + 8 > len(data):
+        return data
+    out = bytearray(data)
+    out[4:8] = struct.pack("<I", len(data) - 8)
+    out[idx + 4 : idx + 8] = struct.pack("<I", len(data) - idx - 8)
+    return bytes(out)
+
+
+def _synthesize_cached(cache_key: str, render) -> bytes:
     cache = _cache_dir()
-    path = cache / f"{key}.wav"
+    path = cache / f"{cache_key}.wav"
     if path.exists():
         return path.read_bytes()
     with _lock:
         if path.exists():
             return path.read_bytes()
-        samples, sr = get_kokoro().create(text, voice=voice, speed=speed, lang="en-us")
-        data = wav_bytes(samples, sr)
+        data = render()
         cache.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=cache, suffix=".wav")
         try:
@@ -96,3 +136,22 @@ def synthesize(text: str) -> bytes:
             Path(tmp).unlink(missing_ok=True)
             raise
     return data
+
+
+def synthesize(text: str) -> bytes:
+    api_key = os.getenv("CARTESIA_API_KEY")
+    if api_key:
+        model = os.getenv("CARTESIA_MODEL_ID", CARTESIA_MODEL)
+        voice = os.getenv("CARTESIA_VOICE_ID", CARTESIA_VOICE)
+        speed = float(os.getenv("CARTESIA_SPEED", "1.0"))
+        key = hashlib.sha256(f"cartesia|{model}|{voice}|{speed}|{text}".encode()).hexdigest()
+        return _synthesize_cached(key, lambda: cartesia_synthesize(text, api_key))
+    voice = os.getenv("KOKORO_VOICE", "af_heart")
+    speed = float(os.getenv("KOKORO_SPEED", "1.0"))
+    key = hashlib.sha256(f"{voice}|{speed}|{text}".encode()).hexdigest()
+
+    def render():
+        samples, sr = get_kokoro().create(text, voice=voice, speed=speed, lang="en-us")
+        return wav_bytes(samples, sr)
+
+    return _synthesize_cached(key, render)

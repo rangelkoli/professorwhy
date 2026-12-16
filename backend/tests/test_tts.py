@@ -174,3 +174,59 @@ def test_synthesize_double_checks_cache_under_lock(monkeypatch, tmp_path):
     assert len(calls) == 1
     assert len(results) == 2
     assert results[0] == results[1]
+
+
+def test_cartesia_synthesize_uses_skylar_and_caches(monkeypatch, tmp_path):
+    import json
+    from urllib.request import Request
+
+    calls = []
+    wav = tts.wav_bytes(np.zeros(10), 24000)
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            return wav
+
+    def fake_urlopen(req, timeout):
+        calls.append(req)
+        return FakeResponse()
+
+    monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("CARTESIA_API_KEY", "test-key")
+    monkeypatch.delenv("CARTESIA_MODEL_ID", raising=False)
+    monkeypatch.delenv("CARTESIA_VOICE_ID", raising=False)
+    monkeypatch.delenv("CARTESIA_SPEED", raising=False)
+    monkeypatch.setattr(tts.urllib.request, "urlopen", fake_urlopen)
+
+    first = tts.synthesize("hello")
+    second = tts.synthesize("hello")
+    assert first == second == wav
+    assert len(calls) == 1
+    req = calls[0]
+    assert isinstance(req, Request)
+    assert req.full_url == tts.CARTESIA_URL
+    assert req.get_header("X-api-key") == "test-key"
+    assert req.get_header("Cartesia-version") == tts.CARTESIA_VERSION
+    body = json.loads(req.data)
+    assert body["model_id"] == "sonic-3.6"
+    assert body["transcript"] == "hello"
+    assert body["voice"] == {"mode": "id", "id": "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"}
+    assert body["output_format"] == {"container": "wav", "encoding": "pcm_s16le", "sample_rate": 24000}
+    assert len(list(tmp_path.glob("*.wav"))) == 1
+
+
+def test_fix_wav_sizes_repairs_streaming_header():
+    import struct
+
+    raw = bytearray(b"RIFF\xff\xff\xff\xffWAVEfmt " + b"\x10\x00\x00\x00" + b"\x00" * 16)
+    raw += b"data" + struct.pack("<I", 0xFFFFFFFF) + b"\x00" * 20
+    fixed = tts._fix_wav_sizes(bytes(raw))
+    assert struct.unpack("<I", fixed[4:8])[0] == len(fixed) - 8
+    data_idx = fixed.find(b"data")
+    assert struct.unpack("<I", fixed[data_idx + 4 : data_idx + 8])[0] == len(fixed) - data_idx - 8
