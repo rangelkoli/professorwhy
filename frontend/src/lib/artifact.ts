@@ -1,3 +1,4 @@
+import { BOARD_H, BOARD_W } from "./board.ts";
 import { compilePattern, validatePatternScene } from "./patterns.ts";
 import { PATTERN_NAMES, type Beat, type PatternScene, type Point, type Scene } from "./scene.ts";
 
@@ -20,8 +21,9 @@ export function artifactKind(language: string): ArtifactKind | null {
 }
 
 const isNum = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+const inBoard = (p: Point) => p[0] >= 0 && p[0] <= BOARD_W && p[1] >= 0 && p[1] <= BOARD_H;
 const isPoint = (p: unknown): p is Point =>
-  Array.isArray(p) && p.length === 2 && p.every(isNum);
+  Array.isArray(p) && p.length === 2 && p.every(isNum) && inBoard([p[0], p[1]]);
 
 const isOptionalString = (value: unknown) => value === undefined || typeof value === "string";
 
@@ -53,20 +55,37 @@ function isAction(action: unknown): boolean {
         a.w > 0 &&
         isNum(a.h) &&
         a.h > 0 &&
+        (a.at as Point)[0] + a.w <= BOARD_W &&
+        (a.at as Point)[1] + a.h <= BOARD_H &&
         isOptionalString(a.label) &&
         isOptionalString(a.note) &&
         isOptionalString(a.icon)
       );
     case "circle":
-      return isPoint(a.at) && isNum(a.r) && a.r > 0 && isOptionalString(a.label);
-    case "icon":
       return (
-        typeof a.name === "string" &&
         isPoint(a.at) &&
-        (a.size === undefined || (isNum(a.size) && a.size > 0)) &&
+        isNum(a.r) &&
+        a.r > 0 &&
+        (a.at as Point)[0] - a.r >= 0 &&
+        (a.at as Point)[0] + a.r <= BOARD_W &&
+        (a.at as Point)[1] - a.r >= 0 &&
+        (a.at as Point)[1] + a.r <= BOARD_H &&
+        isOptionalString(a.label)
+      );
+    case "icon": {
+      if (typeof a.name !== "string" || !isPoint(a.at)) return false;
+      if (a.size !== undefined && (!isNum(a.size) || a.size <= 0 || a.size > 64)) return false;
+      const half = ((a.size as number | undefined) ?? 28) / 2;
+      const at = a.at as Point;
+      return (
+        at[0] - half >= 0 &&
+        at[0] + half <= BOARD_W &&
+        at[1] - half >= 0 &&
+        at[1] + half <= BOARD_H &&
         isOptionalString(a.label) &&
         isOptionalString(a.note)
       );
+    }
     case "move":
       return typeof a.target === "string" && isPoint(a.to);
     case "clear":
@@ -82,7 +101,10 @@ function isBeat(beat: unknown): beat is Beat {
   return (
     typeof b.say === "string" &&
     b.say.trim().length > 0 &&
+    b.say.length <= 500 &&
     Array.isArray(b.write) &&
+    b.write.length >= 1 &&
+    b.write.length <= 8 &&
     b.write.every(isAction) &&
     (b.hold === undefined || isNum(b.hold)) &&
     (b.focus === undefined || (Array.isArray(b.focus) && b.focus.every((id) => typeof id === "string")))
@@ -112,9 +134,10 @@ export function parseSceneCode(code: string): Scene | null {
       return parsed as Scene;
     }
     if (Array.isArray(scene.beats)) {
-      if (scene.beats.length === 0 || !scene.beats.every(isBeat)) return null;
+      if (scene.beats.length === 0 || scene.beats.length > 8 || !scene.beats.every(isBeat)) return null;
       if (scene.edges !== undefined) return null;
       const beats = scene.beats as Beat[];
+      if (beats.reduce((sum, beat) => sum + beat.write.length, 0) > 24) return null;
       const ids = new Set<string>();
       for (const beat of beats) {
         for (const action of beat.write) {

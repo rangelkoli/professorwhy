@@ -41,11 +41,16 @@ const formatValue = (value: number): string => {
   return String(Number(value.toPrecision(3)));
 };
 
-const inwardLabel = (point: Point, amount: number): Point => {
-  const dx = BOARD_W / 2 - point[0];
-  const dy = BOARD_H / 2 - point[1];
+const offsetLabel = (from: Point, to: Point, amount: number): Point => {
+  const dx = to[0] - from[0];
+  const dy = to[1] - from[1];
   const len = Math.hypot(dx, dy) || 1;
-  return [point[0] + (dx / len) * amount, point[1] + (dy / len) * amount];
+  const nx = -dy / len;
+  const ny = dx / len;
+  const mid: Point = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
+  const toward = (BOARD_W / 2 - mid[0]) * nx + (BOARD_H / 2 - mid[1]) * ny;
+  const sign = toward >= 0 ? 1 : -1;
+  return [mid[0] + nx * sign * amount, mid[1] + ny * sign * amount];
 };
 
 const STRUCTURAL: Partial<Record<PatternName, string[]>> = {
@@ -191,7 +196,7 @@ const compare: LayoutFn = (raw, variant = "split") => {
       if (!item) continue;
       const at: Point = [panelSide.x, panel.itemY + i * panel.step];
       const actions = itemMark(item, at, panel.w, panel.h, panelSide.tone);
-      if (table && panelSide.key === "left") {
+      if (table && (panelSide.key === "left" || !left.items[i])) {
         actions.push({
           op: "stroke",
           points: [[24, at[1] + panel.h + 6], [496, at[1] + panel.h + 6]],
@@ -218,7 +223,7 @@ const cycle: LayoutFn = (raw, variant = "ring") => {
   const ry = 104;
   const positions: Point[] = loop
     ? items.map((_, i) => {
-        const gap = 26;
+        const gap = 24;
         const total = n * w + (n - 1) * gap;
         return [(BOARD_W - total) / 2 + i * (w + gap), 132];
       })
@@ -387,8 +392,8 @@ const transform: LayoutFn = (raw, variant = "side") => {
           from: [260, 128],
           to: [260, 172],
           tone: 2,
-          label: label ? fitLabel(label, 88, 11) : undefined,
-          labelAt: [300, 150],
+          label: label ? fitLabel(label, 72, 11) : undefined,
+          labelAt: [318, 150],
         },
       ],
     });
@@ -842,7 +847,6 @@ const state: LayoutFn = (raw) => {
       const hasReverse = transitions.some(
         (other) => other.from === transition.to && other.to === transition.from,
       );
-      const mid: Point = [(ends.from[0] + ends.to[0]) / 2, (ends.from[1] + ends.to[1]) / 2];
       actions.push({
         op: "arrow",
         from: ends.from,
@@ -852,7 +856,7 @@ const state: LayoutFn = (raw) => {
         ...(transition.label
           ? {
               label: fitLabel(transition.label, 110, 11),
-              ...(n >= 4 ? { labelAt: inwardLabel(mid, 24) } : {}),
+              ...(!hasReverse && n >= 4 ? { labelAt: offsetLabel(ends.from, ends.to, 18) } : {}),
             }
           : {}),
       });
@@ -905,7 +909,7 @@ const network: LayoutFn = (raw) => {
     const reverse = edges.some((other) => other.from === link.to && other.to === link.from);
     const mid: Point = [(ends.from[0] + ends.to[0]) / 2, (ends.from[1] + ends.to[1]) / 2];
     let bend: number | undefined;
-    if (distance > 1) {
+    if (distance > 1 && !reverse) {
       const dx = ends.to[0] - ends.from[0];
       const dy = ends.to[1] - ends.from[1];
       const len = Math.hypot(dx, dy) || 1;
@@ -927,7 +931,9 @@ const network: LayoutFn = (raw) => {
           ...(link.label
             ? {
                 label: fitLabel(link.label, 90, 11),
-                ...(distance === 1 && n >= 5 ? { labelAt: inwardLabel(mid, 32) } : {}),
+                ...(!reverse && distance === 1 && n >= 5
+                  ? { labelAt: offsetLabel(ends.from, ends.to, 20) }
+                  : {}),
               }
             : {}),
         },
@@ -947,7 +953,7 @@ const quadrant: LayoutFn = (raw) => {
     quadrants?: [string, string, string, string];
   };
   const axes: BoardAction[] = [
-    { op: "stroke", points: [[260, 26], [260, 330]], tone: "muted", arrow: true },
+    { op: "stroke", points: [[260, 330], [260, 26]], tone: "muted", arrow: true },
     { op: "stroke", points: [[26, 180], [494, 180]], tone: "muted", arrow: true },
     { op: "text", text: fitLabel(xLabel, 200, 12), at: [centeredText(fitLabel(xLabel, 200, 12), 260, 12), 336], small: true, tone: "muted" },
     { op: "text", text: fitLabel(yLabel, 180, 12), at: [M, 8], small: true, tone: "muted" },
@@ -1048,13 +1054,6 @@ export function compilePattern(scene: PatternScene): BoardScene {
   const structural = (STRUCTURAL[scene.pattern] ?? []).filter((id) => byId.has(id) && !named.has(id));
 
   scene.beats.forEach((patternBeat, beatIndex) => {
-    const requested = patternBeat.reveal ?? [];
-    let reveal = [...new Set(requested)].filter((id) => byId.has(id) && !revealed.has(id));
-    if (!requested.length && !(patternBeat.focus?.length)) {
-      const next = layout.order.find((id) => !revealed.has(id));
-      if (next) reveal = [next];
-    }
-
     const write: BoardAction[] = [];
     if (beatIndex === 0) {
       for (const id of structural) {
@@ -1062,6 +1061,14 @@ export function compilePattern(scene: PatternScene): BoardScene {
         write.push(...(byId.get(id) ?? []));
         revealed.add(id);
       }
+    }
+    const requested = patternBeat.reveal ?? [];
+    let reveal = [...new Set(requested)].filter((id) => byId.has(id) && !revealed.has(id));
+    const focusRequested = patternBeat.focus ?? [];
+    const hasShownFocus = focusRequested.some((id) => revealed.has(id) || id === "pointer");
+    if (!requested.length && (!focusRequested.length || !hasShownFocus)) {
+      const next = layout.order.find((id) => !revealed.has(id));
+      if (next) reveal = [next];
     }
     for (const id of reveal) {
       write.push(...(byId.get(id) ?? []));
@@ -1186,7 +1193,7 @@ export function validatePatternScene(value: unknown): string | null {
   if (!isObject(value)) return "scene must be an object";
   if (!PATTERN_NAMES.includes(value.pattern as PatternName)) return "unknown pattern";
   const pattern = value.pattern as PatternName;
-  if (typeof value.title !== "string" || value.title.trim().length === 0) return "missing title";
+  if (typeof value.title !== "string" || value.title.trim().length === 0 || value.title.length > 200) return "missing title";
   if (value.variant !== undefined && value.variant !== null) {
     if (typeof value.variant !== "string" || !(PATTERN_INFO[pattern].variants ?? []).includes(value.variant)) {
       return "unknown variant";
@@ -1336,7 +1343,7 @@ export function validatePatternScene(value: unknown): string | null {
 
   if (!Array.isArray(value.beats) || value.beats.length < 1 || value.beats.length > 8) return "invalid beats";
   for (const beat of value.beats) {
-    if (!isObject(beat) || typeof beat.say !== "string" || beat.say.trim().length === 0) return "invalid beat";
+    if (!isObject(beat) || typeof beat.say !== "string" || beat.say.trim().length === 0 || beat.say.length > 500) return "invalid beat";
     if ("write" in beat) return "pattern beat cannot carry write";
     if (beat.hold !== undefined && (!isFiniteNum(beat.hold) || beat.hold < 0 || beat.hold > 5)) return "invalid hold";
     for (const key of ["reveal", "focus"] as const) {

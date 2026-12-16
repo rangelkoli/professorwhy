@@ -216,7 +216,8 @@ function Mark({ mark, markers }: { mark: Shown; markers: string }) {
     case "box": {
       const cx = action.at[0] + action.w / 2;
       const cy = action.at[1] + action.h / 2;
-      const baseSize = action.icon ? 13 : 15;
+      const showIcon = Boolean(action.icon) && !(action.note && action.h < 40);
+      const baseSize = showIcon ? 13 : 15;
       const fittedLabel = action.label
         ? fitText(action.label, action.w - 10, baseSize, 9)
         : null;
@@ -230,8 +231,8 @@ function Mark({ mark, markers }: { mark: Shown; markers: string }) {
             : 22
           : 28;
       const iconY = action.note ? cy - 10 : action.label ? (compact ? cy - 6 : cy - 7) : cy;
-      const labelY = action.icon ? (action.note ? cy + 2 : compact ? cy + 9 : cy + 13) : action.note ? cy - 7 : cy;
-      const noteY = action.icon ? cy + 12 : cy + 9;
+      const labelY = showIcon ? (action.note ? cy + 2 : compact ? cy + 9 : cy + 13) : action.note ? cy - 7 : cy;
+      const noteY = showIcon ? cy + 12 : cy + 9;
       return (
         <g>
           <rect
@@ -248,7 +249,7 @@ function Mark({ mark, markers }: { mark: Shown; markers: string }) {
             strokeDasharray="1"
             strokeDashoffset={1 - eased}
           />
-          {action.icon && (
+          {showIcon && action.icon && (
             <IconGlyph
               name={action.icon}
               at={[cx, iconY]}

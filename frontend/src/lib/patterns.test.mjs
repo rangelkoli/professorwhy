@@ -367,3 +367,88 @@ test("network chords bend inward and long plot values stay compact", () => {
   assert.ok(texts.includes("0.333"));
   assert.ok(texts.every((t) => t.length <= 24));
 });
+
+test("bidirectional state and network edges keep labels and curves separate", () => {
+  const state = compilePattern({
+    title: "Toggle",
+    pattern: "state",
+    data: {
+      states: [
+        { id: "a", label: "A" },
+        { id: "b", label: "B" },
+        { id: "c", label: "C" },
+        { id: "d", label: "D" },
+      ],
+      transitions: [
+        { id: "go", from: "a", to: "b", label: "go" },
+        { id: "back", from: "b", to: "a", label: "back" },
+      ],
+    },
+    beats: [{ say: "Both ways.", reveal: ["a", "b", "go", "back"] }],
+  });
+  const stateArrows = actionsOf(state).filter((a) => a.op === "arrow" && (a.id === "go" || a.id === "back"));
+  assert.equal(stateArrows.length, 2);
+  assert.ok(stateArrows.every((a) => a.curve === true));
+  assert.ok(stateArrows.every((a) => a.labelAt === undefined));
+
+  const network = compilePattern({
+    title: "Net",
+    pattern: "network",
+    data: {
+      nodes: Array.from({ length: 5 }, (_, i) => ({ id: `n${i}`, label: `N${i}` })),
+      edges: [
+        { id: "out", from: "n0", to: "n2", label: "out" },
+        { id: "in", from: "n2", to: "n0", label: "in" },
+      ],
+    },
+    beats: [{ say: "Both ways.", reveal: ["n0", "n2", "out", "in"] }],
+  });
+  const netArrows = actionsOf(network).filter((a) => a.op === "arrow" && (a.id === "out" || a.id === "in"));
+  assert.equal(netArrows.length, 2);
+  assert.ok(netArrows.every((a) => a.curve === true));
+  assert.ok(netArrows.every((a) => a.bend === undefined && a.labelAt === undefined));
+});
+
+test("an empty first beat does not draw structural handles twice", () => {
+  const compare = compilePattern({
+    title: "Compare",
+    pattern: "compare",
+    data: {
+      left: { title: "L", items: [{ id: "a", label: "A" }] },
+      right: { title: "R", items: [{ id: "b", label: "B" }] },
+    },
+    beats: [{ say: "Open on one side." }],
+  });
+  const first = compare.beats[0].write;
+  assert.equal(first.filter((a) => a.id === "left:title").length, 2);
+  assert.ok(first.some((a) => a.id === "a"));
+
+  const plot = compilePattern({
+    title: "Plot",
+    pattern: "plot",
+    data: { values: [{ label: "A", value: 1 }, { label: "B", value: 2 }] },
+    beats: [{ say: "Open with the axes." }],
+  });
+  const strokes = plot.beats[0].write.filter((a) => a.op === "stroke" && a.id === "axes");
+  assert.equal(strokes.length, 2);
+});
+
+test("quadrant y-axis points up and stacked transform label clears the arrow", () => {
+  const quadrant = compilePattern(PATTERN_SCENES.quadrant);
+  const yAxis = actionsOf(quadrant).find((a) => a.op === "stroke" && a.points[0][0] === 260);
+  assert.deepEqual(yAxis.points, [[260, 330], [260, 26]]);
+
+  const stacked = compilePattern({
+    title: "Stacked",
+    pattern: "transform",
+    variant: "stacked",
+    data: {
+      before: { items: [{ id: "a", label: "A" }] },
+      after: { items: [{ id: "b", label: "B" }] },
+      label: "after compaction",
+    },
+    beats: [{ say: "All.", reveal: ["a", "b", "transform:arrow"] }],
+  });
+  const arrow = actionsOf(stacked).find((a) => a.op === "arrow" && a.id === "transform:arrow");
+  assert.equal(arrow.labelAt[0], 318);
+});
