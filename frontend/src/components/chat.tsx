@@ -13,6 +13,7 @@ import {
 } from "react";
 
 import { ChatComposer, type Attachment } from "@/components/chat-composer";
+import MathText from "@/components/math-text";
 import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
@@ -83,7 +84,7 @@ export const MessageList = memo(function MessageList({
           {m.role === "assistant" ? (
             <ChatMarkdown content={m.content} streaming={streaming && i === messages.length - 1} />
           ) : (
-            m.content
+            <MathText>{m.content}</MathText>
           )}
         </div>
       ))}

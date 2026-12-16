@@ -20,6 +20,12 @@ export function artifactKind(language: string): ArtifactKind | null {
   return lang === "scene" || lang === "html" || lang === "svg" ? lang : null;
 }
 
+export function detectArtifact(language: string, code: string): ArtifactKind | null {
+  const explicit = artifactKind(language);
+  if (explicit) return explicit;
+  return parseSceneCode(code) ? "scene" : null;
+}
+
 const isNum = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
 const inBoard = (p: Point) => p[0] >= 0 && p[0] <= BOARD_W && p[1] >= 0 && p[1] <= BOARD_H;
 const isPoint = (p: unknown): p is Point =>
@@ -57,6 +63,42 @@ const coerceNum = (value: unknown) => {
   const num = Number(value);
   return Number.isFinite(num) ? num : value;
 };
+const coercePoint = (value: unknown) =>
+  Array.isArray(value) ? value.map(coerceNum) : value;
+const clipTo = (value: unknown, max: number) =>
+  typeof value === "string" && value.length > max ? value.slice(0, max) : value;
+const normalizeAction = (action: unknown): unknown => {
+  if (!action || typeof action !== "object" || Array.isArray(action)) return action;
+  const a = { ...(action as Record<string, unknown>) };
+  for (const key of ["at", "from", "to", "labelAt"]) {
+    if (key in a) a[key] = coercePoint(a[key]);
+  }
+  if (Array.isArray(a.points)) a.points = a.points.map(coercePoint);
+  for (const key of ["w", "h", "r", "size", "bend", "tone"]) {
+    if (key in a) a[key] = coerceNum(a[key]);
+  }
+  if ("label" in a) a.label = clipTo(a.label, 200);
+  if ("note" in a) a.note = clipTo(a.note, 40);
+  return a;
+};
+const extractJson = (code: string): string | null => {
+  const trimmed = code.trim();
+  const candidates = [trimmed];
+  const fence = trimmed.match(/```[A-Za-z0-9_-]*\s*\n?([\s\S]*?)```/);
+  if (fence) candidates.push(fence[1].trim());
+  const start = trimmed.indexOf("{");
+  const end = trimmed.lastIndexOf("}");
+  if (start !== -1 && end > start) candidates.push(trimmed.slice(start, end + 1));
+  for (const candidate of candidates) {
+    try {
+      JSON.parse(candidate);
+      return candidate;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+};
 const cleanPatternData = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(cleanPatternData);
   if (!value || typeof value !== "object") return value;
@@ -68,7 +110,7 @@ const cleanPatternData = (value: unknown): unknown => {
       out[key] = clipNote(item);
     } else if (key === "quadrants" && Array.isArray(item)) {
       out[key] = item.map(clipLabel);
-    } else if (key === "x" || key === "y" || key === "value" || key === "threshold") {
+    } else if (key === "x" || key === "y" || key === "value" || key === "threshold" || key === "tone") {
       out[key] = coerceNum(item);
     } else {
       out[key] = cleanPatternData(item);
@@ -189,7 +231,9 @@ function isBeat(beat: unknown): beat is Beat {
 
 export function parseSceneCode(code: string): Scene | null {
   try {
-    const parsed: unknown = JSON.parse(code);
+    const json = extractJson(code);
+    if (json === null) return null;
+    const parsed: unknown = JSON.parse(json);
     if (!parsed || typeof parsed !== "object") return null;
     const normalized = stripNulls(parsed) as Record<string, unknown>;
     if (Array.isArray(normalized.beats)) {
@@ -239,9 +283,17 @@ export function parseSceneCode(code: string): Scene | null {
     if (typeof scene.pattern === "string") return null;
     if (scene.data !== undefined || scene.variant !== undefined) return null;
     if (Array.isArray(scene.beats)) {
-      if (scene.beats.length === 0 || scene.beats.length > 8 || !scene.beats.every(isBeat)) return null;
+      if (scene.beats.length === 0 || scene.beats.length > 8) return null;
       if (scene.edges !== undefined) return null;
-      const beats = scene.beats as Beat[];
+      normalized.beats = scene.beats.map((beat) => {
+        if (!beat || typeof beat !== "object" || Array.isArray(beat)) return beat;
+        const b = { ...(beat as Record<string, unknown>) };
+        if ("hold" in b) b.hold = coerceNum(b.hold);
+        if (Array.isArray(b.write)) b.write = b.write.map(normalizeAction);
+        return b;
+      });
+      if (!(normalized.beats as unknown[]).every(isBeat)) return null;
+      const beats = normalized.beats as Beat[];
       if (beats.reduce((sum, beat) => sum + beat.write.length, 0) > 24) return null;
       const ids = new Set<string>();
       const live = new Map<string, BoardAction>();

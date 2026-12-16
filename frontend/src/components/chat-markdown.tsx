@@ -2,10 +2,13 @@
 
 import { isValidElement, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
+import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 
 import { ArtifactBlock, ChatStreamingContext } from "@/components/chat-artifact";
-import { artifactKind } from "@/lib/artifact";
+import { detectArtifact } from "@/lib/artifact";
+import { normalizeMathDelimiters } from "@/lib/math";
 
 function textOf(node: ReactNode): string {
   if (typeof node === "string" || typeof node === "number") return String(node);
@@ -20,8 +23,7 @@ function fencedBlock(children: ReactNode): { language: string; code: string } | 
   if (!isValidElement(children)) return null;
   const props = children.props as { className?: string; children?: ReactNode };
   const match = /language-([\w-]+)/.exec(props.className ?? "");
-  if (!match) return null;
-  return { language: match[1].toLowerCase(), code: textOf(props.children).replace(/\n$/, "") };
+  return { language: match ? match[1].toLowerCase() : "", code: textOf(props.children).replace(/\n$/, "") };
 }
 
 const markdownComponents: Components = {
@@ -52,7 +54,7 @@ const markdownComponents: Components = {
   ),
   pre: ({ children }) => {
     const block = fencedBlock(children);
-    const kind = block ? artifactKind(block.language) : null;
+    const kind = block ? detectArtifact(block.language, block.code) : null;
     if (block && kind) return <ArtifactBlock kind={kind} code={block.code} />;
     return (
       <pre className="my-2 overflow-x-auto rounded-lg border border-border/70 bg-background/70 p-3 font-mono text-xs leading-5 whitespace-pre first:mt-0 last:mb-0 [&_code]:bg-transparent [&_code]:p-0">
@@ -81,8 +83,12 @@ const markdownComponents: Components = {
 export default function ChatMarkdown({ content, streaming }: { content: string; streaming: boolean }) {
   return (
     <ChatStreamingContext.Provider value={streaming}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-        {content}
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[[rehypeKatex, { throwOnError: false, trust: false }]]}
+        components={markdownComponents}
+      >
+        {normalizeMathDelimiters(content)}
       </ReactMarkdown>
     </ChatStreamingContext.Provider>
   );

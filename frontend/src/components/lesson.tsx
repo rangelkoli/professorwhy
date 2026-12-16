@@ -34,6 +34,7 @@ import {
 
 import { BoardPlayer } from "@/components/board";
 import { DueLabel } from "@/components/due-label";
+import MathText from "@/components/math-text";
 import { preloadNoteEditor } from "@/components/project-notes";
 import { ProjectNotesDrawer } from "@/components/project-notes-drawer";
 import { SceneView } from "@/components/scene";
@@ -283,7 +284,7 @@ function Check({
             Question {q + 1} of {questions.length}
           </span>
           <p id={`check-${q}-q`} className="board-question text-pretty">
-            {question.question}
+            <MathText>{question.question}</MathText>
           </p>
           <div role="group" aria-labelledby={`check-${q}-q`} className="board-choices">
             {question.options.map((option, o) => {
@@ -302,7 +303,9 @@ function Check({
                   <span aria-hidden="true" className="board-choice-key">
                     {LETTERS[o]}
                   </span>
-                  <span className="board-choice-text">{option}</span>
+                  <span className="board-choice-text">
+                    <MathText>{option}</MathText>
+                  </span>
                   {(right || wrong) && (
                     <svg aria-hidden="true" viewBox="0 0 24 24" className="board-choice-mark">
                       <path pathLength={1} d={right ? TICK : CROSS} />
@@ -346,7 +349,7 @@ function Check({
                   <strong className={correct ? "marker-green" : "marker-red"}>
                     {correct ? "Right." : "Not quite."}
                   </strong>{" "}
-                  {question.explanation}
+                  <MathText>{question.explanation}</MathText>
                 </p>
               </Selectable>
             )}
@@ -400,13 +403,16 @@ function TeachBackFeedback({ result }: { result: TeachBackResult }) {
             >
               {TEACHBACK_STATUS[item.status]}
             </span>
-            <span className="text-pretty">{item.idea}</span>
+            <span className="text-pretty">
+              <MathText>{item.idea}</MathText>
+            </span>
           </li>
         ))}
       </ul>
       {result.followUp && (
         <p className="board-note mt-2">
-          <strong className="marker-blue">One thing to think about:</strong> {result.followUp}
+          <strong className="marker-blue">One thing to think about:</strong>{" "}
+          <MathText>{result.followUp}</MathText>
         </p>
       )}
     </div>
@@ -431,15 +437,21 @@ function PartBody({ part, index, current }: { part: LessonPart; index: number; c
       <div className="board-notes">
         <span className="board-number">{String(index + 1).padStart(2, "0")}</span>
         <Selectable id={id} part={part.prose}>
-          <p className="text-pretty">{part.prose}</p>
+          <p className="text-pretty">
+            <MathText>{part.prose}</MathText>
+          </p>
         </Selectable>
         {part.teachBack && (
           <div className="mt-5">
             <Selectable id={`${id}-teach`} part={part.teachBack} context={part.prose}>
-              <span className="block text-pretty">{part.teachBack}</span>
+              <span className="block text-pretty">
+                <MathText>{part.teachBack}</MathText>
+              </span>
             </Selectable>
             <label className="block">
-              <span className="sr-only">{part.teachBack}</span>
+              <span className="sr-only">
+                <MathText>{part.teachBack}</MathText>
+              </span>
               <textarea
                 rows={3}
                 value={value}
@@ -504,9 +516,13 @@ function AskCard({ ask }: { ask: Ask }) {
     <article aria-busy={ask.turns.some((turn) => !turn.done)}>
       {ask.turns.map((turn, index) => (
         <div key={index} className={index > 0 ? "mt-6" : undefined}>
-          <h2 className="board-question marker-blue">{turn.question}</h2>
+          <h2 className="board-question marker-blue">
+            <MathText>{turn.question}</MathText>
+          </h2>
           {turn.answer ? (
-            <p className="whitespace-pre-wrap text-pretty">{turn.answer}</p>
+            <p className="whitespace-pre-wrap text-pretty">
+              <MathText>{turn.answer}</MathText>
+            </p>
           ) : turn.error ? null : (
             <p className="board-waiting">Thinking…</p>
           )}
@@ -589,14 +605,21 @@ const LessonCard = memo(function LessonCard({ id, data }: NodeProps<CardNode>) {
         {kind === "header" ? (
           <header>
             <p className="board-eyebrow">Lesson</p>
-            <h1 className="board-question">{title}</h1>
-            {objective && <p className="board-note">{objective}</p>}
+            <h1 className="board-question">
+              <MathText>{title}</MathText>
+            </h1>
+            {objective && (
+              <p className="board-note">
+                <MathText>{objective}</MathText>
+              </p>
+            )}
             {misconception && (
               <p className="board-note">
                 <strong className="marker-red">
-                  At the end you&apos;ll explain {title} to a beginner who thinks
+                  At the end you&apos;ll explain <MathText>{title}</MathText> to a beginner who
+                  thinks
                 </strong>{" "}
-                {misconception.replace(/[.!?]+$/, "")}.
+                <MathText>{misconception.replace(/[.!?]+$/, "")}</MathText>.
               </p>
             )}
           </header>

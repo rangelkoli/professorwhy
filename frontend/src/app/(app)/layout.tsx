@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 
 import { SiteHeader } from "@/components/site-header";
 
+import "katex/dist/katex.min.css";
 import "./globals.css";
 
 export default function AppLayout({ children }: { children: ReactNode }) {

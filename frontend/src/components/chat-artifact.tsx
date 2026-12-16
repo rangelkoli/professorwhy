@@ -117,6 +117,7 @@ function Preview({ kind, code }: { kind: ArtifactKind; code: string }) {
 
 export function ArtifactBlock({ kind, code }: { kind: ArtifactKind; code: string }) {
   const streaming = useContext(ChatStreamingContext);
+  const scene = useMemo(() => (kind === "scene" ? parseSceneCode(code) : null), [kind, code]);
   const [view, setView] = useState<"preview" | "code">("preview");
   const [expanded, setExpanded] = useState(false);
   const label =
@@ -131,11 +132,11 @@ export function ArtifactBlock({ kind, code }: { kind: ArtifactKind; code: string
     return () => window.removeEventListener("keydown", onKey);
   }, [expanded]);
 
-  if (streaming) {
+  if (streaming && !(kind === "scene" && scene)) {
     return <PlainCode code={code} label={`${label} · preview when the reply finishes`} />;
   }
 
-  if (kind === "scene" && !parseSceneCode(code)) {
+  if (kind === "scene" && !scene) {
     return <PlainCode code={code} label="Diagram source" />;
   }
 
