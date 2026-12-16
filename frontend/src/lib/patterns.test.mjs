@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { BOARD_H, BOARD_W } from "./board.ts";
+import { BOARD_H, BOARD_W, visibleMarks } from "./board.ts";
 import { PATTERN_SCENES, VARIANT_SCENES } from "./pattern-fixtures.ts";
 import { compilePattern } from "./patterns.ts";
 import { isPatternScene, PATTERN_NAMES } from "./scene.ts";
@@ -614,8 +614,7 @@ test("quadrant items nudge apart and focus-only beats reveal their focus", () =>
   });
   const first = focusOnly.beats[0];
   assert.ok(first.write.some((a) => a.op === "box" && a.id === "c"));
-  assert.ok(first.focus.includes("c"));
-  assert.ok(first.focus.includes("b"));
+  assert.deepEqual(first.focus, ["c"]);
 
   const trace = compilePattern({
     title: "Pointer first",
@@ -741,4 +740,41 @@ test("quadrant nudging avoids corner titles", () => {
       assert.equal(boxesOverlap(box, titleRect), false);
     }
   }
+});
+
+test("focus on a flow item dims earlier items", () => {
+  const flow = compilePattern({
+    title: "Flow focus",
+    pattern: "flow",
+    data: { items: [{ id: "a", label: "A" }, { id: "b", label: "B" }, { id: "c", label: "C" }] },
+    beats: [
+      { say: "A.", reveal: ["a"], focus: ["a"] },
+      { say: "B.", reveal: ["b"], focus: ["b"] },
+      { say: "C.", reveal: ["c"], focus: ["c"] },
+    ],
+  });
+  assert.deepEqual(flow.beats[1].focus, ["b"]);
+  const marks = visibleMarks(flow.beats, 1, 1, false, []);
+  const a = marks.find((m) => m.action.id === "a");
+  const b = marks.find((m) => m.action.id === "b");
+  assert.equal(a.dimmed, true);
+  assert.equal(b.dimmed, false);
+});
+
+test("cause fan reveals prerequisites before its effect", () => {
+  const fan = compilePattern({
+    title: "Fan",
+    pattern: "cause",
+    variant: "fan",
+    data: {
+      trigger: { id: "t", label: "T" },
+      mechanism: [{ id: "m0", label: "M0" }, { id: "m1", label: "M1" }],
+      effect: { id: "e", label: "E" },
+    },
+    beats: [{ say: "The effect.", reveal: ["e"] }],
+  });
+  const ids = fan.beats[0].write.map((a) => a.id);
+  assert.ok(ids.indexOf("t") < ids.indexOf("e"));
+  assert.ok(ids.indexOf("m0") < ids.indexOf("e"));
+  assert.ok(ids.indexOf("m1") < ids.indexOf("e"));
 });

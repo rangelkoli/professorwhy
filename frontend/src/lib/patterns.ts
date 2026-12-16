@@ -25,6 +25,7 @@ type Layout = {
   order: string[];
   pointerFor?: (id: string) => Point;
   endpoints?: Record<string, string[]>;
+  edgeEndpoints?: Record<string, string[]>;
 };
 
 type LayoutFn = (data: PatternData, variant?: string) => Layout;
@@ -38,7 +39,10 @@ const fitLabel = (text: string, maxWidth: number, size = 12): string => {
 };
 
 const formatValue = (value: number): string => {
-  if (Math.abs(value) >= 10_000) return value.toExponential(1).replace("e+", "e");
+  const abs = Math.abs(value);
+  if (abs >= 10_000 || (abs > 0 && abs < 0.001)) {
+    return value.toExponential(1).replace("e+", "e").replace("e-0", "e-");
+  }
   return String(Number(value.toPrecision(3)));
 };
 
@@ -517,7 +521,7 @@ const cause: LayoutFn = (raw, variant = "chain") => {
     effectActions.push(...itemMark(effect, effectBox.at, effectBox.w, effectBox.h, 4));
     entries.push({ id: effect.id, actions: effectActions });
     order.push(effect.id);
-    return { entries, order };
+    return { entries, order, endpoints };
   }
 
   let prev: { item: PatternItem; at: Point; w: number; h: number } = { item: trigger, ...triggerBox };
@@ -818,7 +822,7 @@ const state: LayoutFn = (raw) => {
     transitions: { id: string; from: string; to: string; label?: string }[];
   };
   const n = states.length;
-  const w = 116;
+  const w = n >= 5 ? 104 : 116;
   const h = 46;
   const cx = BOARD_W / 2;
   const cy = BOARD_H / 2;
@@ -887,7 +891,7 @@ const state: LayoutFn = (raw) => {
         (other) => other.from === transition.to && other.to === transition.from,
       );
       const curved = hasReverse;
-      const bend = hasReverse ? 24 : undefined;
+      const bend = hasReverse ? 32 : undefined;
       const arrowLen = Math.hypot(ends.to[0] - ends.from[0], ends.to[1] - ends.from[1]);
       const ringDistance = Math.min(Math.abs(fi - ti), n - Math.abs(fi - ti));
       actions.push({
@@ -899,7 +903,11 @@ const state: LayoutFn = (raw) => {
         ...(bend !== undefined ? { bend } : {}),
         ...(transition.label
           ? {
-              label: fitLabel(transition.label, curved ? 110 : Math.max(14, arrowLen - 8), 11),
+              label: fitLabel(
+                transition.label,
+                curved ? Math.max(14, Math.min(110, arrowLen - 8)) : Math.max(14, arrowLen - 8),
+                11,
+              ),
               ...(curved
                 ? { labelAt: curveLabelAt(ends.from, ends.to, bend ?? 32) }
                 : n >= 3
@@ -913,7 +921,7 @@ const state: LayoutFn = (raw) => {
     order.push(transition.id);
   }
 
-  return { entries, order, endpoints };
+  return { entries, order, endpoints, edgeEndpoints: endpoints };
 };
 
 const network: LayoutFn = (raw) => {
@@ -960,7 +968,7 @@ const network: LayoutFn = (raw) => {
     const mid: Point = [(ends.from[0] + ends.to[0]) / 2, (ends.from[1] + ends.to[1]) / 2];
     let bend: number | undefined;
     if (reverse) {
-      bend = 24;
+      bend = 32;
     } else if (distance > 1) {
       const dx = ends.to[0] - ends.from[0];
       const dy = ends.to[1] - ends.from[1];
@@ -984,7 +992,11 @@ const network: LayoutFn = (raw) => {
           ...(bend !== undefined ? { bend } : {}),
           ...(link.label
             ? {
-                label: fitLabel(link.label, curved ? 90 : Math.max(14, arrowLen - 8), 11),
+                label: fitLabel(
+                link.label,
+                curved ? Math.max(14, Math.min(90, arrowLen - 8)) : Math.max(14, arrowLen - 8),
+                11,
+              ),
                 ...(curved
                   ? { labelAt: curveLabelAt(ends.from, ends.to, bend ?? 32) }
                   : n >= 3
@@ -998,7 +1010,7 @@ const network: LayoutFn = (raw) => {
     order.push(link.id);
   }
 
-  return { entries, order, endpoints };
+  return { entries, order, endpoints, edgeEndpoints: endpoints };
 };
 
 const quadrant: LayoutFn = (raw) => {
@@ -1191,7 +1203,17 @@ export function compilePattern(scene: PatternScene): BoardScene {
       revealed.add(id);
     }
 
-    let focus = addDeps((patternBeat.focus ?? []).filter((id) => byId.has(id)));
+    const directFocus = (ids: string[]): string[] => {
+      const out: string[] = [];
+      for (const id of ids) {
+        for (const dep of layout.edgeEndpoints?.[id] ?? []) {
+          if (byId.has(dep) && !out.includes(dep)) out.push(dep);
+        }
+        if (byId.has(id) && !out.includes(id)) out.push(id);
+      }
+      return out;
+    };
+    let focus = directFocus((patternBeat.focus ?? []).filter((id) => byId.has(id)));
     if (!focus.length) focus = orderedReveal;
 
     if (scene.pattern === "trace") {

@@ -102,8 +102,7 @@ function isAction(action: unknown): boolean {
         typeof a.text === "string" &&
         a.text.trim().length > 0 &&
         a.text.length <= 200 &&
-        isPoint(a.at) &&
-        isOptionalString(a.label)
+        isPoint(a.at)
       );
     case "stroke":
       return (
@@ -193,6 +192,13 @@ export function parseSceneCode(code: string): Scene | null {
     const parsed: unknown = JSON.parse(code);
     if (!parsed || typeof parsed !== "object") return null;
     const normalized = stripNulls(parsed) as Record<string, unknown>;
+    if (Array.isArray(normalized.beats)) {
+      normalized.beats = normalized.beats.map((beat) =>
+        beat && typeof beat === "object" && "hold" in beat
+          ? { ...(beat as Record<string, unknown>), hold: coerceNum((beat as Record<string, unknown>).hold) }
+          : beat,
+      );
+    }
     const scene = normalized as {
       root?: unknown;
       edges?: unknown;

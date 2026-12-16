@@ -216,6 +216,10 @@ test("parseSceneCode accepts explicit null optionals and drops them", () => {
   const parsedRaw = parseSceneCode(JSON.stringify(raw));
   assert.ok(parsedRaw);
   assert.equal("focus" in parsedRaw.beats[0], false);
+  const rawHold = { title: "Hold", beats: [{ say: "x", write: [{ op: "clear" }], hold: "1" }] };
+  const parsedHold = parseSceneCode(JSON.stringify(rawHold));
+  assert.ok(parsedHold);
+  assert.equal(parsedHold.beats[0].hold, 1);
   const bad = { title: "Bad", beats: [{ say: "x", write: [{ op: "icon", name: "cache", at: [30, 30], size: 6 }] }] };
   assert.equal(parseSceneCode(JSON.stringify(bad)), null);
 });

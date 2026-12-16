@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useAuth } from "@clerk/nextjs";
-import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from "lucide-react";
+import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw, SkipBack } from "lucide-react";
 import { cn } from "cn";
 
 import {
@@ -780,7 +780,7 @@ function Player({
           )}
         </button>
         <button type="button" className="board-player-button" aria-label="Replay from start" onClick={replay}>
-          <RotateCcw size={14} aria-hidden="true" />
+          <SkipBack size={14} aria-hidden="true" />
         </button>
         <button
           type="button"
