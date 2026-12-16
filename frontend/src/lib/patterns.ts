@@ -24,7 +24,7 @@ type Layout = {
   entries: Entry[];
   order: string[];
   pointerFor?: (id: string) => Point;
-  endpoints?: Record<string, [string, string]>;
+  endpoints?: Record<string, string[]>;
 };
 
 type LayoutFn = (data: PatternData, variant?: string) => Layout;
@@ -59,8 +59,7 @@ const curveLabelAt = (from: Point, to: Point, bend: number): Point => {
   return [q[0] + nx * sign * 12, q[1] + ny * sign * 12];
 };
 
-const straightLabelAt = (from: Point, to: Point, amount: number): Point => {
-  const t = 0.5;
+const straightLabelAt = (from: Point, to: Point, amount: number, t = 0.5): Point => {
   const p: Point = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
   const dx = to[0] - from[0];
   const dy = to[1] - from[1];
@@ -153,9 +152,11 @@ const flow: LayoutFn = (raw, variant = "horizontal") => {
     for (let i = 0; i < n; i++) positions.push([x0 + i * (size.w + gap), y]);
   }
 
+  const endpoints: Record<string, string[]> = {};
   items.forEach((item, i) => {
     const actions: BoardAction[] = [];
     if (i > 0) {
+      endpoints[item.id] = [items[i - 1].id];
       const ends = edge(
         markBox(items[i - 1], positions[i - 1], size.w, size.h),
         markBox(item, positions[i], size.w, size.h),
@@ -173,7 +174,7 @@ const flow: LayoutFn = (raw, variant = "horizontal") => {
     entries.push({ id: item.id, actions });
   });
 
-  return { entries, order: items.map((item) => item.id) };
+  return { entries, order: items.map((item) => item.id), endpoints };
 };
 
 const compare: LayoutFn = (raw, variant = "split") => {
@@ -250,9 +251,11 @@ const cycle: LayoutFn = (raw, variant = "ring") => {
         const angle = -Math.PI / 2 + (i * 2 * Math.PI) / n;
         return [cx + rx * Math.cos(angle) - w / 2, cy + ry * Math.sin(angle) - h / 2];
       });
+  const endpoints: Record<string, string[]> = {};
   const entries: Entry[] = items.map((item, i) => {
     const actions: BoardAction[] = [];
     if (i > 0) {
+      endpoints[item.id] = [items[i - 1].id];
       const ends = edge(
         markBox(items[i - 1], positions[i - 1], w, h),
         markBox(item, positions[i], w, h),
@@ -295,7 +298,7 @@ const cycle: LayoutFn = (raw, variant = "ring") => {
     }
     return { id: item.id, actions };
   });
-  return { entries, order: items.map((item) => item.id) };
+  return { entries, order: items.map((item) => item.id), endpoints };
 };
 
 const trace: LayoutFn = (raw, variant = "array") => {
@@ -476,16 +479,18 @@ const cause: LayoutFn = (raw, variant = "chain") => {
   const triggerBox = { at: [22, 148] as Point, w: 136, h: 60 };
   const effectBox = { at: [352, 148] as Point, w: 146, h: 60 };
   const mech = mechanism.map((item, i) => {
-    const total = mechanism.length * 46 + (mechanism.length - 1) * 18;
-    const y = 178 - total / 2 + i * 64;
+    const total = mechanism.length * 46 + (mechanism.length - 1) * 24;
+    const y = 178 - total / 2 + i * 70;
     return { item, at: [192, y] as Point, w: 136, h: 46 };
   });
+  const endpoints: Record<string, string[]> = {};
 
   entries.push({ id: trigger.id, actions: itemMark(trigger, triggerBox.at, triggerBox.w, triggerBox.h, 1) });
   order.push(trigger.id);
 
   if (variant === "fan") {
     for (const slot of mech) {
+      endpoints[slot.item.id] = [trigger.id];
       const ends = edge(
         markBox(trigger, triggerBox.at, triggerBox.w, triggerBox.h),
         markBox(slot.item, slot.at, slot.w, slot.h),
@@ -501,6 +506,7 @@ const cause: LayoutFn = (raw, variant = "chain") => {
     }
     const effectActions: BoardAction[] = [];
     const sources = mech.length ? mech : [{ item: trigger, ...triggerBox }];
+    endpoints[effect.id] = mech.length ? mech.map((m) => m.item.id) : [trigger.id];
     for (const source of sources) {
       const ends = edge(
         markBox(source.item, source.at, source.w, source.h),
@@ -516,6 +522,7 @@ const cause: LayoutFn = (raw, variant = "chain") => {
 
   let prev: { item: PatternItem; at: Point; w: number; h: number } = { item: trigger, ...triggerBox };
   mech.forEach((slot) => {
+    endpoints[slot.item.id] = [prev.item.id];
     const ends = edge(
       markBox(prev.item, prev.at, prev.w, prev.h),
       markBox(slot.item, slot.at, slot.w, slot.h),
@@ -535,6 +542,7 @@ const cause: LayoutFn = (raw, variant = "chain") => {
     markBox(prev.item, prev.at, prev.w, prev.h),
     markBox(effect, effectBox.at, effectBox.w, effectBox.h),
   );
+  endpoints[effect.id] = [prev.item.id];
   entries.push({
     id: effect.id,
     actions: [
@@ -544,7 +552,7 @@ const cause: LayoutFn = (raw, variant = "chain") => {
   });
   order.push(effect.id);
 
-  return { entries, order };
+  return { entries, order, endpoints };
 };
 
 const plot: LayoutFn = (raw, variant) => {
@@ -718,9 +726,11 @@ const hierarchy: LayoutFn = (raw, variant = "tree") => {
     nodes.forEach((node, i) => placed.set(node.id, { at: [x0 + i * (w + gap), yFor(level)], w }));
   });
 
+  const endpoints: Record<string, string[]> = {};
   const visit = (node: PatternTreeItem, parent?: PatternTreeItem) => {
     const slot = placed.get(node.id)!;
     const actions: BoardAction[] = [];
+    if (parent) endpoints[node.id] = [parent.id];
     if (parent) {
       const parentSlot = placed.get(parent.id)!;
       if (columns) {
@@ -752,7 +762,7 @@ const hierarchy: LayoutFn = (raw, variant = "tree") => {
   };
   visit(root);
 
-  return { entries, order };
+  return { entries, order, endpoints };
 };
 
 const timeline: LayoutFn = (raw, variant = "horizontal") => {
@@ -829,7 +839,7 @@ const state: LayoutFn = (raw) => {
   const order = states.map((item) => item.id);
   const indexOf = (id: string) => states.findIndex((s) => s.id === id);
 
-  const endpoints: Record<string, [string, string]> = {};
+  const endpoints: Record<string, string[]> = {};
   for (const transition of transitions) {
     endpoints[transition.id] = [transition.from, transition.to];
     const fi = indexOf(transition.from);
@@ -841,23 +851,29 @@ const state: LayoutFn = (raw) => {
     const actions: BoardAction[] = [];
     if (transition.from === transition.to) {
       const center = centerOf(fromPos, w, h);
-      const top = fromPos[1];
+      const below = center[1] > BOARD_H / 2;
+      const edgeY = below ? fromPos[1] + h : fromPos[1];
+      const archY = below ? edgeY + 30 : edgeY - 30;
       actions.push({
         op: "stroke",
         points: [
-          [center[0] - 18, top],
-          [center[0] - 28, top - 30],
-          [center[0] + 28, top - 30],
-          [center[0] + 18, top],
+          [center[0] - 18, edgeY],
+          [center[0] - 28, archY],
+          [center[0] + 28, archY],
+          [center[0] + 18, edgeY],
         ],
         arrow: true,
         tone,
       });
       if (transition.label) {
+        const label = fitLabel(transition.label, 110, 11);
         actions.push({
           op: "text",
-          text: fitLabel(transition.label, 110, 11),
-          at: [centeredText(fitLabel(transition.label, 110, 11), center[0], 12), Math.max(4, top - 48)],
+          text: label,
+          at: [
+            centeredText(label, center[0], 12),
+            below ? Math.min(BOARD_H - 16, edgeY + 34) : Math.max(4, edgeY - 48),
+          ],
           small: true,
           tone: "muted",
         });
@@ -873,6 +889,7 @@ const state: LayoutFn = (raw) => {
       const curved = hasReverse;
       const bend = hasReverse ? 24 : undefined;
       const arrowLen = Math.hypot(ends.to[0] - ends.from[0], ends.to[1] - ends.from[1]);
+      const ringDistance = Math.min(Math.abs(fi - ti), n - Math.abs(fi - ti));
       actions.push({
         op: "arrow",
         from: ends.from,
@@ -886,7 +903,7 @@ const state: LayoutFn = (raw) => {
               ...(curved
                 ? { labelAt: curveLabelAt(ends.from, ends.to, bend ?? 32) }
                 : n >= 3
-                  ? { labelAt: straightLabelAt(ends.from, ends.to, 8) }
+                  ? { labelAt: straightLabelAt(ends.from, ends.to, 8, ringDistance > 1 ? 0.3 : 0.5) }
                   : {}),
             }
           : {}),
@@ -928,7 +945,7 @@ const network: LayoutFn = (raw) => {
   const order = nodes.map((item) => item.id);
   const indexOf = (id: string) => nodes.findIndex((node) => node.id === id);
 
-  const endpoints: Record<string, [string, string]> = {};
+  const endpoints: Record<string, string[]> = {};
   for (const link of edges) {
     endpoints[link.id] = [link.from, link.to];
     const fi = indexOf(link.from);
@@ -1013,6 +1030,18 @@ const quadrant: LayoutFn = (raw) => {
   const boxW = items.length >= 4 ? 84 : 100;
   const boxH = items.length >= 4 ? 30 : 36;
   const placed: { x: number; y: number; w: number; h: number }[] = [];
+  if (quadrants) {
+    const spots: Point[] = [
+      [44, 34],
+      [392, 34],
+      [44, 322],
+      [392, 322],
+    ];
+    quadrants.forEach((label, i) => {
+      const fitted = fitLabel(label, 118, 12);
+      placed.push({ x: spots[i][0], y: spots[i][1], w: textWidth(fitted, 12), h: 12 });
+    });
+  }
   const hits = (x: number, y: number) =>
     placed.some((r) => x < r.x + r.w + 2 && x + boxW + 2 > r.x && y < r.y + r.h + 2 && y + boxH + 2 > r.y);
   const clampX = (x: number) => Math.max(26, Math.min(494 - boxW, x));
@@ -1163,7 +1192,7 @@ export function compilePattern(scene: PatternScene): BoardScene {
     }
 
     let focus = addDeps((patternBeat.focus ?? []).filter((id) => byId.has(id)));
-    if (!focus.length) focus = reveal;
+    if (!focus.length) focus = orderedReveal;
 
     if (scene.pattern === "trace") {
       const cell =
@@ -1222,9 +1251,9 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const isShortId = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(value);
 const isLabel = (value: unknown): value is string =>
-  typeof value === "string" && value.trim().length > 0 && value.length <= 24;
+  typeof value === "string" && value.trim().length > 0 && [...value].length <= 24;
 const isNote = (value: unknown): value is string =>
-  typeof value === "string" && value.trim().length > 0 && value.length <= 40;
+  typeof value === "string" && value.trim().length > 0 && [...value].length <= 40;
 const isTone = (value: unknown) =>
   value === "muted" || value === 1 || value === 2 || value === 3 || value === 4 || value === 5;
 const isFiniteNum = (value: unknown): value is number =>

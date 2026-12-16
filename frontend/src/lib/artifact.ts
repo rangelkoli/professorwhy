@@ -100,6 +100,7 @@ function isAction(action: unknown): boolean {
     case "text":
       return (
         typeof a.text === "string" &&
+        a.text.trim().length > 0 &&
         a.text.length <= 200 &&
         isPoint(a.at) &&
         isOptionalString(a.label)
@@ -229,6 +230,7 @@ export function parseSceneCode(code: string): Scene | null {
       }
       return cleaned as unknown as Scene;
     }
+    if (typeof scene.pattern === "string") return null;
     if (scene.data !== undefined || scene.variant !== undefined) return null;
     if (Array.isArray(scene.beats)) {
       if (scene.beats.length === 0 || scene.beats.length > 8 || !scene.beats.every(isBeat)) return null;

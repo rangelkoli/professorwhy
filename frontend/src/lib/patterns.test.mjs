@@ -134,18 +134,19 @@ const items = (n, extra = {}) =>
 const beatsFor = (n) => Array.from({ length: n }, (_, i) => ({ say: `Step ${i}.`, reveal: [`i${i}`], focus: [`i${i}`] }));
 
 test("max-size scenes stay inside the board and do not overlap boxes", () => {
-  const treeLeaves = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ id: `n${i}`, label: `N${i}` }));
+  const treeLeaves = [0, 1, 2, 3, 4, 5].map((i) => ({ id: `n${i}`, label: `N${i}` }));
   const hierarchyData = {
     root: {
       id: "root",
       label: "Root",
       children: [
-        { id: "a", label: "A", children: treeLeaves.slice(0, 4) },
-        { id: "b", label: "B", children: treeLeaves.slice(4, 8) },
-        { id: "c", label: "C", children: [treeLeaves[8]] },
+        { id: "a", label: "A", children: treeLeaves.slice(0, 3) },
+        { id: "b", label: "B", children: treeLeaves.slice(3, 5) },
+        { id: "c", label: "C", children: [treeLeaves[5]] },
       ],
     },
   };
+  const treeReveal = ["root", "a", "b", "c", ...treeLeaves.map((leaf) => leaf.id)];
   const cases = [
     stressScene("flow", { items: items(6, { note: "short note" }) }, "vertical", beatsFor(6)),
     stressScene("flow", { items: items(6) }, "snake", beatsFor(6)),
@@ -156,8 +157,8 @@ test("max-size scenes stay inside the board and do not overlap boxes", () => {
     stressScene("trace", { items: items(8), pointerLabel: "i" }, "array", beatsFor(8)),
     stressScene("trace", { items: items(8), pointerLabel: "i" }, "stack", beatsFor(8)),
     stressScene("trace", { items: items(8), pointerLabel: "i" }, "matrix", beatsFor(8)),
-    stressScene("hierarchy", { root: hierarchyData }, "tree", [{ say: "All.", reveal: ["root", "a", "b", "c"] }]),
-    stressScene("hierarchy", { root: hierarchyData }, "columns", [{ say: "All.", reveal: ["root", "a", "b", "c"] }]),
+    stressScene("hierarchy", hierarchyData, "tree", [{ say: "All.", reveal: treeReveal }]),
+    stressScene("hierarchy", hierarchyData, "columns", [{ say: "All.", reveal: treeReveal }]),
     stressScene(
       "compare",
       { left: { title: "L", items: items(4, { note: "short note" }) }, right: { title: "R", items: items(4, { note: "short note" }) } },
@@ -613,7 +614,8 @@ test("quadrant items nudge apart and focus-only beats reveal their focus", () =>
   });
   const first = focusOnly.beats[0];
   assert.ok(first.write.some((a) => a.op === "box" && a.id === "c"));
-  assert.deepEqual(first.focus, ["c"]);
+  assert.ok(first.focus.includes("c"));
+  assert.ok(first.focus.includes("b"));
 
   const trace = compilePattern({
     title: "Pointer first",
@@ -659,4 +661,84 @@ test("revealing a transition also reveals its endpoints, and short arrows stay l
   });
   const cycleArrows = actionsOf(cycle).filter((a) => a.op === "arrow");
   assert.ok(cycleArrows.every((a) => Math.hypot(a.to[0] - a.from[0], a.to[1] - a.from[1]) >= 18));
+});
+
+test("lower-half state self-loops arch below the box and crossing labels separate", () => {
+  const state = compilePattern({
+    title: "Loop lower",
+    pattern: "state",
+    data: {
+      states: [
+        { id: "idle", label: "Idle" },
+        { id: "loading", label: "Loading" },
+        { id: "done", label: "Done" },
+      ],
+      transitions: [
+        { id: "t0", from: "idle", to: "loading" },
+        { id: "t1", from: "loading", to: "done" },
+        { id: "retry", from: "loading", to: "loading", label: "retry" },
+      ],
+    },
+    beats: [{ say: "All.", reveal: ["idle", "loading", "done", "t0", "t1", "retry"] }],
+  });
+  const loadingBox = actionsOf(state).find((a) => a.op === "box" && a.id === "loading");
+  const loop = actionsOf(state).find((a) => a.op === "stroke" && a.id === "retry");
+  assert.ok(loop.points.every((p) => p[1] >= loadingBox.at[1] + loadingBox.h - 1));
+
+  const cross = compilePattern({
+    title: "Cross",
+    pattern: "state",
+    data: {
+      states: Array.from({ length: 4 }, (_, i) => ({ id: `s${i}`, label: `S${i}` })),
+      transitions: [
+        { id: "d1", from: "s0", to: "s2", label: "diag one" },
+        { id: "d2", from: "s1", to: "s3", label: "diag two" },
+      ],
+    },
+    beats: [{ say: "All.", reveal: ["s0", "s1", "s2", "s3", "d1", "d2"] }],
+  });
+  const diag = actionsOf(cross).filter((a) => a.op === "arrow" && a.labelAt);
+  assert.equal(diag.length, 2);
+  assert.ok(Math.hypot(diag[0].labelAt[0] - diag[1].labelAt[0], diag[0].labelAt[1] - diag[1].labelAt[1]) > 20);
+});
+
+test("revealing a transition with no focus focuses its endpoints too", () => {
+  const compiled = compilePattern({
+    title: "No focus",
+    pattern: "state",
+    data: {
+      states: [{ id: "a", label: "A" }, { id: "b", label: "B" }],
+      transitions: [{ id: "t0", from: "a", to: "b", label: "go" }],
+    },
+    beats: [{ say: "The arrow.", reveal: ["t0"] }],
+  });
+  const focus = compiled.beats[0].focus;
+  assert.ok(focus.includes("a") && focus.includes("b") && focus.includes("t0"));
+});
+
+test("quadrant nudging avoids corner titles", () => {
+  const compiled = compilePattern({
+    title: "Quadrant titles",
+    pattern: "quadrant",
+    data: {
+      xLabel: "X",
+      yLabel: "Y",
+      quadrants: ["Slow and costly", "Fast and costly", "Slow and cheap", "Fast and cheap"],
+      items: [
+        { id: "a", label: "A", x: 15, y: 92 },
+        { id: "b", label: "B", x: 22, y: 94 },
+        { id: "c", label: "C", x: 12, y: 88 },
+      ],
+    },
+    beats: [{ say: "All.", reveal: ["a", "b", "c"] }],
+  });
+  const boxes = actionsOf(compiled).filter((a) => a.op === "box");
+  const titles = actionsOf(compiled).filter((a) => a.op === "text" && a.small && a.tone === "muted" && a.y !== undefined);
+  for (const box of boxes) {
+    assert.ok(box.at[1] >= 26);
+    for (const title of titles) {
+      const titleRect = { x: title.at[0], y: title.at[1], w: title.text.length * 12 * 0.58, h: 12 };
+      assert.equal(boxesOverlap(box, titleRect), false);
+    }
+  }
 });

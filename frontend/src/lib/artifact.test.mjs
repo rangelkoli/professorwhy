@@ -219,3 +219,14 @@ test("parseSceneCode accepts explicit null optionals and drops them", () => {
   const bad = { title: "Bad", beats: [{ say: "x", write: [{ op: "icon", name: "cache", at: [30, 30], size: 6 }] }] };
   assert.equal(parseSceneCode(JSON.stringify(bad)), null);
 });
+
+test("parseSceneCode rejects unknown pattern names and empty raw text", () => {
+  const unknown = {
+    title: "Unknown",
+    pattern: "unknown",
+    beats: [{ say: "x", write: [{ op: "clear" }] }],
+  };
+  assert.equal(parseSceneCode(JSON.stringify(unknown)), null);
+  const emptyText = { title: "Empty", beats: [{ say: "x", write: [{ op: "text", text: "  ", at: [10, 10] }] }] };
+  assert.equal(parseSceneCode(JSON.stringify(emptyText)), null);
+});
