@@ -65,6 +65,8 @@ async def main_():
     transport = httpx.ASGITransport(app=main.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://bench", timeout=60) as client:
         project, topic = await pick(client)
+        # A long-lived server has its pool filled; let background connects finish before timing.
+        await asyncio.sleep(2)
         p, t = project["id"], topic["id"]
         stream_body = {
             "project_id": int(p),
@@ -86,7 +88,9 @@ async def main_():
         report = {}
         global checkouts
         for name, call in cases.items():
-            await call()
+            # psycopg prepares a statement on each pooled connection after five uses; time the steady state.
+            for _ in range(40):
+                await call()
             times, sizes, counts = [], [], []
             for _ in range(runs):
                 checkouts = 0

@@ -8,8 +8,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { loadProjects } from "@/lib/projects";
 
 export async function AppShell({ children }: { children: ReactNode }) {
-  const projects = loadProjects().catch(() => []);
-  const preferences = await cookies();
+  const [preferences, projects] = await Promise.all([cookies(), loadProjects().catch(() => [])]);
   const savedWidth = Number(preferences.get("sidebar_width")?.value);
 
   return (
