@@ -37,15 +37,22 @@ import { Button } from "@/components/ui/button";
 import {
   completeTopic,
   draftLessonStream,
+  gradeTeachBack,
+  saveCheckAttempt,
   draftSectionIndex,
   hasCards,
   sectionsOf,
   suggestions,
+  type Confidence,
+  type AskCard,
   type Lesson,
   type LessonDraft,
   type LessonPart,
   type LessonSection,
+  type LessonSpeed,
   type LessonTopic,
+  type TeachBackIdea,
+  type TeachBackResult,
 } from "@/lib/lessons";
 import type { Depth } from "@/lib/probe";
 
@@ -66,7 +73,13 @@ export type Ask = {
   done: boolean;
   error?: string;
   section?: number;
+  card?: AskCard;
+  explain?: boolean;
+  prose?: string;
 };
+
+/** What the ask endpoint needs to know about the card the learner is on. */
+export type AskContext = { card: AskCard; prose?: string };
 
 // The lesson as a chain of cards: the header, one per part, then the quiz, then whatever was asked.
 // `position` is the index the learner has reached; cards past it are not on the board yet.
@@ -97,23 +110,40 @@ const cardId = (index: number) => `card-${index}`;
 // only unmeasured card is always the newest one, at the end of the chain.
 function estimate(card: Card, lesson: LessonSection) {
   if (card.kind === "header") return 340;
-  if (card.kind === "check") return 380 + 240 * lesson.check.length;
+  if (card.kind === "check") return 380 + 300 * lesson.check.length;
   if (card.kind === "ask") return 240;
   const part = lesson.parts[card.index];
   return 120 + (part.scene ? 300 : 0) + (part.teachBack ? 130 : 0);
 }
 
+/** A check answer counts once the learner says how sure they are. */
+type Answer = { choice: number; confidence?: Confidence };
+
+const CONFIDENCE: { value: Confidence; label: string }[] = [
+  { value: "guessing", label: "Guessing" },
+  { value: "fairly_sure", label: "Fairly sure" },
+  { value: "certain", label: "Certain" },
+];
+
 /** What the cards need to know about asking: the pick, and how to change it or ask about it. */
+type TeachBackState = { loading: boolean; error?: string; result?: TeachBackResult };
+
 type Stage = {
   selection: Selection | null;
   onSelect?: (selection: Selection | null) => void;
   onAsk?: (question: string) => void;
+  onExplain?: (ask: Ask) => void;
   asks: Ask[];
   section: number;
-  picked: Record<number, number>;
+  picked: Record<number, Answer>;
   onPick: (question: number, option: number) => void;
+  onCommit: (question: number, choice: number, confidence: Confidence) => void;
   teachBack: Record<number, string>;
   onTeachBack: (part: number, value: string) => void;
+  teachBackGrades: Record<number, TeachBackState>;
+  onTeachBackSubmit: (part: number) => void;
+  peeked: boolean;
+  onPeek: (peeked: boolean) => void;
 };
 
 const StageContext = createContext<Stage>({
@@ -122,8 +152,13 @@ const StageContext = createContext<Stage>({
   section: 0,
   picked: {},
   onPick: () => {},
+  onCommit: () => {},
   teachBack: {},
   onTeachBack: () => {},
+  teachBackGrades: {},
+  onTeachBackSubmit: () => {},
+  peeked: false,
+  onPeek: () => {},
 });
 
 // Drawn in a stretched 100 by 100 box, so it needs no measuring. The loop a marker draws around the
@@ -176,7 +211,7 @@ const CROSS = "M 4.5 4 C 9 9, 15 15, 20 20.5 M 19.5 4 C 14 9.5, 9.5 15, 4 20";
 const ARROW = "M 2 8 C 8 7, 14 9, 20 8 M 14.5 3 C 16.5 5, 18.5 6.5, 20 8 C 18.5 9.5, 16.5 11, 14.5 13";
 
 function Check({ questions, next }: { questions: LessonSection["check"]; next: string[] }) {
-  const { onAsk, section, picked, onPick } = useContext(StageContext);
+  const { onAsk, section, picked, onPick, onCommit } = useContext(StageContext);
 
   return (
     <section aria-labelledby="check-heading">
@@ -184,12 +219,13 @@ function Check({ questions, next }: { questions: LessonSection["check"]; next: s
         Check yourself
       </h2>
       <p className="board-note text-[15px] opacity-70">
-        Not a gate. A wrong answer just shows what to reread.
+        Not a gate. Pick an answer, then say how sure you are.
       </p>
       <ol className="board-quiz">
         {questions.map((question, q) => {
-          const choice = picked[q];
-          const answered = choice !== undefined;
+          const choice = picked[q]?.choice;
+          const confidence = picked[q]?.confidence;
+          const answered = confidence !== undefined;
           const correct = choice === question.answer;
           return (
             <li key={q}>
@@ -227,6 +263,23 @@ function Check({ questions, next }: { questions: LessonSection["check"]; next: s
                   );
                 })}
               </div>
+              {choice !== undefined && (
+                <div role="group" aria-label="How sure are you?" className="board-confidence">
+                  <span className="board-confidence-label">How sure are you?</span>
+                  {CONFIDENCE.map(({ value, label }) => (
+                    <button
+                      key={value}
+                      type="button"
+                      disabled={answered}
+                      aria-pressed={value === confidence}
+                      onClick={() => onCommit(q, choice, value)}
+                      className="board-choice"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
               <div aria-live="polite">
                 {answered && (
                   <Selectable
@@ -235,6 +288,11 @@ function Check({ questions, next }: { questions: LessonSection["check"]; next: s
                     context={question.question}
                   >
                     <p className={`board-note board-verdict ${correct ? "is-right" : "is-wrong"}`}>
+                      {!correct && confidence === "certain" && (
+                        <>
+                          <strong>You were sure, so this one&rsquo;s worth a second look.</strong>{" "}
+                        </>
+                      )}
                       <strong className={correct ? "marker-green" : "marker-red"}>
                         {correct ? "Right." : "Not quite."}
                       </strong>{" "}
@@ -270,9 +328,56 @@ function Check({ questions, next }: { questions: LessonSection["check"]; next: s
   );
 }
 
+const TEACHBACK_STATUS: Record<TeachBackIdea["status"], string> = {
+  present: "Present",
+  missing: "Missing",
+  contradicted: "Contradicted",
+};
+
+function TeachBackFeedback({ result }: { result: TeachBackResult }) {
+  return (
+    <div role="status" aria-live="polite" className="mt-3">
+      <p className="board-note">
+        <strong className={result.score === 100 ? "marker-green" : "marker-red"}>
+          Score: {result.score}%
+        </strong>
+      </p>
+      <ul className="mt-1 space-y-1 text-sm">
+        {result.ideas.map((item, index) => (
+          <li key={index} className="flex gap-2">
+            <span
+              className={`shrink-0 font-medium ${
+                item.status === "present" ? "marker-green" : "marker-red"
+              }`}
+            >
+              {TEACHBACK_STATUS[item.status]}
+            </span>
+            <span className="text-pretty">{item.idea}</span>
+          </li>
+        ))}
+      </ul>
+      {result.followUp && (
+        <p className="board-note mt-2">
+          <strong className="marker-blue">One thing to think about:</strong> {result.followUp}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function PartBody({ part, index, current }: { part: LessonPart; index: number; current: boolean }) {
-  const { section, teachBack, onTeachBack } = useContext(StageContext);
+  const {
+    section,
+    teachBack,
+    onTeachBack,
+    teachBackGrades,
+    onTeachBackSubmit,
+    peeked,
+    onPeek,
+  } = useContext(StageContext);
   const id = `part-${section}-${index}`;
+  const grade = teachBackGrades[index];
+  const value = teachBack[index] ?? "";
   return (
     <div className={`board-row ${part.scene ? "has-drawing" : ""}`}>
       <div className="board-notes">
@@ -285,17 +390,42 @@ function PartBody({ part, index, current }: { part: LessonPart; index: number; c
             <Selectable id={`${id}-teach`} part={part.teachBack} context={part.prose}>
               <span className="block text-pretty">{part.teachBack}</span>
             </Selectable>
-            {/* ponytail: practice only, not saved; persist it when lessons track teach-backs. */}
             <label className="block">
               <span className="sr-only">{part.teachBack}</span>
               <textarea
                 rows={3}
-                value={teachBack[index] ?? ""}
+                value={value}
                 onChange={(event) => onTeachBack(index, event.target.value)}
                 placeholder="Write it in your own words."
                 className="board-input mt-2"
               />
             </label>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                disabled={!value.trim() || grade?.loading}
+                onClick={() => onTeachBackSubmit(index)}
+              >
+                {grade?.loading ? "Grading…" : "Check explanation"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-pressed={peeked}
+                title={peeked ? "Hide earlier cards" : "Show earlier cards"}
+                onClick={() => onPeek(!peeked)}
+              >
+                Peek
+              </Button>
+            </div>
+            {grade?.error && (
+              <p role="alert" className="board-note marker-red mt-2">
+                {grade.error}
+              </p>
+            )}
+            {grade?.result && <TeachBackFeedback result={grade.result} />}
           </div>
         )}
       </div>
@@ -309,6 +439,9 @@ function PartBody({ part, index, current }: { part: LessonPart; index: number; c
 }
 
 function AskCard({ ask }: { ask: Ask }) {
+  const { onExplain } = useContext(StageContext);
+  const canExplain =
+    Boolean(onExplain) && ask.card !== undefined && ask.card !== "instruction" && ask.done && !ask.error && !ask.explain;
   return (
     <article aria-busy={!ask.done}>
       <h2 className="board-question marker-blue">{ask.question}</h2>
@@ -318,6 +451,11 @@ function AskCard({ ask }: { ask: Ask }) {
         <p className="board-waiting">Thinking…</p>
       )}
       {ask.error && <p className="board-note marker-red">{ask.error}</p>}
+      {canExplain && (
+        <Button variant="outline" size="sm" className="mt-4" onClick={() => onExplain?.(ask)}>
+          Just explain it
+        </Button>
+      )}
     </article>
   );
 }
@@ -382,8 +520,10 @@ const LessonCard = memo(function LessonCard({ id, data }: NodeProps<CardNode>) {
             {lesson.objective && <p className="board-note">{lesson.objective}</p>}
             {lesson.misconception && (
               <p className="board-note">
-                <strong className="marker-red">The trap this lesson removes.</strong>{" "}
-                {lesson.misconception}
+                <strong className="marker-red">
+                  At the end you&apos;ll explain {title} to a beginner who thinks
+                </strong>{" "}
+                {lesson.misconception.replace(/[.!?]+$/, "")}.
               </p>
             )}
           </header>
@@ -778,7 +918,9 @@ export function LessonView({
   selection = null,
   onSelect,
   onAsk,
+  onExplain,
   onSectionChange,
+  onContextChange,
   asks = [],
 }: {
   projectId: string;
@@ -790,7 +932,9 @@ export function LessonView({
   selection?: Selection | null;
   onSelect?: (selection: Selection | null) => void;
   onAsk?: (question: string) => void;
+  onExplain?: (ask: Ask) => void;
   onSectionChange?: (section: number) => void;
+  onContextChange?: (context: AskContext) => void;
   asks?: Ask[];
 }) {
   const { getToken } = useAuth();
@@ -801,8 +945,15 @@ export function LessonView({
   const [attempt, setAttempt] = useState(0);
   const [position, setPosition] = useState(0);
   const [sublesson, setSublesson] = useState(0);
-  const [picked, setPicked] = useState<Record<number, Record<number, number>>>({});
+  const [picked, setPicked] = useState<Record<number, Record<number, Answer>>>({});
   const [teachBack, setTeachBack] = useState<Record<number, Record<number, string>>>({});
+  const [teachBackGrades, setTeachBackGrades] = useState<
+    Record<number, Record<number, TeachBackState>>
+  >({});
+  const [peeked, setPeeked] = useState(false);
+  const everPeeked = useRef(false);
+  const teachBackText = useRef<Record<number, Record<number, string>>>({});
+  const [speed, setSpeed] = useState<LessonSpeed | null>(null);
   const [navigated, setNavigated] = useState(false);
   const navigatedRef = useRef(false);
   const markNavigated = useCallback(() => {
@@ -830,6 +981,11 @@ export function LessonView({
     setSublesson(0);
     setPicked({});
     setTeachBack({});
+    setTeachBackGrades({});
+    setPeeked(false);
+    everPeeked.current = false;
+    teachBackText.current = {};
+    setSpeed(null);
 
     const controller = new AbortController();
     (async () => {
@@ -856,7 +1012,15 @@ export function LessonView({
                 setPosition(0);
                 setPicked({});
                 setTeachBack({});
+                setTeachBackGrades({});
+                setPeeked(false);
+                everPeeked.current = false;
+                teachBackText.current = {};
+                setSpeed(null);
               }
+            },
+            onSpeed: (next) => {
+              if (started.current === run) setSpeed(next);
             },
             onDone: (lesson) => {
               if (started.current !== run) return;
@@ -942,6 +1106,11 @@ export function LessonView({
     onSectionChange?.(sectionIndex);
   }, [onSectionChange, sectionIndex]);
 
+  useEffect(() => {
+    setPeeked(false);
+    everPeeked.current = false;
+  }, [sectionIndex, projectId, topicId]);
+
   const followDraft = writing && sectionIndex === draftIndex && !(deep && navigated);
   useEffect(() => {
     if (!followDraft && !asking) return;
@@ -999,17 +1168,87 @@ export function LessonView({
     (question: number, option: number) =>
       setPicked((prev) => ({
         ...prev,
-        [sectionIndex]: { ...prev[sectionIndex], [question]: option },
+        [sectionIndex]: { ...prev[sectionIndex], [question]: { choice: option } },
       })),
     [sectionIndex],
   );
+  const commit = useCallback(
+    (question: number, choice: number, confidence: Confidence) => {
+      setPicked((prev) => ({
+        ...prev,
+        [sectionIndex]: { ...prev[sectionIndex], [question]: { choice, confidence } },
+      }));
+      void (async () => {
+        const token = await getToken();
+        if (!token) throw new Error("Sign in to save this answer");
+        await saveCheckAttempt(token, projectId, topicId, {
+          section: sectionIndex,
+          question,
+          choice,
+          confidence,
+        });
+      })().catch((error) => console.warn(error));
+    },
+    [getToken, projectId, topicId, sectionIndex],
+  );
   const writeTeachBack = useCallback(
-    (part: number, value: string) =>
+    (part: number, value: string) => {
+      teachBackText.current = {
+        ...teachBackText.current,
+        [sectionIndex]: { ...teachBackText.current[sectionIndex], [part]: value },
+      };
       setTeachBack((prev) => ({
         ...prev,
         [sectionIndex]: { ...prev[sectionIndex], [part]: value },
-      })),
+      }));
+      setTeachBackGrades((prev) => {
+        const sectionGrades = prev[sectionIndex];
+        if (!sectionGrades || !(part in sectionGrades)) return prev;
+        const next = { ...sectionGrades };
+        delete next[part];
+        return { ...prev, [sectionIndex]: next };
+      });
+    },
     [sectionIndex],
+  );
+  const submitTeachBack = useCallback(
+    async (part: number) => {
+      const text = (teachBackText.current[sectionIndex]?.[part] ?? "").trim();
+      if (!text) return;
+      setTeachBackGrades((prev) => ({
+        ...prev,
+        [sectionIndex]: { ...prev[sectionIndex], [part]: { loading: true } },
+      }));
+      try {
+        const token = await getToken();
+        if (!token) throw new Error("Sign in to grade this explanation");
+        const result = await gradeTeachBack(token, {
+          project_id: projectId,
+          topic_id: topicId,
+          section: sectionIndex,
+          text,
+          peeked: everPeeked.current,
+        });
+        if ((teachBackText.current[sectionIndex]?.[part] ?? "").trim() !== text) return;
+        setTeachBackGrades((prev) => ({
+          ...prev,
+          [sectionIndex]: { ...prev[sectionIndex], [part]: { loading: false, result } },
+        }));
+      } catch (error) {
+        if ((teachBackText.current[sectionIndex]?.[part] ?? "").trim() !== text) return;
+        setTeachBackGrades((prev) => ({
+          ...prev,
+          [sectionIndex]: {
+            ...prev[sectionIndex],
+            [part]: {
+              loading: false,
+              error: error instanceof Error ? error.message : "Could not grade this explanation",
+            },
+          },
+        }));
+      }
+    },
+    [sectionIndex, getToken, projectId, topicId],
   );
 
   useEffect(() => {
@@ -1056,6 +1295,22 @@ export function LessonView({
 
   const shownPosition = Math.min(position, last);
   const boardTitle = section?.title?.trim() || title;
+  const activeCard = cards[shownPosition];
+  const activePart = activeCard?.kind === "part" ? section?.parts[activeCard.index] : undefined;
+  const closedBook =
+    activeCard?.kind === "part" && Boolean(activePart?.teachBack) && !writing && !asking && !peeked;
+  const boardCards = closedBook && activeCard ? [activeCard] : cards;
+  const boardPosition = closedBook ? 0 : shownPosition;
+  const askCard: AskCard =
+    activeCard?.kind === "check" ? "check" : activePart?.teachBack ? "teachBack" : "instruction";
+  const askProse =
+    activePart?.prose ?? (activeCard?.kind === "check" ? selection?.context ?? selection?.part : undefined);
+  useEffect(() => {
+    onContextChange?.({ card: askCard, prose: askProse });
+  }, [onContextChange, askCard, askProse]);
+  const speedParts = speed ? [`TTFT ${(speed.ttftMs / 1000).toFixed(2)}s`] : [];
+  if (speed?.tokPerSec !== undefined) speedParts.push(`${Math.round(speed.tokPerSec)} tok/s`);
+  const speedText = speedParts.join(" · ");
 
   return (
     <StageContext.Provider
@@ -1063,12 +1318,21 @@ export function LessonView({
         selection,
         onSelect,
         onAsk,
+        onExplain,
         asks: sectionAsks,
         section: sectionIndex,
         picked: picked[sectionIndex] ?? {},
         onPick: pick,
+        onCommit: commit,
         teachBack: teachBack[sectionIndex] ?? {},
         onTeachBack: writeTeachBack,
+        teachBackGrades: teachBackGrades[sectionIndex] ?? {},
+        onTeachBackSubmit: (part) => void submitTeachBack(part),
+        peeked,
+        onPeek: (next) => {
+          setPeeked(next);
+          if (next) everPeeked.current = true;
+        },
       }}
     >
       <div ref={attachRoot} className="relative h-full min-h-0 w-full">
@@ -1080,7 +1344,8 @@ export function LessonView({
                 {[
                   item.title || title,
                   item.objective,
-                  item.misconception && `The trap this lesson removes: ${item.misconception}`,
+                  item.misconception &&
+                    `At the end you'll explain ${item.title || title} to a beginner who thinks ${item.misconception.replace(/[.!?]+$/, "")}.`,
                 ]
                   .filter(Boolean)
                   .join(" ")}
@@ -1098,10 +1363,19 @@ export function LessonView({
           key={deep ? sectionIndex : undefined}
           lesson={section}
           title={boardTitle}
-          cards={cards}
-          position={shownPosition}
+          cards={boardCards}
+          position={boardPosition}
           writing={writing || asking}
         />
+        {speed && (
+          <div
+            role="note"
+            aria-label={`Lesson stream speed: ${speedText}`}
+            className="pointer-events-none absolute top-3 right-3 z-10 rounded-full border border-border bg-card px-2.5 py-1 font-mono text-xs text-muted-foreground tabular-nums shadow-xs"
+          >
+            {speedText}
+          </div>
+        )}
         <Button
           variant="outline"
           size="sm"

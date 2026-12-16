@@ -468,6 +468,31 @@
   color: var(--marker-green);
 }
 
+.board-choice[aria-pressed="true"]:not(.is-right, .is-wrong) {
+  opacity: 1;
+  border-color: var(--marker-blue);
+  background: oklch(from var(--marker-blue) l c h / 0.07);
+}
+
+.board-confidence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+.board-confidence-label {
+  margin-right: 4px;
+  font-size: 17px;
+  opacity: 0.7;
+}
+.board-confidence .board-choice {
+  width: auto;
+  min-height: 44px;
+  padding: 8px 16px;
+  font-size: 17px;
+}
+
 .board-verdict {
   padding-left: 16px;
   border-left: 3px solid;

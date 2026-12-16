@@ -3,9 +3,16 @@
 import { useAuth } from "@clerk/nextjs";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { LessonView, type Ask, type Selection } from "@/components/lesson";
+import { LessonView, type Ask, type AskContext, type Selection } from "@/components/lesson";
 import { ProjectChat } from "@/components/project-chat";
-import { askLessonStream, type Lesson, type LessonTopic } from "@/lib/lessons";
+import { ReviewWarmup } from "@/components/review-warmup";
+import {
+  askLessonStream,
+  loadReviewQueue,
+  type Lesson,
+  type LessonTopic,
+  type ReviewQuestion,
+} from "@/lib/lessons";
 import type { Depth } from "@/lib/probe";
 
 /** The whiteboard and its composer, sharing what is picked and what has been asked. */
@@ -27,14 +34,41 @@ export function LessonStage({
   const { getToken } = useAuth();
   const [selection, setSelection] = useState<Selection | null>(null);
   const [asks, setAsks] = useState<Ask[]>([]);
+  const [warmup, setWarmup] = useState<ReviewQuestion[] | "checking" | null>(
+    topic.known ? null : "checking",
+  );
+  const [warmupDone, setWarmupDone] = useState(false);
   const next = useRef(0);
   const section = useRef(0);
+  const context = useRef<AskContext>({ card: "instruction" });
   const running = useRef(new Set<AbortController>());
+
+  useEffect(() => {
+    if (topic.known) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await getToken();
+        if (!token) throw new Error("Sign in to load reviews");
+        const queue = await loadReviewQueue(token, projectId);
+        if (!cancelled) setWarmup(queue.questions);
+      } catch {
+        if (!cancelled) setWarmup(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [getToken, projectId, topic.known]);
 
   const onSectionChange = useCallback((index: number) => {
     if (section.current === index) return;
     section.current = index;
     setSelection(null);
+  }, []);
+
+  const onContextChange = useCallback((next: AskContext) => {
+    context.current = next;
   }, []);
 
   useEffect(() => {
@@ -44,17 +78,12 @@ export function LessonStage({
     };
   }, []);
 
-  const ask = useCallback(
-    async (question: string) => {
-      const id = ++next.current;
+  const stream = useCallback(
+    async (item: Ask) => {
       const controller = new AbortController();
       running.current.add(controller);
-      setAsks((prev) => [
-        ...prev,
-        { id, question, answer: "", done: false, section: section.current },
-      ]);
       const update = (change: (ask: Ask) => Ask) =>
-        setAsks((prev) => prev.map((item) => (item.id === id ? change(item) : item)));
+        setAsks((prev) => prev.map((ask) => (ask.id === item.id ? change(ask) : ask)));
 
       try {
         const token = await getToken();
@@ -64,20 +93,22 @@ export function LessonStage({
           {
             project_id: projectId,
             topic_id: topicId,
-            question,
-            part: selection?.part,
-            context: selection?.context,
+            question: item.question,
+            card: item.card,
+            explain: item.explain,
+            section: item.section,
+            prose: item.prose,
           },
           {
-            onDelta: (text) => update((item) => ({ ...item, answer: item.answer + text })),
-            onDone: () => update((item) => ({ ...item, done: true })),
-            onError: (message) => update((item) => ({ ...item, done: true, error: message })),
+            onDelta: (text) => update((ask) => ({ ...ask, answer: ask.answer + text })),
+            onDone: () => update((ask) => ({ ...ask, done: true })),
+            onError: (message) => update((ask) => ({ ...ask, done: true, error: message })),
           },
           controller.signal,
         );
       } catch (error) {
-        update((item) => ({
-          ...item,
+        update((ask) => ({
+          ...ask,
           done: true,
           error: error instanceof Error ? error.message : "Request failed",
         }));
@@ -85,8 +116,55 @@ export function LessonStage({
         running.current.delete(controller);
       }
     },
-    [getToken, projectId, topicId, selection],
+    [getToken, projectId, topicId],
   );
+
+  const ask = useCallback(
+    (question: string) => {
+      const id = ++next.current;
+      const item: Ask = {
+        id,
+        question,
+        answer: "",
+        done: false,
+        section: section.current,
+        card: context.current.card,
+        explain: false,
+        prose: context.current.prose,
+      };
+      setAsks((prev) => [...prev, item]);
+      void stream(item);
+    },
+    [stream],
+  );
+
+  const explain = useCallback(
+    (target: Ask) => {
+      const item: Ask = { ...target, answer: "", done: false, error: undefined, explain: true };
+      setAsks((prev) => prev.map((ask) => (ask.id === target.id ? item : ask)));
+      void stream(item);
+    },
+    [stream],
+  );
+
+  if (!warmupDone && warmup === "checking") {
+    return (
+      <div className="mx-auto flex w-full max-w-2xl flex-col gap-3 px-4 pt-24">
+        <div className="h-4 w-24 animate-pulse rounded bg-muted" />
+        <div className="h-7 w-2/3 animate-pulse rounded bg-muted" />
+        <p className="text-xs text-muted-foreground">Checking for reviews.</p>
+      </div>
+    );
+  }
+  if (!warmupDone && Array.isArray(warmup) && warmup.length) {
+    return (
+      <ReviewWarmup
+        projectId={projectId}
+        questions={warmup}
+        onDone={() => setWarmupDone(true)}
+      />
+    );
+  }
 
   return (
     <>
@@ -100,7 +178,9 @@ export function LessonStage({
         selection={selection}
         onSelect={setSelection}
         onAsk={ask}
+        onExplain={explain}
         onSectionChange={onSectionChange}
+        onContextChange={onContextChange}
         asks={asks}
       />
       <ProjectChat onAsk={ask} askingAbout={selection?.part ?? null} />

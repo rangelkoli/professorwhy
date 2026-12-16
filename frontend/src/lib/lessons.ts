@@ -20,6 +20,8 @@ export type Lesson = {
 
 export type LessonTopic = { title: string; objective: string; known: boolean };
 
+export type LessonSpeed = { ttftMs: number; tokens: number; tokPerSec?: number };
+
 export type LessonSection = {
   title?: string;
   objective: string;
@@ -243,6 +245,7 @@ type Handlers = {
   onReset: () => void;
   onDone: (lesson: Lesson) => void;
   onError: (message: string) => void;
+  onSpeed?: (speed: LessonSpeed | null) => void;
 };
 
 /** One `event:`/`data:` block, or null for a keepalive or a block with no data. */
@@ -321,9 +324,17 @@ export async function draftLessonStream(
       if (event === "delta") {
         written += (JSON.parse(data) as { text: string }).text;
         handlers.onLesson(readDraft(written));
+      } else if (event === "speed") {
+        const raw = JSON.parse(data) as { ttft_ms: number; tokens: number; tok_per_sec?: number };
+        handlers.onSpeed?.({
+          ttftMs: raw.ttft_ms,
+          tokens: raw.tokens,
+          ...(raw.tok_per_sec === undefined ? {} : { tokPerSec: raw.tok_per_sec }),
+        });
       } else if (event === "reset") {
         written = "";
         handlers.onReset();
+        handlers.onSpeed?.(null);
       } else if (event === "done") {
         handlers.onDone(JSON.parse(data) as Lesson);
         return;
@@ -348,12 +359,91 @@ export async function completeTopic(token: string, projectId: string, topicId: s
   if (!res.ok) throw new Error(`Could not complete this topic (${res.status})`);
 }
 
+export type Confidence = "guessing" | "fairly_sure" | "certain";
+
+export async function saveCheckAttempt(
+  token: string,
+  projectId: string,
+  topicId: string,
+  body: { section: number; question: number; choice: number; confidence: Confidence },
+): Promise<{ correct: boolean }> {
+  const res = await fetch(
+    `${API_URL}/api/projects/${projectId}/lessons/${encodeURIComponent(topicId)}/checks`,
+    {
+      method: "POST",
+      headers: { ...auth(token), "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+  );
+  if (!res.ok) throw new Error(`Could not save this answer (${res.status})`);
+  return (await res.json()) as { correct: boolean };
+}
+
+export type ReviewQuestion = {
+  topic_id: string;
+  title: string;
+  section: number;
+  index: number;
+  question: string;
+  options: string[];
+  explanation: string;
+  answer: number;
+};
+
+export type ReviewQueue = {
+  items: { topic_id: string; title: string; state: "solid" | "fading" | "lapsed"; due: string | null }[];
+  questions: ReviewQuestion[];
+};
+
+export async function loadReviewQueue(token: string, projectId: string): Promise<ReviewQueue> {
+  const res = await fetch(`${API_URL}/api/projects/${projectId}/review-queue`, {
+    headers: auth(token),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`Could not load the review queue (${res.status})`);
+  return (await res.json()) as ReviewQueue;
+}
+
+export type TeachBackIdea = { idea: string; status: "present" | "missing" | "contradicted" };
+
+export type TeachBackResult = { score: number; ideas: TeachBackIdea[]; followUp: string | null };
+
+export async function gradeTeachBack(
+  token: string,
+  body: {
+    project_id: string;
+    topic_id: string;
+    section: number;
+    text: string;
+    peeked: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<TeachBackResult> {
+  const res = await fetch(`${API_URL}/api/lessons/teachback`, {
+    method: "POST",
+    headers: { ...auth(token), "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) throw new Error(`Could not grade this explanation (${res.status})`);
+  const raw = (await res.json()) as {
+    score: number;
+    ideas: TeachBackIdea[];
+    follow_up?: string | null;
+  };
+  return { score: raw.score, ideas: raw.ideas, followUp: raw.follow_up ?? null };
+}
+
+export type AskCard = "instruction" | "check" | "teachBack";
+
 export type AskBody = {
   project_id: string;
   topic_id: string;
   question: string;
-  part?: string;
-  context?: string;
+  card?: AskCard;
+  explain?: boolean;
+  section?: number;
+  prose?: string;
 };
 
 /** Asks one question about a part of the lesson, reporting the answer as it is written. */
