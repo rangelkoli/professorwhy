@@ -7,6 +7,7 @@ import inspect
 import json
 import os
 from functools import lru_cache
+from types import SimpleNamespace
 from typing import Annotated, TypedDict
 
 from langchain_core.tools import tool
@@ -335,6 +336,7 @@ def _llm() -> ChatOpenAI:
         api_key=SecretStr(os.getenv("FIREWORKS_API_KEY") or "not-set"),
         # ponytail: reasoning model spends ~12k tokens thinking before an in-depth lesson
         max_tokens=32768,
+        stream_usage=True,
     )
 
 
@@ -490,13 +492,45 @@ async def lesson_turn(
     return json.loads(_text(reply.content))
 
 
+def _content_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    return "".join(
+        block.get("text", "")
+        for block in content
+        if isinstance(block, dict)
+        and block.get("type") not in ("reasoning", "reasoning_content", "thinking")
+    )
+
+
+def _usage_tokens(chunk) -> int | None:
+    usage = getattr(chunk, "usage_metadata", None) or {}
+    tokens = usage.get("output_tokens")
+    reasoning = (usage.get("output_token_details") or {}).get("reasoning")
+    if tokens is None:
+        meta = getattr(chunk, "response_metadata", None) or {}
+        usage = meta.get("token_usage") or {}
+        tokens = usage.get("completion_tokens")
+        reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+    if isinstance(tokens, (int, float)):
+        content = tokens - (reasoning if isinstance(reasoning, (int, float)) else 0)
+        if content > 0:
+            return int(content)
+    return None
+
+
 async def lesson_turn_stream(
     goal: str, topic: dict, prior: list[dict] | None = None, depth: str = "standard"
 ):
-    """The same lesson draft as it is written, one text piece at a time. Unvalidated."""
+    """The same lesson draft as it is written, one piece at a time. Unvalidated."""
     llm = _llm().bind(response_format={"type": "json_object"})
     async for chunk in llm.astream(_lesson_messages(goal, topic, prior, depth)):
-        yield _text(chunk.content)
+        text = _content_text(chunk.content)
+        if text:
+            yield {"kind": "delta", "text": text}
+        tokens = _usage_tokens(chunk)
+        if tokens is not None:
+            yield {"kind": "usage", "tokens": tokens}
 
 
 async def scenes_turn(goal: str, topic_title: str, parts: list[dict]) -> dict:
@@ -608,6 +642,12 @@ if __name__ == "__main__":
     assert "web_search" in {t.name for t in TOOLS}
     assert _text("hi") == "hi"
     assert _text([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]) == "ab"
+    assert _content_text([{"type": "reasoning", "text": "hmm"}, {"type": "text", "text": "hi"}]) == "hi"
+    assert _usage_tokens(SimpleNamespace(usage_metadata={"output_tokens": 12}, response_metadata={})) == 12
+    assert _usage_tokens(SimpleNamespace(usage_metadata={"output_tokens": 23, "output_token_details": {"reasoning": 20}}, response_metadata={})) == 3
+    assert _usage_tokens(SimpleNamespace(usage_metadata=None, response_metadata={"token_usage": {"completion_tokens": 7}})) == 7
+    assert _usage_tokens(SimpleNamespace(usage_metadata=None, response_metadata={"token_usage": {"completion_tokens": 7, "completion_tokens_details": {"reasoning_tokens": 7}}})) is None
+    assert _usage_tokens(SimpleNamespace(usage_metadata=None, response_metadata={})) is None
     quiz = {
         "kind": "quiz", "strand": "s", "question": "q", "options": ["a", "b", "c", "d"],
         "explanation": "e", "answer": 2, "chosen": 2, "confidence": 75, "reasoning": "",
