@@ -254,3 +254,32 @@ test("two-state reverse transitions curve apart", () => {
   assert.equal(arrows.length, 2);
   assert.ok(arrows.every((a) => a.curve === true));
 });
+
+test("trace focus on an unrevealed cell keeps focus and pointer on revealed marks", () => {
+  const compiled = compilePattern({
+    title: "Focus ahead",
+    pattern: "trace",
+    data: { items: [{ id: "a", label: "1" }, { id: "b", label: "2" }, { id: "c", label: "3" }] },
+    beats: [
+      { say: "Show the first.", reveal: ["a"], focus: ["c"] },
+      { say: "Show the rest.", reveal: ["b", "c"], focus: ["b"] },
+    ],
+  });
+  const beat = compiled.beats[0];
+  assert.ok(beat.focus.includes("a"));
+  assert.equal(beat.focus.includes("c"), false);
+  const move = beat.write.find((a) => a.op === "move");
+  assert.equal(move.to[0], 186, "pointer stays on the revealed first cell");
+});
+
+test("icon items render as boxes so arrows stay on box boundaries", () => {
+  const compiled = compilePattern({
+    title: "Icons",
+    pattern: "flow",
+    data: { items: [{ id: "a", label: "A", icon: "cache" }, { id: "b", label: "B", icon: "server" }] },
+    beats: [{ say: "All.", reveal: ["a", "b"] }],
+  });
+  const actions = actionsOf(compiled);
+  assert.ok(actions.every((a) => a.op !== "icon"));
+  assert.equal(actions.filter((a) => a.op === "box").length, 2);
+});

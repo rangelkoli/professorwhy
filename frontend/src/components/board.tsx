@@ -95,6 +95,13 @@ function IconGlyph({
 
 const labelTextWidth = (text: string, size: number) => text.length * size * 0.58;
 
+const fitText = (text: string, maxWidth: number, baseSize: number, minSize: number) => {
+  let fontSize = baseSize;
+  while (fontSize > minSize && labelTextWidth(text, fontSize) > maxWidth) fontSize -= 1;
+  if (labelTextWidth(text, fontSize) <= maxWidth) return { text, fontSize };
+  const maxChars = Math.max(1, Math.floor(maxWidth / (fontSize * 0.58)));
+  return { text: maxChars <= 1 ? "…" : `${text.slice(0, maxChars - 1)}…`, fontSize };
+};
 
 function Mark({ mark, markers }: { mark: Shown; markers: string }) {
   const { action, progress } = mark;
@@ -208,17 +215,21 @@ function Mark({ mark, markers }: { mark: Shown; markers: string }) {
       const cx = action.at[0] + action.w / 2;
       const cy = action.at[1] + action.h / 2;
       const baseSize = action.icon ? 13 : 15;
-      const labelSize = action.label
-        ? Math.max(9, Math.min(baseSize, (action.w - 12) / Math.max(1, action.label.length * 0.58)))
-        : baseSize;
+      const fittedLabel = action.label
+        ? fitText(action.label, action.w - 10, baseSize, 9)
+        : null;
+      const fittedNote = action.note ? fitText(action.note, action.w - 8, 11, 8) : null;
+      const compact = action.h < 42;
       const iconSize = action.note
-        ? Math.max(14, Math.min(22, action.h - 20))
+        ? Math.max(12, Math.min(22, action.h - 22))
         : action.label
-          ? 22
+          ? compact
+            ? 16
+            : 22
           : 28;
-      const iconY = action.note ? cy - 11 : action.label ? cy - 7 : cy;
-      const labelY = action.icon ? (action.note ? cy + 2 : cy + 13) : action.note ? cy - 7 : cy;
-      const noteY = action.icon ? cy + 13 : cy + 9;
+      const iconY = action.note ? cy - 10 : action.label ? (compact ? cy - 6 : cy - 7) : cy;
+      const labelY = action.icon ? (action.note ? cy + 2 : compact ? cy + 9 : cy + 13) : action.note ? cy - 7 : cy;
+      const noteY = action.icon ? cy + 12 : cy + 9;
       return (
         <g>
           <rect
@@ -244,38 +255,39 @@ function Mark({ mark, markers }: { mark: Shown; markers: string }) {
               opacity={eased}
             />
           )}
-          {action.label && (
+          {fittedLabel && (
             <text
               x={cx}
               y={labelY}
               textAnchor="middle"
               dominantBaseline="central"
-              fontSize={labelSize}
+              fontSize={fittedLabel.fontSize}
               fill="var(--foreground)"
               style={ink}
               opacity={eased}
             >
-              {action.label}
+              {fittedLabel.text}
             </text>
           )}
-          {action.note && (
+          {fittedNote && (
             <text
               x={cx}
               y={noteY}
               textAnchor="middle"
               dominantBaseline="central"
-              fontSize={11}
+              fontSize={fittedNote.fontSize}
               fill="var(--muted-foreground)"
               style={ink}
               opacity={eased}
             >
-              {action.note}
+              {fittedNote.text}
             </text>
           )}
         </g>
       );
     }
-    case "circle":
+    case "circle": {
+      const fitted = action.label ? fitText(action.label, action.r * 1.8, 15, 9) : null;
       return (
         <g>
           <circle
@@ -290,51 +302,54 @@ function Mark({ mark, markers }: { mark: Shown; markers: string }) {
             strokeDasharray="1"
             strokeDashoffset={1 - eased}
           />
-          {action.label && (
+          {fitted && (
             <text
               x={action.at[0]}
               y={action.at[1]}
               textAnchor="middle"
               dominantBaseline="central"
-              fontSize={15}
+              fontSize={fitted.fontSize}
               fill="var(--foreground)"
               style={ink}
               opacity={eased}
             >
-              {action.label}
+              {fitted.text}
             </text>
           )}
         </g>
       );
+    }
     case "icon": {
       const size = action.size ?? 28;
+      const fittedLabel = action.label ? fitText(action.label, 140, 12, 9) : null;
+      const fittedNote = action.note ? fitText(action.note, 160, 11, 8) : null;
       return (
         <g>
           <IconGlyph name={action.name} at={action.at} size={size} color={color} opacity={eased} />
-          {action.label && (
+          {fittedLabel && (
             <text
               x={action.at[0]}
               y={action.at[1] + size / 2 + 12}
               textAnchor="middle"
-              fontSize={12}
+              fontSize={fittedLabel.fontSize}
               fill="var(--foreground)"
               style={ink}
               opacity={eased}
             >
-              {action.label}
+              {fittedLabel.text}
             </text>
           )}
-          {action.note && (
+          {fittedNote && (
             <text
               x={action.at[0]}
               y={action.at[1] + size / 2 + 25}
               textAnchor="middle"
-              fontSize={11}
+              fontSize={fittedNote.fontSize}
               fill="var(--muted-foreground)"
               style={ink}
               opacity={eased}
             >
-              {action.note}
+              {fittedNote.text}
             </text>
           )}
         </g>
@@ -486,13 +501,15 @@ function Player({
           speechRef.current?.stop();
           speechRef.current = null;
           cancelSpeech();
-          const el = new Audio(url);
-          audioElRef.current = el;
-          el.onended = () => {
-            if (genRef.current === gen && playingRef.current) scheduleAdvance(gen, holdMs);
-          };
-          if (fromElapsed > 0) el.currentTime = Math.min(writeDuration, fromElapsed) / 1000;
-          playCurrentAudio();
+          if (fromElapsed < writeDuration) {
+            const el = new Audio(url);
+            audioElRef.current = el;
+            el.onended = () => {
+              if (genRef.current === gen && playingRef.current) scheduleAdvance(gen, holdMs);
+            };
+            if (fromElapsed > 0) el.currentTime = fromElapsed / 1000;
+            playCurrentAudio();
+          }
         } else {
           setBlocked(false);
           if (resuming) {
@@ -500,7 +517,7 @@ function Player({
           } else {
             speechRef.current?.stop();
             speechRef.current = speak(beat.say, () => {
-              if (playingRef.current) scheduleAdvance(gen, holdMs);
+              if (playingRef.current) scheduleAdvance(genRef.current, holdMs);
             });
           }
         }

@@ -300,3 +300,12 @@ test("moves animate from the previous position without snapping back", () => {
   const done = visibleMoves(beats, 2, 1, false, []);
   assert.equal(done[0].dx, 120);
 });
+
+test("clear resets move offsets and anchors for reused ids", () => {
+  const beats = [
+    { say: "one", write: [{ op: "circle", id: "p", at: [40, 40], r: 5 }, { op: "move", target: "p", to: [200, 200] }] },
+    { say: "two", write: [{ op: "clear" }, { op: "circle", id: "p", at: [300, 100], r: 5 }] },
+  ];
+  const moves = visibleMoves(beats, 1, 1, false, []);
+  assert.deepEqual(moves, []);
+});

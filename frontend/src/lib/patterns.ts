@@ -28,24 +28,14 @@ type LayoutFn = (data: PatternData, variant?: string) => Layout;
 
 const textWidth = (text: string, size = 12) => text.length * size * 0.58;
 const centeredText = (text: string, cx: number, y: number, size = 12) => cx - textWidth(text, size) / 2;
+const fitLabel = (text: string, maxWidth: number, size = 12): string => {
+  if (textWidth(text, size) <= maxWidth) return text;
+  const maxChars = Math.max(1, Math.floor(maxWidth / (size * 0.58)));
+  return maxChars <= 1 ? "…" : `${text.slice(0, maxChars - 1)}…`;
+};
 
 const itemMark = (item: PatternItem, at: Point, w: number, h: number, fallback: Tone = 1): BoardAction[] => {
   const tone = toneOf(item, fallback);
-  const cx = at[0] + w / 2;
-  const cy = at[1] + h / 2;
-  if (item.icon && !item.note) {
-    return [
-      {
-        op: "icon",
-        id: item.id,
-        name: item.icon,
-        at: [cx, cy - 8],
-        size: 34,
-        label: item.label,
-        tone,
-      },
-    ];
-  }
   return [
     {
       op: "box",
@@ -63,17 +53,7 @@ const itemMark = (item: PatternItem, at: Point, w: number, h: number, fallback: 
 
 const centerOf = (at: Point, w: number, h: number): Point => [at[0] + w / 2, at[1] + h / 2];
 
-const markSize = (item: PatternItem, w: number, h: number) =>
-  item.icon && !item.note ? { w: 44, h: 40 } : { w, h };
-
-const markBox = (item: PatternItem, at: Point, w: number, h: number) => {
-  const size = markSize(item, w, h);
-  return {
-    at: [at[0] + w / 2 - size.w / 2, at[1] + h / 2 - size.h / 2] as Point,
-    w: size.w,
-    h: size.h,
-  };
-};
+const markBox = (_item: PatternItem, at: Point, w: number, h: number) => ({ at, w, h });
 
 const boundaryPoint = (center: Point, w: number, h: number, toward: Point): Point => {
   const dx = toward[0] - center[0];
@@ -236,7 +216,7 @@ const cycle: LayoutFn = (raw, variant = "ring") => {
         from: ends.from,
         to: ends.to,
         tone: toneOf(item, 2),
-        curve: !loop,
+        curve: !loop && n <= 4,
       });
     }
     actions.push(...itemMark(item, positions[i], w, h, 2));
@@ -250,9 +230,8 @@ const cycle: LayoutFn = (raw, variant = "ring") => {
           from: [lastCx, bottom],
           to: [firstCx, bottom],
           tone: toneOf(items[0], 2),
-          curve: true,
-          label: "repeat",
-          labelAt: [(lastCx + firstCx) / 2, bottom + 42],
+          curve: n <= 4,
+          ...(n <= 4 ? { label: "repeat", labelAt: [(lastCx + firstCx) / 2, bottom + 42] } : {}),
         });
       } else {
         const ends = edge(
@@ -568,12 +547,13 @@ const plot: LayoutFn = (raw, variant) => {
       const cy = top + slot * (i + 0.5);
       const barH = Math.min(34, slot * 0.6);
       const len = Math.max(2, (Math.max(0, v.value) / max) * room);
-      const labelW = textWidth(v.label, 12);
+      const fitted = fitLabel(v.label, 92, 12);
+      const labelW = textWidth(fitted, 12);
       entries.push({
         id: `v${i}`,
         actions: [
           { op: "box", at: [left, cy - barH / 2], w: len, h: barH, tone: 1 },
-          { op: "text", text: v.label, at: [Math.max(4, left - labelW - 8), cy - 8], small: true, tone: "muted" },
+          { op: "text", text: fitted, at: [Math.max(4, left - labelW - 8), cy - 8], small: true, tone: "muted" },
           { op: "text", text: String(v.value), at: [Math.min(right - 12, left + len + 8), cy - 8], small: true },
         ],
       });
@@ -627,7 +607,7 @@ const plot: LayoutFn = (raw, variant) => {
         actions: [
           { op: "box", at: [cx - barW / 2, base - h], w: barW, h, tone: 1 },
           { op: "text", text: valueText, at: [centeredText(valueText, cx, 12), base - h - 18], small: true },
-          { op: "text", text: v.label, at: [centeredText(v.label, cx, 12), base + 8], small: true, tone: "muted" },
+          { op: "text", text: fitLabel(v.label, slot - 6, 12), at: [centeredText(fitLabel(v.label, slot - 6, 12), cx, 12), base + 8], small: true, tone: "muted" },
         ],
       });
       order.push(`v${i}`);
@@ -641,7 +621,7 @@ const plot: LayoutFn = (raw, variant) => {
       }
       actions.push({ op: "circle", at: [cx, y], r: 4, tone: 1 });
       actions.push({ op: "text", text: String(v.value), at: [centeredText(String(v.value), cx, 12), y - 18], small: true });
-      actions.push({ op: "text", text: v.label, at: [centeredText(v.label, cx, 12), base + 8], small: true, tone: "muted" });
+      actions.push({ op: "text", text: fitLabel(v.label, slot - 6, 12), at: [centeredText(fitLabel(v.label, slot - 6, 12), cx, 12), base + 8], small: true, tone: "muted" });
       entries.push({ id: `v${i}`, actions });
       order.push(`v${i}`);
     });
@@ -691,17 +671,27 @@ const hierarchy: LayoutFn = (raw, variant = "tree") => {
     const actions: BoardAction[] = [];
     if (parent) {
       const parentSlot = placed.get(parent.id)!;
-      const ends = edge(
-        markBox(parent, parentSlot.at, parentSlot.w, h),
-        markBox(node, slot.at, slot.w, h),
-      );
-      actions.push({
-        op: "arrow",
-        from: ends.from,
-        to: ends.to,
-        tone: toneOf(node, 2),
-        curve: false,
-      });
+      if (columns) {
+        actions.push({
+          op: "arrow",
+          from: [parentSlot.at[0] + parentSlot.w, parentSlot.at[1] + h / 2],
+          to: [slot.at[0], slot.at[1] + h / 2],
+          tone: toneOf(node, 2),
+          curve: false,
+        });
+      } else {
+        const ends = edge(
+          markBox(parent, parentSlot.at, parentSlot.w, h),
+          markBox(node, slot.at, slot.w, h),
+        );
+        actions.push({
+          op: "arrow",
+          from: ends.from,
+          to: ends.to,
+          tone: toneOf(node, 2),
+          curve: false,
+        });
+      }
     }
     actions.push(...itemMark(node, slot.at, slot.w, h, 1));
     entries.push({ id: node.id, actions });
@@ -812,8 +802,8 @@ const state: LayoutFn = (raw) => {
       if (transition.label) {
         actions.push({
           op: "text",
-          text: transition.label,
-          at: [centeredText(transition.label, center[0], 12), Math.max(4, top - 48)],
+          text: fitLabel(transition.label, 110, 11),
+          at: [centeredText(fitLabel(transition.label, 110, 11), center[0], 12), Math.max(4, top - 48)],
           small: true,
           tone: "muted",
         });
@@ -831,8 +821,8 @@ const state: LayoutFn = (raw) => {
         from: ends.from,
         to: ends.to,
         tone,
-        curve: n > 2 || hasReverse,
-        ...(transition.label ? { label: transition.label } : {}),
+        curve: hasReverse || (n > 2 && n <= 4),
+        ...(transition.label ? { label: fitLabel(transition.label, 110, 11) } : {}),
       });
     }
     entries.push({ id: transition.id, actions });
@@ -848,10 +838,12 @@ const network: LayoutFn = (raw) => {
     edges: { id: string; from: string; to: string; label?: string }[];
   };
   const n = nodes.length;
-  const w = 108;
-  const h = 44;
+  const w = n >= 6 ? 96 : 108;
+  const h = n >= 6 ? 40 : 44;
   const cx = BOARD_W / 2;
   const cy = BOARD_H / 2;
+  const rx = n >= 6 ? 168 : 155;
+  const ry = n >= 6 ? 112 : 104;
   const positions: Point[] =
     n === 2
       ? [
@@ -860,7 +852,7 @@ const network: LayoutFn = (raw) => {
         ]
       : nodes.map((_, i) => {
           const angle = -Math.PI / 2 + (i * 2 * Math.PI) / n;
-          return [cx + 155 * Math.cos(angle) - w / 2, cy + 104 * Math.sin(angle) - h / 2];
+          return [cx + rx * Math.cos(angle) - w / 2, cy + ry * Math.sin(angle) - h / 2];
         });
   const entries: Entry[] = nodes.map((item, i) => ({
     id: item.id,
@@ -877,6 +869,8 @@ const network: LayoutFn = (raw) => {
       markBox(nodes[fi], positions[fi], w, h),
       markBox(nodes[ti], positions[ti], w, h),
     );
+    const distance = Math.min(Math.abs(fi - ti), n - Math.abs(fi - ti));
+    const reverse = edges.some((other) => other.from === link.to && other.to === link.from);
     entries.push({
       id: link.id,
       actions: [
@@ -885,8 +879,8 @@ const network: LayoutFn = (raw) => {
           from: ends.from,
           to: ends.to,
           tone: toneOf(nodes[fi], 2),
-          curve: true,
-          ...(link.label ? { label: link.label } : {}),
+          curve: distance > 1 || reverse,
+          ...(link.label ? { label: fitLabel(link.label, 90, 11) } : {}),
         },
       ],
     });
@@ -1019,7 +1013,9 @@ export function compilePattern(scene: PatternScene): BoardScene {
     if (!focus.length) focus = reveal;
 
     if (scene.pattern === "trace") {
-      const cell = focus.find((id) => id !== "pointer" && id !== "pointer:label" && layout.pointerFor);
+      const cell =
+        focus.find((id) => id !== "pointer" && id !== "pointer:label" && revealed.has(id) && layout.pointerFor) ??
+        reveal.find((id) => id !== "pointer" && revealed.has(id));
       if (cell && layout.pointerFor) {
         if (!revealed.has("pointer")) {
           write.unshift(...(byId.get("pointer") ?? []));
@@ -1027,7 +1023,10 @@ export function compilePattern(scene: PatternScene): BoardScene {
         }
         write.push({ op: "move", target: "pointer", to: layout.pointerFor(cell) });
         focus = [
-          ...focus.filter((id) => id !== "pointer" && id !== "pointer:label"),
+          ...focus.filter(
+            (id) => id !== cell && id !== "pointer" && id !== "pointer:label" && revealed.has(id),
+          ),
+          cell,
           "pointer",
           "pointer:label",
         ];
@@ -1035,6 +1034,10 @@ export function compilePattern(scene: PatternScene): BoardScene {
         focus = [...focus, "pointer:label"];
       }
     }
+
+    const isShown = (id: string) => revealed.has(id) || (id === "pointer:label" && revealed.has("pointer"));
+    const shownFocus = focus.filter(isShown);
+    focus = shownFocus.length ? shownFocus : reveal;
 
     beats.push({
       say: patternBeat.say,
