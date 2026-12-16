@@ -697,12 +697,17 @@ class BoardArrow(BoardActionBase):
     labelAt: BoardPoint | None = None
 
 
+ItemLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=28)]
+ItemNote = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=48)]
+
+
 class BoardBox(BoardActionBase):
     op: Literal["box"]
     at: BoardPoint
     w: Annotated[Num, Field(gt=0, le=BOARD_W)]
     h: Annotated[Num, Field(gt=0, le=BOARD_H)]
     label: Title | None = None
+    note: ItemNote | None = None
     icon: IconName | None = None
 
     @model_validator(mode="after")
@@ -736,6 +741,19 @@ class BoardIcon(BoardActionBase):
     at: BoardPoint
     size: Annotated[Num, Field(ge=12, le=64)] | None = None
     label: Title | None = None
+    note: ItemNote | None = None
+
+    @model_validator(mode="after")
+    def inside_board(self) -> Self:
+        half = (self.size or 28) / 2
+        if (
+            self.at[0] - half < 0
+            or self.at[0] + half > BOARD_W
+            or self.at[1] - half < 0
+            or self.at[1] + half > BOARD_H
+        ):
+            raise ValueError("icon runs off the board")
+        return self
 
 
 class BoardMove(BaseModel):
@@ -761,7 +779,6 @@ class Beat(BaseModel):
     write: Annotated[list[BoardAction], Field(min_length=1, max_length=MAX_ACTIONS_PER_BEAT)]
     focus: Annotated[list[ShortId], Field(max_length=8)] | None = None
     hold: Annotated[Num, Field(ge=0, le=5)] | None = None
-    audio: str | None = None
 
 
 PatternName = Literal[
@@ -792,13 +809,14 @@ PATTERN_VARIANTS: dict[str, set[str]] = {
 
 class PatternItem(BaseModel):
     id: ShortId
-    label: Title
+    label: ItemLabel
     tone: Tone | None = None
-    note: Title | None = None
+    note: ItemNote | None = None
     icon: IconName | None = None
 
 
-MAX_TREE_DEPTH = 4
+MAX_TREE_DEPTH = 3
+MAX_TREE_NODES = 10
 
 
 class PatternTreeItem(PatternItem):
@@ -819,7 +837,7 @@ class TransformSide(BaseModel):
 
 
 class PlotValue(BaseModel):
-    label: Title
+    label: ItemLabel
     value: Num
 
 
@@ -894,9 +912,9 @@ class NetworkData(BaseModel):
 
 class QuadrantItem(BaseModel):
     id: ShortId
-    label: Title
+    label: ItemLabel
     tone: Tone | None = None
-    note: Title | None = None
+    note: ItemNote | None = None
     icon: IconName | None = None
     x: Annotated[float, Field(ge=0, le=100)]
     y: Annotated[float, Field(ge=0, le=100)]
@@ -957,12 +975,13 @@ class PatternBeat(BaseModel):
     reveal: Annotated[list[PatternRef], Field(max_length=12)] | None = None
     focus: Annotated[list[PatternRef], Field(max_length=12)] | None = None
     hold: Annotated[Num, Field(ge=0, le=5)] | None = None
-    audio: str | None = None
 
 
 def _tree_ids(item: PatternTreeItem, depth: int, ids: list[str]) -> None:
     if depth > MAX_TREE_DEPTH:
         raise ValueError(f"a tree is at most {MAX_TREE_DEPTH} levels deep")
+    if len(ids) >= MAX_TREE_NODES:
+        raise ValueError(f"a tree has at most {MAX_TREE_NODES} nodes")
     ids.append(item.id)
     for child in item.children or []:
         _tree_ids(child, depth + 1, ids)
@@ -984,7 +1003,6 @@ def _pattern_ids(pattern: str, data) -> set[str]:
         special = {"before:title", "after:title", "transform:arrow"}
     elif pattern == "cause":
         ids = [data.trigger.id] + [item.id for item in data.mechanism] + [data.effect.id]
-        special = {"trigger"}
     elif pattern == "plot":
         ids = [f"v{i}" for i in range(len(data.values))]
         special = {"axes"}
@@ -1007,6 +1025,8 @@ def _pattern_ids(pattern: str, data) -> set[str]:
         for edge in data.edges:
             if edge.from_ not in node_ids or edge.to not in node_ids:
                 raise ValueError(f"edge {edge.id!r} names an unknown node")
+            if edge.from_ == edge.to:
+                raise ValueError(f"network edge {edge.id!r} cannot loop to its own node")
         ids = [item.id for item in data.nodes] + [edge.id for edge in data.edges]
     elif pattern == "quadrant":
         ids = [item.id for item in data.items]
@@ -1017,6 +1037,8 @@ def _pattern_ids(pattern: str, data) -> set[str]:
     for item_id in ids:
         if item_id in seen:
             raise ValueError(f"duplicate id {item_id!r}")
+        if item_id in special:
+            raise ValueError(f"id {item_id!r} is reserved")
         seen.add(item_id)
     return seen | special
 
@@ -1104,6 +1126,19 @@ class Scene(BaseModel):
                 raise ValueError(f"a board scene has 1 to {MAX_BEATS} beats")
             if sum(len(beat.write) for beat in self.beats) > MAX_ACTIONS:
                 raise ValueError(f"at most {MAX_ACTIONS} actions")
+            action_ids = {
+                action.id
+                for beat in self.beats
+                for action in beat.write
+                if action.op not in ("clear", "move") and action.id is not None
+            }
+            for beat in self.beats:
+                for action in beat.write:
+                    if action.op == "move" and action.target not in action_ids:
+                        raise ValueError(f"move target {action.target!r} is not an action id")
+                for ref in beat.focus or []:
+                    if ref not in action_ids:
+                        raise ValueError(f"unknown focus id {ref!r}")
         if self.root is None:
             if self.beats is None:
                 raise ValueError("a scene needs beats or a root")

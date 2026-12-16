@@ -104,21 +104,21 @@ Pattern scene schema, strongly preferred for every teaching scene:
   - "transform": before to after. data {"before": {"title"?, "items": [item, ...]}, "after": {"title"?, "items": [item, ...]}, "label"?} with 1 to 4 items per side. variant?: "side"|"stacked".
   - "cause": trigger to mechanism to effect. data {"trigger": item, "mechanism": [item, ...] (0 to 3), "effect": item}. variant?: "chain"|"fan".
   - "plot": quantity, curve, or bars. data {"kind"?: "bars"|"line", "values": [{"label": "...", "value": 1.5}, ...] (2 to 8), "yLabel"?, "threshold"?, "thresholdLabel"?}. variant?: "bars"|"line"|"horizontalBars".
-  - "hierarchy": containment or classification. data {"root": tree item} where a tree item is an item with "children"?: [tree item, ...] (up to 4 children, at most 4 levels deep). variant?: "tree"|"columns".
+  - "hierarchy": containment or classification. data {"root": tree item} where a tree item is an item with "children"?: [tree item, ...] (up to 4 children, at most 3 levels deep, at most 10 nodes total). variant?: "tree"|"columns".
   - "timeline": events over time. data {"events": [item, ...]} with 2 to 6 items. variant?: "horizontal"|"vertical".
   - "build": layers accumulating. data {"layers": [item, ...]} with 2 to 5 items. variant?: "stack"|"pyramid".
   - "state": states and transitions of a machine. data {"states": [item, ...] (2 to 5), "transitions": [transition, ...] (1 to 8)}. No variant.
-  - "network": nodes connected by edges. data {"nodes": [item, ...] (2 to 7), "edges": [transition, ...] (1 to 10)}. No variant.
-  - "quadrant": items placed on two axes. data {"xLabel": "Title", "yLabel": "Title", "items": [quadrant item, ...] (1 to 6), "quadrants"?: [title, title, title, title] (exactly 4)}. No variant.
+  - "network": nodes connected by edges. data {"nodes": [item, ...] (2 to 7), "edges": [transition, ...] (1 to 10)}. No self-edges and no variant.
+  - "quadrant": items placed on two axes. data {"xLabel": "Title", "yLabel": "Title", "items": [quadrant item, ...] (1 to 6), "quadrants"?: [title, title, title, title] (exactly 4, ordered top-left, top-right, bottom-left, bottom-right)}. No variant.
   - "steps": numbered procedure. data {"steps": [item, ...]} with 2 to 5 items. No variant.
 - "variant" is optional and picks a layout alternative for the pattern; omit it for the default layout. Only the variants listed for that pattern are allowed, and state, network, quadrant and steps take no variant.
-- An item is {"id": "short-id", "label": "Title", "tone"?, "note"?, "icon"?}. A transition is {"id": "short-id", "from": "state-id", "to": "state-id", "label"?}. A quadrant item is {"id": "short-id", "label": "Title", "tone"?, "note"?, "icon"?, "x": 0-100, "y": 0-100}. Prefer semantic ids and labels over coordinates. Icons: database, browser, server, clock, lock, key, cache, cloud, user, file, network, gear.
-- Pattern beats need no "cue". Write 3 to 6 beats in teaching order. Every beat has one spoken sentence in "say" (at most 25 words) and uses "reveal" (ids that appear in that beat) and "focus" (one id to highlight); "hold" (0 to 5 seconds) and "audio" are optional.
-- Every id in reveal and focus must exist in data, and every id in data must be unique. Pattern handles also count: plot "axes" and "v0" to "vN-1" (one per value); compare "left:title" and "right:title"; transform "before:title", "after:title" and "transform:arrow"; trace "pointer"; cause "trigger"; timeline "timeline:line"; quadrant "axes". For state, reveal/focus may name state ids and transition ids; for network, node ids and edge ids; for steps, step ids. Every transition "from" and "to" must name an existing state, and every edge "from" and "to" must name an existing node.
+- An item is {"id": "short-id", "label": "Title", "tone"?, "note"?, "icon"?}. Keep "label" at most 28 characters and "note" at most 48 characters. A transition is {"id": "short-id", "from": "state-id", "to": "state-id", "label"?}. A quadrant item is {"id": "short-id", "label": "Title", "tone"?, "note"?, "icon"?, "x": 0-100, "y": 0-100}. Prefer semantic ids and labels over coordinates. Icons: database, browser, server, clock, lock, key, cache, cloud, user, file, network, gear.
+- Pattern beats need no "cue". Write 3 to 6 beats in teaching order. Every beat has one spoken sentence in "say" (at most 25 words) and uses "reveal" (ids that appear in that beat) and "focus" (one id to highlight); "hold" (0 to 5 seconds) is optional.
+- Every id in reveal and focus must exist in data, and every id in data must be unique. Pattern handles also count: plot "axes" and "v0" to "vN-1" (one per value); compare "left:title" and "right:title"; transform "before:title", "after:title" and "transform:arrow"; trace "pointer"; timeline "timeline:line"; quadrant "axes". For state, reveal/focus may name state ids and transition ids; for network, node ids and edge ids; for steps, step ids. Every transition "from" and "to" must name an existing state, and every edge "from" and "to" must name an existing node; state transitions may loop to the same state, network edges may not.
 - Compact pattern example: {"title": "How a cache answers", "pattern": "flow", "data": {"items": [{"id": "ask", "label": "Ask resolver"}, {"id": "check", "label": "Check cache"}, {"id": "answer", "label": "Answer"}]}, "beats": [{"say": "The resolver asks for a name.", "reveal": ["ask"], "focus": ["ask"]}, {"say": "It checks the cache first.", "reveal": ["check"], "focus": ["check"]}, {"say": "A hit returns at once.", "reveal": ["answer"], "focus": ["answer"], "hold": 0.4}]}
 
 Raw board script schema, for unusual drawings. A key marked ? is optional.
-{"title": "...", "beats": [{"say": "...", "write": [action, ...], "focus"?, "hold"?, "audio"?}, ...]}
+{"title": "...", "beats": [{"say": "...", "write": [action, ...], "focus"?, "hold"?}, ...]}
 - The board is 520 wide and 360 tall. Every x runs 0 to 520 and every y runs 0 to 360, measured from the top-left corner.
 - A scene holds 3 to 6 beats in teaching order. Each beat is one spoken sentence in "say", at most 25 words, and the marks written while saying it in "write", 1 to 3 actions. "focus" lists up to 8 action ids to highlight; "hold" is 0 to 5 seconds.
 - "say" is spoken aloud by text-to-speech: write it the way a teacher says it. Expand math, symbols, and abbreviations for speech ("F equals m a", "twenty-four", "for example"). No markdown, no LaTeX, no emoji, no bullet characters. Board text and labels can keep symbols.
@@ -130,12 +130,12 @@ Actions, discriminated by "op". A key marked ? is optional. Every action may car
 - A hand-drawn line through the points, 2 to 10 of them. Set "arrow" true to end it in an arrowhead.
 {"op": "arrow", "from": [x, y], "to": [x, y], "curve"?, "label"?, "labelAt"?, "cue"?}
 - An arrow from one point to another; set "curve" true for a curved arrow, with an optional label at "labelAt".
-{"op": "box", "at": [x, y], "w": 80, "h": 46, "label"?, "icon"?, "tone"?, "cue"?}
-- A box drawn from its top-left corner, with a label centred inside when given, and an optional icon.
+{"op": "box", "at": [x, y], "w": 80, "h": 46, "label"?, "note"?, "icon"?, "tone"?, "cue"?}
+- A box drawn from its top-left corner, with a label centred inside when given, an optional short note, and an optional icon.
 {"op": "circle", "at": [x, y], "r": 30, "label"?, "tone"?, "cue"?}
 - A circle drawn around its centre, with a label centred inside when given.
-{"op": "icon", "name": "database", "at": [x, y], "size"?, "label"?, "tone"?, "cue"?}
-- An icon drawn at its centre, size 12 to 64. Names: database, browser, server, clock, lock, key, cache, cloud, user, file, network, gear.
+{"op": "icon", "name": "database", "at": [x, y], "size"?, "label"?, "note"?, "tone"?, "cue"?}
+- An icon drawn at its centre, size 12 to 64. Keep it inside the board. Names: database, browser, server, clock, lock, key, cache, cloud, user, file, network, gear.
 {"op": "move", "target": "action-id", "to": [x, y], "cue"?}
 - Moves an earlier action with that "id" to a new position.
 {"op": "clear", "cue"?}
@@ -752,7 +752,6 @@ if __name__ == "__main__":
             special = {"before:title", "after:title", "transform:arrow"}
         elif pattern == "cause":
             ids = [data["trigger"]["id"], data["effect"]["id"]] + [item["id"] for item in data["mechanism"]]
-            special = {"trigger"}
         elif pattern == "plot":
             ids = [f"v{i}" for i in range(len(data["values"]))]
             special = {"axes"}
@@ -765,9 +764,21 @@ if __name__ == "__main__":
         elif pattern == "timeline":
             ids = [item["id"] for item in data["events"]]
             special = {"timeline:line"}
-        else:
+        elif pattern == "build":
             ids = [item["id"] for item in data["layers"]]
+        elif pattern == "state":
+            ids = [item["id"] for item in data["states"]] + [t["id"] for t in data["transitions"]]
+        elif pattern == "network":
+            ids = [item["id"] for item in data["nodes"]] + [e["id"] for e in data["edges"]]
+        elif pattern == "quadrant":
+            ids = [item["id"] for item in data["items"]]
+            special = {"axes"}
+        elif pattern == "steps":
+            ids = [item["id"] for item in data["steps"]]
+        else:
+            raise AssertionError(pattern)
         assert len(ids) == len(set(ids)), ids
+        assert not (set(ids) & special), (pattern, ids, special)
         return set(ids) | special
 
     for prompt in (LESSON_PROMPT, DEEP_LESSON_PROMPT, SCENE_PROMPT):

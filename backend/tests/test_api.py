@@ -661,7 +661,7 @@ PATTERN_SCENES = {
             "mechanism": [{"id": "drop", "label": "Drop"}],
             "effect": {"id": "miss", "label": "Miss"},
         },
-        [{"say": "The trigger starts it.", "reveal": ["trigger", "ttl"], "focus": ["drop"]}],
+        [{"say": "The trigger starts it.", "reveal": ["ttl"], "focus": ["drop"]}],
     ),
     "plot": pattern_scene(
         "plot",
@@ -877,7 +877,6 @@ RICH_BEATS = {
             ],
             "focus": ["srv", "link"],
             "hold": 0.4,
-            "audio": "audio/one.mp3",
         },
         {
             "say": "Move the server next to the database.",
@@ -4649,3 +4648,111 @@ def test_complete_topic_seeds_one_review_card_and_lists_review_due(chat_users):
             assert [row[0] for row in await rows.fetchall()] == ["review", "review"]
 
     asyncio.run(run())
+
+
+def test_reserved_pattern_ids_and_network_self_edges_are_rejected():
+    trace = pattern_scene(
+        "trace",
+        {"items": [{"id": "pointer", "label": "P"}, {"id": "b", "label": "B"}]},
+    )
+    with pytest.raises(ValueError):
+        main.usable_lesson(drawn(trace), "standard")
+
+    quadrant = pattern_scene(
+        "quadrant",
+        {
+            "xLabel": "X",
+            "yLabel": "Y",
+            "items": [{"id": "axes", "label": "A", "x": 50, "y": 50}],
+        },
+    )
+    with pytest.raises(ValueError):
+        main.usable_lesson(drawn(quadrant), "standard")
+
+    network = pattern_scene(
+        "network",
+        {
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "edges": [{"id": "loop", "from": "a", "to": "a"}],
+        },
+    )
+    with pytest.raises(ValueError):
+        main.usable_lesson(drawn(network), "standard")
+
+
+def test_hierarchy_depth_and_node_caps_are_enforced():
+    deep = {
+        "id": "r",
+        "label": "R",
+        "children": [{
+            "id": "a",
+            "label": "A",
+            "children": [{
+                "id": "b",
+                "label": "B",
+                "children": [{"id": "c", "label": "C"}],
+            }],
+        }],
+    }
+    with pytest.raises(ValueError):
+        main.usable_lesson(drawn(pattern_scene("hierarchy", {"root": deep})), "standard")
+
+    kids = [{"id": f"k{i}", "label": f"K{i}"} for i in range(4)]
+    wide = {
+        "id": "r",
+        "label": "R",
+        "children": [
+            {"id": "a", "label": "A", "children": kids},
+            {"id": "b", "label": "B", "children": kids},
+            {"id": "c", "label": "C", "children": kids},
+        ],
+    }
+    with pytest.raises(ValueError):
+        main.usable_lesson(drawn(pattern_scene("hierarchy", {"root": wide})), "standard")
+
+
+def test_pattern_labels_notes_and_icons_are_bounded():
+    long_label = pattern_scene(
+        "flow",
+        {"items": [{"id": "a", "label": "x" * 29}, {"id": "b", "label": "B"}]},
+    )
+    with pytest.raises(ValueError):
+        main.usable_lesson(drawn(long_label), "standard")
+
+    long_note = pattern_scene(
+        "flow",
+        {"items": [{"id": "a", "label": "A", "note": "n" * 49}, {"id": "b", "label": "B"}]},
+    )
+    with pytest.raises(ValueError):
+        main.usable_lesson(drawn(long_note), "standard")
+
+    edge_icon = beat({"say": "x", "write": [{"op": "icon", "name": "database", "at": [0, 0], "size": 64}]})
+    with pytest.raises(ValueError):
+        main.usable_lesson(drawn(edge_icon), "standard")
+
+
+def test_raw_focus_and_move_targets_must_name_real_action_ids():
+    bad_focus = beat({
+        "say": "x",
+        "write": [{"op": "box", "id": "a", "at": [10, 10], "w": 60, "h": 40}],
+        "focus": ["ghost"],
+    })
+    with pytest.raises(ValueError):
+        main.usable_lesson(drawn(bad_focus), "standard")
+
+    bad_move = beat({
+        "say": "x",
+        "write": [{"op": "move", "target": "ghost", "to": [20, 20]}],
+    })
+    with pytest.raises(ValueError):
+        main.usable_lesson(drawn(bad_move), "standard")
+
+
+def test_model_audio_field_is_not_stored():
+    reply = drawn(beats_scene(beats=[{
+        "say": "A resolver asks upstream.",
+        "write": [{"op": "clear"}],
+        "audio": "ttl.mp3",
+    }]))
+    stored = main.usable_lesson(reply, "standard").stored()
+    assert "audio" not in stored["parts"][0]["scene"]["beats"][0]
