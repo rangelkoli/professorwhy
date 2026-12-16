@@ -139,6 +139,24 @@
   --sidebar-ring: oklch(0.556 0 0);
 }
 
+.topic-notes {
+  --bn-root-font-family: var(--font-sans);
+  --bn-editor-font-family: var(--font-sans);
+  --bn-editor-color: var(--card-foreground);
+  --bn-editor-background: transparent;
+  --bn-editor-radius: 0;
+  --bn-editor-placeholder-color: var(--muted-foreground);
+}
+.topic-notes .bn-container {
+  height: 100%;
+}
+.topic-notes .bn-editor {
+  min-height: 100%;
+  padding: 16px 20px 48px;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
 /* The lesson whiteboard: flat ground, everything on it written in marker. */
 .react-flow {
   --xy-background-color: var(--background);

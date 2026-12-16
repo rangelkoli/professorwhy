@@ -13,7 +13,7 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
-import { ArrowLeft, ArrowRight, Check as CheckIcon, LoaderCircle } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check as CheckIcon, LoaderCircle, NotebookPen } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import {
@@ -32,6 +32,7 @@ import {
 } from "react";
 
 import { SceneView } from "@/components/scene";
+import { TopicNotes } from "@/components/topic-notes";
 import { Button } from "@/components/ui/button";
 import {
   completeTopic,
@@ -1025,6 +1026,7 @@ export function LessonView({
     return () => window.removeEventListener("keydown", onKey);
   }, [back, next]);
 
+  const [notesOpen, setNotesOpen] = useState(false);
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const attachRoot = useCallback((node: HTMLDivElement | null) => {
     setBarSlot(node?.parentElement?.querySelector<HTMLElement>('[data-slot="composer-bar"]') ?? null);
@@ -1100,6 +1102,25 @@ export function LessonView({
           position={shownPosition}
           writing={writing || asking}
         />
+        <Button
+          variant="outline"
+          size="sm"
+          aria-expanded={notesOpen}
+          onClick={() => setNotesOpen((open) => !open)}
+          className="pointer-events-auto absolute top-3 left-3 z-10 shadow-xs"
+        >
+          <NotebookPen aria-hidden="true" />
+          Notes
+        </Button>
+        {notesOpen && (
+          <TopicNotes
+            key={`${projectId}:${topicId}`}
+            projectId={projectId}
+            topicId={topicId}
+            title={title}
+            onClose={() => setNotesOpen(false)}
+          />
+        )}
         {barSlot &&
           createPortal(
             <div className="pointer-events-auto flex w-full flex-col">
