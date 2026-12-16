@@ -12,7 +12,7 @@ import { RoadmapMap } from "@/components/roadmap-map";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { loadLesson, loadProjects, type Project } from "@/lib/projects";
-import { dueCount, nextDue } from "@/lib/review";
+import { dueCount, isDue, nextDue } from "@/lib/review";
 
 // ponytail: auth() needs the request, so this route can't prerender
 export const instant = false;
@@ -227,6 +227,7 @@ export default async function ProjectPage({
   if (active) {
     const opened = project.topics.find((item) => item.id === active);
     if (!opened) notFound();
+    const following = project.topics[project.topics.indexOf(opened) + 1];
 
     return (
       <ViewTransition key={opened.id} name="lesson" share="auto" enter="auto" default="none">
@@ -238,6 +239,11 @@ export default async function ProjectPage({
             goal={project.goal || project.title}
             lesson={stored ?? undefined}
             depth={project.depth}
+            reviewDue={Object.entries(project.review_due ?? {}).some(
+              // A minute of slack covers clock skew between this server and the API's.
+              ([topicId, due]) => topicId !== opened.id && isDue(due, undefined, 60_000),
+            )}
+            nextHref={following && `/dashboard/projects/${project.id}?topic=${following.id}`}
             topic={{
               title: opened.title,
               objective: opened.body || opened.title,

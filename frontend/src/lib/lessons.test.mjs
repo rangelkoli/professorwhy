@@ -189,6 +189,16 @@ test("any split point of a deep lesson never loses sublessons or parts", () => {
   assert.deepEqual(readDraft(deepText).sublessons, deep.sublessons);
 });
 
+test("a finished part keeps its identity as the text grows, until the map is dropped", () => {
+  const finished = new Map();
+  const first = readDraft(text.slice(0, text.indexOf("stay prose.")), finished);
+  const later = readDraft(text.slice(0, text.indexOf("When the answer")), finished);
+
+  assert.equal(later.parts[0], first.parts[0]);
+  assert.equal(later.parts.length, 2);
+  assert.notEqual(readDraft(text, new Map()).parts[0], first.parts[0]);
+});
+
 const delta = (written) => `event: delta\ndata: ${JSON.stringify({ text: written })}\n\n`;
 const done = (value) => `event: done\ndata: ${JSON.stringify(value)}\n\n`;
 const speed = (value) => `event: speed\ndata: ${JSON.stringify(value)}\n\n`;
@@ -255,6 +265,52 @@ test("a reset drops what was drawn before the retry", async (t) => {
   });
 
   assert.deepEqual(seen, [2, "reset", 3]);
+});
+
+test("deltas within one frame hand over one draft, flushed before done", async (t) => {
+  const frames = [];
+  globalThis.requestAnimationFrame = (run) => frames.push(run);
+  globalThis.cancelAnimationFrame = (id) => (frames[id - 1] = () => {});
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+  });
+  serve(t, [delta(text.slice(0, 120)), delta(text.slice(120, 300)), delta(text.slice(300)), done(lesson)]);
+
+  const seen = [];
+  await draft({
+    onLesson: (part) => seen.push(part.parts.length),
+    onReset: () => {},
+    onDone: () => seen.push("done"),
+    onError: (message) => assert.fail(message),
+  });
+
+  assert.equal(frames.length, 1);
+  assert.deepEqual(seen, [lesson.parts.length, "done"]);
+  for (const run of frames) run();
+  assert.deepEqual(seen, [lesson.parts.length, "done"], "no draft after done");
+});
+
+test("a frame that fires mid-stream hands over the draft written so far", async (t) => {
+  let pending = 0;
+  globalThis.requestAnimationFrame = (run) => (queueMicrotask(run), ++pending);
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+  });
+  serve(t, [delta(text.slice(0, 300)), delta(text.slice(300)), done(lesson)]);
+
+  const seen = [];
+  await draft({
+    onLesson: (part) => seen.push(part.parts.length),
+    onReset: () => {},
+    onDone: () => seen.push("done"),
+    onError: (message) => assert.fail(message),
+  });
+
+  assert.equal(pending, 2);
+  assert.deepEqual(seen, [1, lesson.parts.length, "done"]);
 });
 
 test("speed events arrive with camelCase fields and optional tokPerSec", async (t) => {

@@ -23,6 +23,8 @@ export function LessonStage({
   topic,
   lesson,
   depth = "standard",
+  reviewDue,
+  nextHref,
 }: {
   projectId: string;
   topicId: string;
@@ -30,11 +32,18 @@ export function LessonStage({
   topic: LessonTopic;
   lesson?: Lesson;
   depth?: Depth;
+  /** Whether a topic other than this one is due, so the review queue is worth a fetch. */
+  reviewDue: boolean;
+  nextHref?: string;
 }) {
   const { getToken } = useAuth();
   const [selection, setSelection] = useState<Selection | null>(null);
   const [asks, setAsks] = useState<Ask[]>([]);
-  const [warmup, setWarmup] = useState<ReviewTopic | "checking" | null>("checking");
+  // Latched at mount: a refresh mid-lesson must not swap the lesson for a warm-up.
+  const [checkReviews] = useState(reviewDue);
+  const [warmup, setWarmup] = useState<ReviewTopic | "checking" | null>(
+    checkReviews ? "checking" : null,
+  );
   const [warmupDone, setWarmupDone] = useState(false);
   const next = useRef(0);
   const section = useRef(0);
@@ -42,6 +51,7 @@ export function LessonStage({
   const running = useRef(new Set<AbortController>());
 
   useEffect(() => {
+    if (!checkReviews) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     (async () => {
@@ -67,7 +77,7 @@ export function LessonStage({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [getToken, projectId, topicId]);
+  }, [getToken, projectId, topicId, checkReviews]);
 
   const onSectionChange = useCallback((index: number) => {
     if (section.current === index) return;
@@ -189,6 +199,7 @@ export function LessonStage({
         topic={topic}
         lesson={lesson}
         depth={depth}
+        nextHref={nextHref}
         selection={selection}
         onSelect={setSelection}
         onAsk={ask}

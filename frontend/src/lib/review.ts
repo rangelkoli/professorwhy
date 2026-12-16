@@ -10,9 +10,9 @@ function dueTime(due: string | null | undefined): number | null {
   return Number.isNaN(time) ? null : time;
 }
 
-export function isDue(due: string | null | undefined, now = new Date()): boolean {
+export function isDue(due: string | null | undefined, now = new Date(), slackMs = 0): boolean {
   const time = dueTime(due);
-  return time === null || time <= now.getTime();
+  return time === null || time <= now.getTime() + slackMs;
 }
 
 function startOfDay(time: number): number {

@@ -13,6 +13,7 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
+import "@xyflow/react/style.css";
 import { ArrowLeft, ArrowRight, Check as CheckIcon, LoaderCircle, NotebookPen } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
@@ -33,9 +34,12 @@ import {
 
 import { BoardPlayer } from "@/components/board";
 import { DueLabel } from "@/components/due-label";
+import { preloadNoteEditor } from "@/components/project-notes";
 import { ProjectNotesDrawer } from "@/components/project-notes-drawer";
 import { SceneView } from "@/components/scene";
-import { hasBeats } from "@/lib/scene";
+import { compilePattern } from "@/lib/patterns";
+import { hasBeats, isPatternScene } from "@/lib/scene";
+import { warmBeats } from "@/lib/tts";
 import { Button } from "@/components/ui/button";
 import {
   completeTopic,
@@ -49,6 +53,7 @@ import {
   type Confidence,
   type AskCard,
   type Lesson,
+  type LessonCheck,
   type LessonDraft,
   type LessonPart,
   type LessonSection,
@@ -159,6 +164,18 @@ type Stage = {
   peeked: boolean;
   onPeek: (peeked: boolean) => void;
 };
+
+const NONE = {};
+
+/** Runs `work` when the browser is idle; returns a cancel. */
+function whenIdle(work: () => void): () => void {
+  if (typeof requestIdleCallback === "function") {
+    const id = requestIdleCallback(work, { timeout: 2000 });
+    return () => cancelIdleCallback(id);
+  }
+  const id = setTimeout(work, 200);
+  return () => clearTimeout(id);
+}
 
 const StageContext = createContext<Stage>({
   selection: null,
@@ -490,7 +507,18 @@ function AskCard({ ask }: { ask: Ask }) {
   );
 }
 
-type CardData = { card: Card; current: boolean; title: string; lesson: LessonSection };
+// Only what the card draws, so a card whose content is finished skips the re-render a new draft causes.
+type CardData = {
+  kind: Card["kind"];
+  index: number;
+  current: boolean;
+  title: string;
+  objective?: string;
+  misconception?: string;
+  part?: LessonPart;
+  check?: LessonCheck[];
+  next?: string[];
+};
 type CardNode = Node<CardData, "card">;
 
 // A drafted card has not been through the server's schema check, so a malformed one blanks its card
@@ -520,7 +548,7 @@ const LessonCard = memo(function LessonCard({ id, data }: NodeProps<CardNode>) {
   const report = useContext(Measure);
   const { asks } = useContext(StageContext);
   const ref = useRef<HTMLDivElement>(null);
-  const { card, current, title, lesson } = data;
+  const { kind, index, current, title, objective, misconception, part, check, next } = data;
 
   // Report the real height, so the chain makes room as the card grows.
   const measure = useCallback(() => {
@@ -542,33 +570,36 @@ const LessonCard = memo(function LessonCard({ id, data }: NodeProps<CardNode>) {
       className={`board-card nopan pointer-events-auto relative text-left ${current ? "" : "is-faded"}`}
     >
       <Handle type="target" position={Position.Top} isConnectable={false} className="opacity-0!" />
-      <CardBoundary reset={lesson}>
-        {card.kind === "header" ? (
+      <CardBoundary reset={data}>
+        {kind === "header" ? (
           <header>
             <p className="board-eyebrow">Lesson</p>
             <h1 className="board-question">{title}</h1>
-            {lesson.objective && <p className="board-note">{lesson.objective}</p>}
-            {lesson.misconception && (
+            {objective && <p className="board-note">{objective}</p>}
+            {misconception && (
               <p className="board-note">
                 <strong className="marker-red">
                   At the end you&apos;ll explain {title} to a beginner who thinks
                 </strong>{" "}
-                {lesson.misconception.replace(/[.!?]+$/, "")}.
+                {misconception.replace(/[.!?]+$/, "")}.
               </p>
             )}
           </header>
-        ) : card.kind === "part" ? (
-          <PartBody part={lesson.parts[card.index]} index={card.index} current={current} />
-        ) : card.kind === "check" ? (
-          <Check questions={lesson.check} index={card.index} next={suggestions(lesson, title)} />
+        ) : kind === "part" ? (
+          <PartBody part={part!} index={index} current={current} />
+        ) : kind === "check" ? (
+          <Check questions={check!} index={index} next={suggestions({ next }, title)} />
         ) : (
-          <AskCard ask={asks[card.index]} />
+          <AskCard ask={asks[index]} />
         )}
       </CardBoundary>
       <Handle type="source" position={Position.Bottom} isConnectable={false} className="opacity-0!" />
     </div>
   );
-});
+},
+(prev, next) =>
+  prev.id === next.id &&
+  (Object.keys(next.data) as (keyof CardData)[]).every((key) => prev.data[key] === next.data[key]));
 
 const nodeTypes = { card: LessonCard };
 
@@ -671,7 +702,17 @@ function Board({
     height: heightOf(index),
     draggable: false,
     selectable: false,
-    data: { card, current: index === position, title, lesson },
+    data: {
+      kind: card.kind,
+      index: card.kind === "header" ? 0 : card.index,
+      current: index === position,
+      title,
+      objective: card.kind === "header" ? lesson.objective : undefined,
+      misconception: card.kind === "header" ? lesson.misconception : undefined,
+      part: card.kind === "part" ? lesson.parts[card.index] : undefined,
+      check: card.kind === "check" ? lesson.check : undefined,
+      next: card.kind === "check" ? lesson.next : undefined,
+    },
   }));
   const edges: Edge[] = nodes.slice(1).map((_, index) => ({
     id: `${cardId(index)}-${cardId(index + 1)}`,
@@ -952,6 +993,7 @@ export function LessonView({
   onSectionChange,
   onContextChange,
   asks = [],
+  nextHref,
 }: {
   projectId: string;
   topicId: string;
@@ -966,6 +1008,8 @@ export function LessonView({
   onSectionChange?: (section: number) => void;
   onContextChange?: (context: AskContext) => void;
   asks?: Ask[];
+  /** The topic the learner most likely opens after this one. */
+  nextHref?: string;
 }) {
   const { getToken } = useAuth();
   const router = useRouter();
@@ -1314,6 +1358,71 @@ export function LessonView({
     onContextChange?.({ card: askCard, prose: askProse });
   }, [onContextChange, askCard, askProse]);
 
+  const ready = current.kind === "ready";
+  const upcoming = cards[shownPosition + 1];
+  const upcomingScene = upcoming?.kind === "part" ? section?.parts[upcoming.index]?.scene : undefined;
+  useEffect(() => {
+    if (!ready || !nextHref) return;
+    return whenIdle(() => router.prefetch(nextHref));
+  }, [ready, nextHref, router]);
+  useEffect(() => {
+    if (!ready) return;
+    return whenIdle(() => {
+      if (upcomingScene && hasBeats(upcomingScene)) {
+        const scene = isPatternScene(upcomingScene) ? compilePattern(upcomingScene) : upcomingScene;
+        warmBeats(scene.beats, getToken);
+      }
+    });
+  }, [ready, upcomingScene, getToken]);
+
+  const submitTeachBackPart = useCallback(
+    (part: number) => void submitTeachBack(part),
+    [submitTeachBack],
+  );
+  const peek = useCallback((next: boolean) => {
+    setPeeked(next);
+    if (next) everPeeked.current = true;
+  }, []);
+  const sectionPicked = picked[sectionIndex] ?? NONE;
+  const sectionTeachBack = teachBack[sectionIndex] ?? NONE;
+  const sectionGrades = teachBackGrades[sectionIndex] ?? NONE;
+  const stage: Stage = useMemo(
+    () => ({
+      selection,
+      onSelect,
+      onAsk,
+      onExplain,
+      asks: sectionAsks,
+      section: sectionIndex,
+      picked: sectionPicked,
+      onPick: pick,
+      onCommit: commit,
+      teachBack: sectionTeachBack,
+      onTeachBack: writeTeachBack,
+      teachBackGrades: sectionGrades,
+      onTeachBackSubmit: submitTeachBackPart,
+      peeked,
+      onPeek: peek,
+    }),
+    [
+      selection,
+      onSelect,
+      onAsk,
+      onExplain,
+      sectionAsks,
+      sectionIndex,
+      sectionPicked,
+      pick,
+      commit,
+      sectionTeachBack,
+      writeTeachBack,
+      sectionGrades,
+      submitTeachBackPart,
+      peeked,
+      peek,
+    ],
+  );
+
   if (current.kind === "loading" || (current.kind === "drafting" && cards.length === 0)) {
     return (
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-3 px-4 pt-24">
@@ -1346,28 +1455,7 @@ export function LessonView({
   const speedText = speedParts.join(" · ");
 
   return (
-    <StageContext.Provider
-      value={{
-        selection,
-        onSelect,
-        onAsk,
-        onExplain,
-        asks: sectionAsks,
-        section: sectionIndex,
-        picked: picked[sectionIndex] ?? {},
-        onPick: pick,
-        onCommit: commit,
-        teachBack: teachBack[sectionIndex] ?? {},
-        onTeachBack: writeTeachBack,
-        teachBackGrades: teachBackGrades[sectionIndex] ?? {},
-        onTeachBackSubmit: (part) => void submitTeachBack(part),
-        peeked,
-        onPeek: (next) => {
-          setPeeked(next);
-          if (next) everPeeked.current = true;
-        },
-      }}
-    >
+    <StageContext.Provider value={stage}>
       <div ref={attachRoot} className="relative h-full min-h-0 w-full">
         {/* ponytail: text stays in the DOM so the lesson reads without the canvas */}
         <ol className="sr-only" aria-label="Lesson text">
@@ -1414,6 +1502,8 @@ export function LessonView({
           size="sm"
           aria-expanded={notesOpen}
           onClick={() => setNotesOpen((open) => !open)}
+          onPointerEnter={preloadNoteEditor}
+          onFocus={preloadNoteEditor}
           className="pointer-events-auto absolute top-3 left-3 z-10 shadow-xs"
         >
           <NotebookPen aria-hidden="true" />
