@@ -697,8 +697,8 @@ class BoardArrow(BoardActionBase):
     labelAt: BoardPoint | None = None
 
 
-ItemLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=28)]
-ItemNote = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=48)]
+ItemLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=24)]
+ItemNote = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
 
 
 class BoardBox(BoardActionBase):
@@ -827,18 +827,18 @@ PatternTreeItem.model_rebuild()
 
 
 class CompareSide(BaseModel):
-    title: Title
+    title: ItemLabel
     items: Annotated[list[PatternItem], Field(min_length=1, max_length=4)]
 
 
 class TransformSide(BaseModel):
-    title: Title | None = None
+    title: ItemLabel | None = None
     items: Annotated[list[PatternItem], Field(min_length=1, max_length=4)]
 
 
 class PlotValue(BaseModel):
     label: ItemLabel
-    value: Num
+    value: Annotated[Num, Field(ge=0)]
 
 
 class FlowData(BaseModel):
@@ -856,13 +856,13 @@ class CycleData(BaseModel):
 
 class TraceData(BaseModel):
     items: Annotated[list[PatternItem], Field(min_length=2, max_length=8)]
-    pointerLabel: Title | None = None
+    pointerLabel: ItemLabel | None = None
 
 
 class TransformData(BaseModel):
     before: TransformSide
     after: TransformSide
-    label: Title | None = None
+    label: ItemLabel | None = None
 
 
 class CauseData(BaseModel):
@@ -874,9 +874,9 @@ class CauseData(BaseModel):
 class PlotData(BaseModel):
     kind: Literal["bars", "line"] | None = None
     values: Annotated[list[PlotValue], Field(min_length=2, max_length=8)]
-    yLabel: Title | None = None
-    threshold: Num | None = None
-    thresholdLabel: Title | None = None
+    yLabel: ItemLabel | None = None
+    threshold: Annotated[Num, Field(ge=0)] | None = None
+    thresholdLabel: ItemLabel | None = None
 
 
 class HierarchyData(BaseModel):
@@ -895,7 +895,7 @@ class PatternTransition(BaseModel):
     id: ShortId
     from_: ShortId = Field(alias="from")
     to: ShortId
-    label: Title | None = None
+    label: ItemLabel | None = None
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -921,10 +921,10 @@ class QuadrantItem(BaseModel):
 
 
 class QuadrantData(BaseModel):
-    xLabel: Title
-    yLabel: Title
+    xLabel: ItemLabel
+    yLabel: ItemLabel
     items: Annotated[list[QuadrantItem], Field(min_length=1, max_length=6)]
-    quadrants: list[Title] | None = None
+    quadrants: list[ItemLabel] | None = None
 
     @model_validator(mode="after")
     def four_quadrants(self) -> Self:
@@ -969,12 +969,19 @@ PatternRef = Annotated[
 
 
 class PatternBeat(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     say: Sentence
     reveal: Annotated[list[PatternRef], Field(max_length=12)] | None = None
     focus: Annotated[list[PatternRef], Field(max_length=12)] | None = None
     hold: Annotated[Num, Field(ge=0, le=5)] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def no_raw_write(cls, value):
+        if isinstance(value, dict) and "write" in value:
+            raise ValueError("a pattern beat takes reveal and focus, not write")
+        return value
 
 
 def _tree_ids(item: PatternTreeItem, depth: int, ids: list[str]) -> None:
@@ -1016,17 +1023,25 @@ def _pattern_ids(pattern: str, data) -> set[str]:
         ids = [item.id for item in data.layers]
     elif pattern == "state":
         state_ids = {item.id for item in data.states}
+        pairs: set[tuple[str, str]] = set()
         for tr in data.transitions:
             if tr.from_ not in state_ids or tr.to not in state_ids:
                 raise ValueError(f"transition {tr.id!r} names an unknown state")
+            if (tr.from_, tr.to) in pairs:
+                raise ValueError(f"duplicate transition from {tr.from_!r} to {tr.to!r}")
+            pairs.add((tr.from_, tr.to))
         ids = [item.id for item in data.states] + [tr.id for tr in data.transitions]
     elif pattern == "network":
         node_ids = {item.id for item in data.nodes}
+        pairs = set()
         for edge in data.edges:
             if edge.from_ not in node_ids or edge.to not in node_ids:
                 raise ValueError(f"edge {edge.id!r} names an unknown node")
             if edge.from_ == edge.to:
                 raise ValueError(f"network edge {edge.id!r} cannot loop to its own node")
+            if (edge.from_, edge.to) in pairs:
+                raise ValueError(f"duplicate edge from {edge.from_!r} to {edge.to!r}")
+            pairs.add((edge.from_, edge.to))
         ids = [item.id for item in data.nodes] + [edge.id for edge in data.edges]
     elif pattern == "quadrant":
         ids = [item.id for item in data.items]
@@ -1126,16 +1141,23 @@ class Scene(BaseModel):
                 raise ValueError(f"a board scene has 1 to {MAX_BEATS} beats")
             if sum(len(beat.write) for beat in self.beats) > MAX_ACTIONS:
                 raise ValueError(f"at most {MAX_ACTIONS} actions")
-            action_ids = {
-                action.id
-                for beat in self.beats
-                for action in beat.write
-                if action.op not in ("clear", "move") and action.id is not None
-            }
+            action_ids: set[str] = set()
+            live: set[str] = set()
             for beat in self.beats:
                 for action in beat.write:
-                    if action.op == "move" and action.target not in action_ids:
-                        raise ValueError(f"move target {action.target!r} is not an action id")
+                    if action.op == "clear":
+                        live.clear()
+                        continue
+                    if action.op == "move":
+                        if action.target not in live:
+                            raise ValueError(f"move target {action.target!r} is not an action id")
+                        continue
+                    if action.id is None:
+                        continue
+                    if action.id in action_ids:
+                        raise ValueError(f"duplicate action id {action.id!r}")
+                    action_ids.add(action.id)
+                    live.add(action.id)
                 for ref in beat.focus or []:
                     if ref not in action_ids:
                         raise ValueError(f"unknown focus id {ref!r}")

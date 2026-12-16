@@ -4756,3 +4756,73 @@ def test_model_audio_field_is_not_stored():
     }]))
     stored = main.usable_lesson(reply, "standard").stored()
     assert "audio" not in stored["parts"][0]["scene"]["beats"][0]
+
+
+def test_plot_rejects_negative_values_and_threshold():
+    values = pattern_scene("plot", {"values": [{"label": "A", "value": -1.0}, {"label": "B", "value": 2.0}]})
+    with pytest.raises(ValueError):
+        main.usable_lesson(drawn(values), "standard")
+    threshold = pattern_scene(
+        "plot",
+        {"values": [{"label": "A", "value": 1.0}, {"label": "B", "value": 2.0}], "threshold": -1.0},
+    )
+    with pytest.raises(ValueError):
+        main.usable_lesson(drawn(threshold), "standard")
+
+
+def test_duplicate_state_transitions_and_network_edges_are_rejected():
+    state = pattern_scene(
+        "state",
+        {
+            "states": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "transitions": [
+                {"id": "t1", "from": "a", "to": "b"},
+                {"id": "t2", "from": "a", "to": "b"},
+            ],
+        },
+    )
+    with pytest.raises(ValueError):
+        main.usable_lesson(drawn(state), "standard")
+    network = pattern_scene(
+        "network",
+        {
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "edges": [
+                {"id": "e1", "from": "a", "to": "b"},
+                {"id": "e2", "from": "a", "to": "b"},
+            ],
+        },
+    )
+    with pytest.raises(ValueError):
+        main.usable_lesson(drawn(network), "standard")
+
+
+def test_raw_duplicate_ids_and_moves_before_target_are_rejected():
+    duplicate = drawn(beats_scene(beats=[{
+        "say": "x",
+        "write": [
+            {"op": "box", "id": "a", "at": [10, 10], "w": 40, "h": 30},
+            {"op": "box", "id": "a", "at": [80, 10], "w": 40, "h": 30},
+        ],
+    }]))
+    with pytest.raises(ValueError):
+        main.usable_lesson(duplicate, "standard")
+    early_move = drawn(beats_scene(beats=[{
+        "say": "x",
+        "write": [
+            {"op": "move", "target": "a", "to": [20, 20]},
+            {"op": "box", "id": "a", "at": [10, 10], "w": 40, "h": 30},
+        ],
+    }]))
+    with pytest.raises(ValueError):
+        main.usable_lesson(early_move, "standard")
+
+
+def test_stray_cue_on_pattern_beat_is_ignored():
+    scene = pattern_scene(
+        "flow",
+        {"items": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]},
+        [{"say": "A.", "reveal": ["a"], "focus": ["a"], "cue": "A"}],
+    )
+    stored = main.usable_lesson(drawn(scene), "standard").stored()
+    assert "cue" not in stored["parts"][0]["scene"]["beats"][0]
