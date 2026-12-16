@@ -142,6 +142,10 @@ async def migrate():
             ADD COLUMN IF NOT EXISTS depth text NOT NULL DEFAULT 'standard'
             """)
         await conn.execute("""
+            ALTER TABLE projects
+            ADD COLUMN IF NOT EXISTS reviews jsonb NOT NULL DEFAULT '{}'::jsonb
+            """)
+        await conn.execute("""
             CREATE INDEX IF NOT EXISTS projects_user_id_id_idx
             ON projects (user_id, id)
             """)
@@ -388,7 +392,7 @@ async def course(user_id: str, project_id: int) -> dict | None:
     async with database() as conn:
         rows = await conn.execute(
             """
-            SELECT roadmap, graphs, ARRAY(SELECT jsonb_object_keys(lessons)), depth
+            SELECT roadmap, graphs, ARRAY(SELECT jsonb_object_keys(lessons)), depth, reviews
             FROM projects WHERE user_id = %s AND id = %s
             """,
             (user_id, project_id),
@@ -396,7 +400,45 @@ async def course(user_id: str, project_id: int) -> dict | None:
         row = await rows.fetchone()
         if row is None:
             return None
-        return {"topics": row[0], "graphs": row[1], "taught": row[2], "depth": row[3]}
+        return {
+            "topics": row[0],
+            "graphs": row[1],
+            "taught": row[2],
+            "depth": row[3],
+            "reviews": row[4],
+        }
+
+
+async def review_source(user_id: str, project_id: int) -> dict | None:
+    async with database() as conn:
+        rows = await conn.execute(
+            "SELECT roadmap, lessons, reviews FROM projects WHERE user_id = %s AND id = %s",
+            (user_id, project_id),
+        )
+        row = await rows.fetchone()
+        if row is None:
+            return None
+        return {"topics": row[0], "lessons": row[1], "reviews": row[2]}
+
+
+async def update_review(user_id: str, project_id: int, topic_id: str, update) -> dict | None:
+    """Apply update to the topic's stored memory card under the project's row lock."""
+    async with database() as conn, conn.transaction():
+        rows = await conn.execute(
+            "SELECT roadmap, reviews FROM projects WHERE user_id = %s AND id = %s FOR UPDATE",
+            (user_id, project_id),
+        )
+        row = await rows.fetchone()
+        if row is None or not any(topic.get("id") == topic_id for topic in row[0]):
+            return None
+        reviews = dict(row[1] or {})
+        card = update(reviews.get(topic_id))
+        reviews[topic_id] = card
+        await conn.execute(
+            "UPDATE projects SET reviews = %s WHERE user_id = %s AND id = %s",
+            (Jsonb(reviews), user_id, project_id),
+        )
+        return card
 
 
 async def all_lessons() -> list[tuple[str, int, str, dict]]:
