@@ -156,8 +156,16 @@ def _synthesize_cached(cache_key: str, render) -> bytes:
 
 
 def synthesize(text: str) -> bytes:
-    api_key = os.getenv("CARTESIA_API_KEY")
-    if api_key:
+    provider = os.getenv("TTS_PROVIDER", "cartesia").strip().lower() or "cartesia"
+    if provider not in ("kokoro", "cartesia"):
+        raise ValueError(f"Unknown TTS_PROVIDER {provider!r}; expected 'kokoro' or 'cartesia'")
+    if provider == "cartesia":
+        api_key = os.getenv("CARTESIA_API_KEY")
+        if not api_key:
+            raise RuntimeError(
+                "CARTESIA_API_KEY is required when TTS_PROVIDER=cartesia. "
+                "Set CARTESIA_API_KEY, or set TTS_PROVIDER=kokoro for local development."
+            )
         model = os.getenv("CARTESIA_MODEL_ID", CARTESIA_MODEL)
         voice = os.getenv("CARTESIA_VOICE_ID", CARTESIA_VOICE)
         speed = float(os.getenv("CARTESIA_SPEED", "1.0"))

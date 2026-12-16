@@ -25,7 +25,8 @@ def run_all(targets):
 
 
 def kokoro_only(monkeypatch, tmp_path, model):
-    monkeypatch.delenv("CARTESIA_API_KEY", raising=False)
+    monkeypatch.setenv("TTS_PROVIDER", "kokoro")
+    monkeypatch.setenv("CARTESIA_API_KEY", "test-key")
     monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(tts, "get_kokoro", lambda: model)
 
