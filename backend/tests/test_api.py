@@ -673,7 +673,7 @@ def test_prior_knowledge_caps_objective_and_falls_back_to_title():
 
 @pytest.fixture
 def lesson_stores():
-    return {"lessons": {}, "graphs": {}}
+    return {"lessons": {}, "graphs": {}, "notes": {}}
 
 
 @pytest.fixture
@@ -681,6 +681,7 @@ def lessons(signed_in, monkeypatch, lesson_stores):
     """Stand in for the projects table: project 1 exists and belongs to the signed-in user."""
     stored = lesson_stores["lessons"]
     graphs = lesson_stores["graphs"]
+    notes = lesson_stores["notes"]
 
     async def topic_ids(user_id, project_id):
         if (user_id, project_id) != ("user", 1):
@@ -724,6 +725,15 @@ def lessons(signed_in, monkeypatch, lesson_stores):
             return None
         return graphs.setdefault((user_id, project_id, topic_id), graph_data)
 
+    async def read_note(user_id, project_id, topic_id):
+        return notes.get((user_id, project_id, topic_id))
+
+    async def write_note(user_id, project_id, topic_id, blocks):
+        if project_id != 1:
+            return None
+        notes[(user_id, project_id, topic_id)] = blocks
+        return blocks
+
     async def project(user_id, project_id):
         if (user_id, project_id) != ("user", 1):
             return None
@@ -746,6 +756,8 @@ def lessons(signed_in, monkeypatch, lesson_stores):
     monkeypatch.setattr(db, "write_lesson", write_lesson)
     monkeypatch.setattr(db, "read_graph", read_graph)
     monkeypatch.setattr(db, "write_graph", write_graph)
+    monkeypatch.setattr(db, "read_note", read_note)
+    monkeypatch.setattr(db, "write_note", write_note)
     monkeypatch.setattr(db, "project", project)
     monkeypatch.setattr(main, "graph_turn", default_graph)
     return stored
@@ -1367,6 +1379,96 @@ def test_ask_rejects_a_malformed_request(lessons, monkeypatch, bad):
     calls = serve_asks(monkeypatch, "Because.")
     assert post_ask(**bad).status_code == 422
     assert calls == []
+
+
+BLOCKS = [{"id": "b1", "type": "paragraph", "content": "TTL drops answers."}]
+
+
+def get_note(project_id=1, topic_id="step-2"):
+    return client.get(f"/api/projects/{project_id}/notes/{topic_id}")
+
+
+def put_note(blocks=None, project_id=1, topic_id="step-2"):
+    return client.put(
+        f"/api/projects/{project_id}/notes/{topic_id}",
+        json={"blocks": BLOCKS if blocks is None else blocks},
+    )
+
+
+def test_notes_require_auth():
+    assert get_note().status_code == 401
+    assert put_note().status_code == 401
+
+
+def test_note_round_trips_and_overwrites(lessons, lesson_stores, monkeypatch):
+    empty = get_note(topic_id="step-1")
+    assert empty.status_code == 200
+    assert empty.headers["Cache-Control"] == "no-store"
+    assert empty.json() == {"blocks": []}
+
+    res = put_note()
+    assert res.status_code == 200
+    assert res.json() == {"blocks": BLOCKS}
+    assert get_note().json() == {"blocks": BLOCKS}
+    assert lesson_stores["notes"] == {("user", 1, "step-2"): BLOCKS}
+
+    other = [{"id": "b2", "type": "paragraph", "content": "Replaced."}]
+    assert put_note(other).json() == {"blocks": other}
+    assert get_note().json() == {"blocks": other}
+    assert get_note(topic_id="step-1").json() == {"blocks": []}
+
+    assert put_note(project_id=2).status_code == 404
+    assert get_note(project_id=2).status_code == 404
+    res = get_note(topic_id="step-3")
+    assert (res.status_code, res.json()) == (404, {"detail": "No such topic"})
+    assert put_note(topic_id="step-3").status_code == 404
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": "someone-else"})
+    assert get_note().status_code == 404
+    assert put_note().status_code == 404
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param({}, id="blocks missing"),
+        pytest.param({"blocks": "text"}, id="blocks not a list"),
+        pytest.param({"blocks": [{}] * 2001}, id="too many blocks"),
+        pytest.param({"blocks": [{"text": "x" * 1_000_001}]}, id="oversized note"),
+    ],
+)
+def test_note_rejects_a_malformed_request(lessons, lesson_stores, bad):
+    res = client.put("/api/projects/1/notes/step-2", json=bad)
+    assert res.status_code == 422
+    assert lesson_stores["notes"] == {}
+
+
+def test_notes_persist_and_isolate_users(chat_users, monkeypatch):
+    user_id, other_user = chat_users
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
+    roadmap = [{"id": "step-1", "title": "Names to numbers"}, {"id": "step-2", "title": "Caching"}]
+    project_id = asyncio.run(db.add_project(user_id, "Understand DNS", GOAL, roadmap, {}))
+    second = [{"id": "b2", "type": "paragraph", "content": "Overwritten."}]
+
+    assert client.get(f"/api/projects/{project_id}/notes/step-1").json() == {"blocks": []}
+    res = client.put(f"/api/projects/{project_id}/notes/step-1", json={"blocks": BLOCKS})
+    assert res.status_code == 200
+    assert res.json() == {"blocks": BLOCKS}
+    assert client.get(f"/api/projects/{project_id}/notes/step-1").json() == {"blocks": BLOCKS}
+
+    assert client.put(f"/api/projects/{project_id}/notes/step-1", json={"blocks": second}).json() == {
+        "blocks": second
+    }
+    assert asyncio.run(db.read_note(user_id, project_id, "step-1")) == second
+    assert asyncio.run(db.read_note(user_id, project_id, "step-2")) is None
+
+    assert client.put(f"/api/projects/{project_id}/notes/step-9", json={"blocks": BLOCKS}).status_code == 404
+    assert client.get(f"/api/projects/{project_id}/notes/step-9").status_code == 404
+    assert asyncio.run(db.read_note(other_user, project_id, "step-1")) is None
+    assert asyncio.run(db.write_note(other_user, project_id, "step-1", BLOCKS)) is None
+
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": other_user})
+    assert client.get(f"/api/projects/{project_id}/notes/step-1").status_code == 404
+    assert client.put(f"/api/projects/{project_id}/notes/step-1", json={"blocks": BLOCKS}).status_code == 404
 
 
 @pytest.fixture

@@ -98,6 +98,10 @@ async def migrate():
             """)
         await conn.execute("""
             ALTER TABLE projects
+            ADD COLUMN IF NOT EXISTS notes jsonb NOT NULL DEFAULT '{}'::jsonb
+            """)
+        await conn.execute("""
+            ALTER TABLE projects
             ADD COLUMN IF NOT EXISTS logo text
             """)
         await conn.execute("""
@@ -391,6 +395,39 @@ async def write_graph(user_id: str, project_id: int, topic_id: str, graph: dict)
             {
                 "topic": topic_id,
                 "graph": Jsonb(graph),
+                "user": user_id,
+                "project": project_id,
+            },
+        )
+        row = await rows.fetchone()
+        return row and row[0]
+
+
+async def read_note(user_id: str, project_id: int, topic_id: str) -> list[dict] | None:
+    async with database() as conn:
+        rows = await conn.execute(
+            "SELECT notes -> %s::text FROM projects WHERE user_id = %s AND id = %s",
+            (topic_id, user_id, project_id),
+        )
+        row = await rows.fetchone()
+        return row and row[0]
+
+
+async def write_note(
+    user_id: str, project_id: int, topic_id: str, blocks: list[dict]
+) -> list[dict] | None:
+    """The note now stored for the topic, or None when the user has no such project."""
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            UPDATE projects
+            SET notes = jsonb_set(notes, ARRAY[%(topic)s::text], %(blocks)s)
+            WHERE user_id = %(user)s AND id = %(project)s
+            RETURNING notes -> %(topic)s::text
+            """,
+            {
+                "topic": topic_id,
+                "blocks": Jsonb(blocks),
                 "user": user_id,
                 "project": project_id,
             },
