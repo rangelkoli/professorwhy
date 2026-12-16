@@ -1,26 +1,23 @@
 "use client";
 
 import type { Block } from "@blocknote/core";
+import { useAuth } from "@clerk/nextjs";
 import { BlockNoteView } from "@blocknote/mantine";
 import "@blocknote/mantine/style.css";
 import { useCreateBlockNote } from "@blocknote/react";
 import { useCallback, useEffect, useRef } from "react";
 
-import { saveNote } from "@/lib/notes";
+import { saveProjectNote } from "@/lib/notes";
 
 export type SaveStatus = "saved" | "saving" | "error";
 
-export default function TopicNotesEditor({
-  token,
+export default function ProjectNoteEditor({
   projectId,
-  topicId,
   blocks,
   retry,
   onStatus,
 }: {
-  token: string;
   projectId: string;
-  topicId: string;
   blocks: Block[];
   retry: number;
   onStatus: (status: SaveStatus) => void;
@@ -32,10 +29,13 @@ export default function TopicNotesEditor({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const alive = useRef(true);
   const status = useRef(onStatus);
+  const { getToken } = useAuth();
+  const tokenFor = useRef(getToken);
 
   useEffect(() => {
     status.current = onStatus;
-  }, [onStatus]);
+    tokenFor.current = getToken;
+  }, [onStatus, getToken]);
 
   const flush = useCallback(async () => {
     if (timer.current) {
@@ -49,7 +49,9 @@ export default function TopicNotesEditor({
         dirty.current = false;
         status.current("saving");
         try {
-          await saveNote(token, projectId, topicId, latest.current);
+          const token = await tokenFor.current();
+          if (!token) throw new Error("Signed out");
+          await saveProjectNote(token, projectId, latest.current);
         } catch {
           dirty.current = true;
           if (alive.current) status.current("error");
@@ -60,13 +62,25 @@ export default function TopicNotesEditor({
     } finally {
       saving.current = false;
     }
-  }, [token, projectId, topicId]);
+  }, [projectId]);
 
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
       void flush();
+    };
+  }, [flush]);
+
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") void flush();
+    };
+    window.addEventListener("pagehide", onHide);
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      document.removeEventListener("visibilitychange", onHide);
     };
   }, [flush]);
 

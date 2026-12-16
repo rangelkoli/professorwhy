@@ -31,8 +31,8 @@ import {
   type ReactNode,
 } from "react";
 
+import { ProjectNotesDrawer } from "@/components/project-notes-drawer";
 import { SceneView } from "@/components/scene";
-import { TopicNotes } from "@/components/topic-notes";
 import { Button } from "@/components/ui/button";
 import {
   completeTopic,
@@ -1113,10 +1113,9 @@ export function LessonView({
           Notes
         </Button>
         {notesOpen && (
-          <TopicNotes
-            key={`${projectId}:${topicId}`}
+          <ProjectNotesDrawer
+            key={projectId}
             projectId={projectId}
-            topicId={topicId}
             title={title}
             onClose={() => setNotesOpen(false)}
           />

@@ -9,6 +9,7 @@ import {
   LogOut,
   MessageSquare,
   Network,
+  NotebookPen,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -75,6 +76,7 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
   const currentProjectId = pathname.match(/^\/dashboard\/projects\/([^/]+)/)?.[1];
   const isDashboardHome = pathname === "/dashboard";
   const isMastery = pathname === "/dashboard/mastery";
+  const isNotes = pathname === "/dashboard/notes";
   const isChat = pathname === "/dashboard/chat";
 
   useEffect(() => {
@@ -147,6 +149,23 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                 <span className="group-data-[collapsible=icon]:hidden">
                   Mastery map
                 </span>
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              asChild
+              aria-label="Notes"
+              tooltip="Notes"
+              isActive={isNotes}
+              className="font-medium"
+            >
+              <Link
+                href="/dashboard/notes"
+                aria-current={isNotes ? "page" : undefined}
+              >
+                <NotebookPen />
+                <span className="group-data-[collapsible=icon]:hidden">Notes</span>
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>

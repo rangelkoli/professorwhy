@@ -157,6 +157,26 @@
   line-height: 1.6;
 }
 
+.notes-page .bn-editor {
+  min-height: 60vh;
+  padding: 24px 20px 96px;
+}
+@media (min-width: 640px) {
+  .notes-page .bn-editor {
+    padding-inline: 56px;
+  }
+}
+.notes-page .bn-editor > .bn-block-group > .bn-block-outer > .bn-block > [data-content-type="heading"][data-level="2"] {
+  --level: 1.5em;
+  font-family: var(--font-marker);
+  color: var(--marker-ink);
+}
+.notes-page .bn-editor > .bn-block-group > .bn-block-outer:not(:first-child):has(> .bn-block > [data-content-type="heading"][data-level="2"]) {
+  margin-top: 28px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
 /* The lesson whiteboard: flat ground, everything on it written in marker. */
 .react-flow {
   --xy-background-color: var(--background);

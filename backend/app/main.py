@@ -4,6 +4,7 @@ import logging
 import os
 import random
 import re
+import uuid
 from html import escape
 from typing import Annotated, Literal, Self
 from xml.etree import ElementTree
@@ -157,6 +158,51 @@ class NoteBody(BaseModel):
 
 class NoteOut(BaseModel):
     blocks: list[dict]
+
+
+class NotesOut(BaseModel):
+    notes: dict[str, list[dict]]
+
+
+def note_text(block: dict) -> str:
+    content = block.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        return "".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        ).strip()
+    return ""
+
+
+def lesson_heading(topic: dict) -> dict:
+    return {
+        "id": str(uuid.uuid4()),
+        "type": "heading",
+        "props": {"level": 2, "textAlignment": "left"},
+        "content": [{"type": "text", "text": topic.get("title") or topic["id"], "styles": {}}],
+        "children": [],
+    }
+
+
+def project_note_doc(stored: dict) -> list[dict]:
+    """One continuous note for the project, with a heading for every lesson."""
+    doc = list(stored.get("blocks") or [])
+    legacy = stored.get("legacy") or {}
+    topics = stored.get("topics") or []
+    if not doc and legacy:
+        for topic in topics:
+            blocks = legacy.get(topic["id"]) or []
+            if blocks:
+                doc.append(lesson_heading(topic))
+                doc.extend(blocks)
+    headings = {
+        note_text(block) for block in doc if block.get("type") == "heading"
+    }
+    for topic in topics:
+        if (topic.get("title") or topic["id"]) not in headings:
+            doc.append(lesson_heading(topic))
+    return doc
 
 
 QUIZ_CAP, QUIZ_FLOOR = 8, 3
@@ -1127,6 +1173,38 @@ async def get_graph(
         raise HTTPException(status_code=404, detail="No lesson for this topic")
     response.headers["Cache-Control"] = "no-store"
     return graph
+
+
+@app.get("/api/projects/{project_id}/note")
+async def get_project_note(
+    project_id: int, response: Response, user_id: str = Depends(chat_owner)
+) -> NoteOut:
+    stored = await db.read_project_note(user_id, project_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    response.headers["Cache-Control"] = "no-store"
+    return NoteOut(blocks=project_note_doc(stored))
+
+
+@app.put("/api/projects/{project_id}/note")
+async def put_project_note(
+    project_id: int, req: NoteBody, user_id: str = Depends(chat_owner)
+) -> NoteOut:
+    stored = await db.write_project_note(user_id, project_id, req.blocks)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    return NoteOut(blocks=stored)
+
+
+@app.get("/api/projects/{project_id}/notes")
+async def get_notes(
+    project_id: int, response: Response, user_id: str = Depends(chat_owner)
+) -> NotesOut:
+    notes = await db.read_notes(user_id, project_id)
+    if notes is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    response.headers["Cache-Control"] = "no-store"
+    return NotesOut(notes=notes)
 
 
 @app.get("/api/projects/{project_id}/notes/{topic_id}")

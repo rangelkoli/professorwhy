@@ -131,6 +131,10 @@ async def migrate():
             """)
         await conn.execute("""
             ALTER TABLE projects
+            ADD COLUMN IF NOT EXISTS note jsonb NOT NULL DEFAULT '[]'::jsonb
+            """)
+        await conn.execute("""
+            ALTER TABLE projects
             ADD COLUMN IF NOT EXISTS logo text
             """)
         await conn.execute("""
@@ -437,6 +441,45 @@ async def read_note(user_id: str, project_id: int, topic_id: str) -> list[dict] 
         rows = await conn.execute(
             "SELECT notes -> %s::text FROM projects WHERE user_id = %s AND id = %s",
             (topic_id, user_id, project_id),
+        )
+        row = await rows.fetchone()
+        return row and row[0]
+
+
+async def read_notes(user_id: str, project_id: int) -> dict[str, list[dict]] | None:
+    async with database() as conn:
+        rows = await conn.execute(
+            "SELECT notes FROM projects WHERE user_id = %s AND id = %s",
+            (user_id, project_id),
+        )
+        row = await rows.fetchone()
+        return row and row[0]
+
+
+async def read_project_note(user_id: str, project_id: int) -> dict | None:
+    async with database() as conn:
+        rows = await conn.execute(
+            "SELECT note, notes, roadmap FROM projects WHERE user_id = %s AND id = %s",
+            (user_id, project_id),
+        )
+        row = await rows.fetchone()
+        if row is None:
+            return None
+        return {"blocks": row[0] or [], "legacy": row[1] or {}, "topics": row[2] or []}
+
+
+async def write_project_note(
+    user_id: str, project_id: int, blocks: list[dict]
+) -> list[dict] | None:
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            UPDATE projects
+            SET note = %(blocks)s
+            WHERE user_id = %(user)s AND id = %(project)s
+            RETURNING note
+            """,
+            {"blocks": Jsonb(blocks), "user": user_id, "project": project_id},
         )
         row = await rows.fetchone()
         return row and row[0]
