@@ -6,6 +6,7 @@ import {
   artifactKind,
   buildHtmlDocument,
   clampArtifactHeight,
+  detectArtifact,
   parseSceneCode,
   svgDataUri,
 } from "./artifact.ts";
@@ -233,4 +234,121 @@ test("parseSceneCode rejects unknown pattern names and empty raw text", () => {
   assert.equal(parseSceneCode(JSON.stringify(unknown)), null);
   const emptyText = { title: "Empty", beats: [{ say: "x", write: [{ op: "text", text: "  ", at: [10, 10] }] }] };
   assert.equal(parseSceneCode(JSON.stringify(emptyText)), null);
+});
+
+test("detectArtifact recognizes scene JSON behind json, empty, and unknown fences", () => {
+  const scene = JSON.stringify({ root: { t: "row", kids: [{ t: "node", id: "a", label: "A" }] } });
+  assert.equal(detectArtifact("json", scene), "scene");
+  assert.equal(detectArtifact("", scene), "scene");
+  assert.equal(detectArtifact("javascript", scene), "scene");
+  assert.equal(detectArtifact("text", scene), "scene");
+  assert.equal(detectArtifact("json", `\`\`\`json\n${scene}\n\`\`\``), "scene");
+  assert.equal(detectArtifact("json", '{"hello":"world"}'), null);
+  assert.equal(detectArtifact("json", '{"root":'), null);
+  assert.equal(detectArtifact("html", "<div>hi</div>"), "html");
+  assert.equal(detectArtifact("svg", "<svg/>"), "svg");
+  assert.equal(detectArtifact("scene", "{}"), "scene");
+  assert.equal(artifactKind("json"), null);
+});
+
+test("parseSceneCode parses a complete scene while streaming and rejects partial JSON", () => {
+  const scene = {
+    title: "Stream",
+    beats: [{ say: "One.", write: [{ op: "box", at: [20, 20], w: 120, h: 60, label: "Box" }] }],
+  };
+  const json = JSON.stringify(scene);
+  assert.deepEqual(parseSceneCode(json), scene);
+  assert.equal(parseSceneCode(json.slice(0, json.length - 2)), null);
+  assert.equal(parseSceneCode(json.slice(0, 40)), null);
+});
+
+test("parseSceneCode clips overlong raw labels and notes", () => {
+  const raw = {
+    title: "Long",
+    beats: [
+      {
+        say: "Long labels.",
+        write: [
+          { op: "box", at: [10, 10], w: 100, h: 60, label: "L".repeat(300), note: "N".repeat(100) },
+          { op: "icon", name: "cache", at: [60, 60], label: "I".repeat(300), note: "O".repeat(100) },
+        ],
+      },
+    ],
+  };
+  const parsed = parseSceneCode(JSON.stringify(raw));
+  assert.ok(parsed);
+  assert.equal(parsed.beats[0].write[0].label.length, 200);
+  assert.equal(parsed.beats[0].write[0].note.length, 40);
+  assert.equal(parsed.beats[0].write[1].label.length, 200);
+  assert.equal(parsed.beats[0].write[1].note.length, 40);
+
+  const pattern = {
+    title: "Notes",
+    pattern: "flow",
+    data: {
+      items: [
+        { id: "a", label: "A".repeat(80), note: "N".repeat(120) },
+        { id: "b", label: "B" },
+      ],
+    },
+    beats: [{ say: "A.", reveal: ["a"], hold: "0.5" }],
+  };
+  const parsedPattern = parseSceneCode(JSON.stringify(pattern));
+  assert.ok(parsedPattern);
+  assert.equal(parsedPattern.data.items[0].label.length, 24);
+  assert.equal(parsedPattern.data.items[0].note.length, 40);
+  assert.equal(parsedPattern.beats[0].hold, 0.5);
+});
+
+test("parseSceneCode coerces numeric-string coordinates, sizes, and hold", () => {
+  const raw = {
+    title: "Coerce",
+    beats: [
+      {
+        say: "Numbers as strings.",
+        hold: "1.5",
+        write: [
+          { op: "box", id: "b", at: ["10", "20"], w: "100", h: "50", label: "Box" },
+          { op: "arrow", from: ["110", "45"], to: ["200", "45"], bend: "4" },
+          { op: "move", target: "b", to: ["50", "50"] },
+          { op: "icon", name: "cache", at: ["300", "100"], size: "28" },
+        ],
+      },
+    ],
+  };
+  const parsed = parseSceneCode(JSON.stringify(raw));
+  assert.ok(parsed);
+  assert.equal(parsed.beats[0].hold, 1.5);
+  assert.deepEqual(parsed.beats[0].write[0].at, [10, 20]);
+  assert.equal(parsed.beats[0].write[0].w, 100);
+  assert.deepEqual(parsed.beats[0].write[1].from, [110, 45]);
+  assert.equal(parsed.beats[0].write[1].bend, 4);
+  assert.deepEqual(parsed.beats[0].write[2].to, [50, 50]);
+  assert.equal(parsed.beats[0].write[3].size, 28);
+});
+
+test("parseSceneCode extracts scene JSON wrapped in prose or a fence", () => {
+  const scene = { root: { t: "row", kids: [{ t: "node", id: "a", label: "A" }] } };
+  const json = JSON.stringify(scene);
+  assert.deepEqual(parseSceneCode(`Here is the diagram:\n\`\`\`json\n${json}\n\`\`\`\nDone.`), scene);
+  assert.deepEqual(parseSceneCode(`Sure! ${json} Hope that helps.`), scene);
+  assert.equal(parseSceneCode("Here: {not json}"), null);
+});
+
+test("parseSceneCode still rejects malformed scenes after tolerance", () => {
+  const badPoint = {
+    title: "Bad point",
+    beats: [{ say: "x", write: [{ op: "box", at: ["x", "y"], w: 40, h: 30, label: "Box" }] }],
+  };
+  assert.equal(parseSceneCode(JSON.stringify(badPoint)), null);
+  const blankLabel = {
+    title: "Blank",
+    beats: [{ say: "x", write: [{ op: "box", at: [10, 10], w: 40, h: 30, label: "   " }] }],
+  };
+  assert.equal(parseSceneCode(JSON.stringify(blankLabel)), null);
+  const missingSize = {
+    title: "Missing",
+    beats: [{ say: "x", write: [{ op: "box", at: [10, 10] }] }],
+  };
+  assert.equal(parseSceneCode(JSON.stringify(missingSize)), null);
 });
