@@ -192,3 +192,30 @@ test("parseSceneCode clips long pattern labels and coerces numeric strings", () 
   assert.equal(parsed.data.items[0].x, 50);
   assert.equal(parsed.beats[0].hold, 1);
 });
+
+test("parseSceneCode accepts explicit null optionals and drops them", () => {
+  const pattern = {
+    title: "Nulls",
+    pattern: "flow",
+    data: {
+      items: [
+        { id: "a", label: "A", note: null },
+        { id: "b", label: "B", note: null },
+      ],
+    },
+    beats: [{ say: "A.", reveal: ["a"], focus: ["a"], hold: null }],
+  };
+  const parsed = parseSceneCode(JSON.stringify(pattern));
+  assert.ok(parsed);
+  assert.equal("note" in parsed.data.items[0], false);
+  assert.equal("hold" in parsed.beats[0], false);
+  const raw = {
+    title: "Raw",
+    beats: [{ say: "x", write: [{ op: "box", at: [10, 10], w: 40, h: 30, note: null }], focus: null }],
+  };
+  const parsedRaw = parseSceneCode(JSON.stringify(raw));
+  assert.ok(parsedRaw);
+  assert.equal("focus" in parsedRaw.beats[0], false);
+  const bad = { title: "Bad", beats: [{ say: "x", write: [{ op: "icon", name: "cache", at: [30, 30], size: 6 }] }] };
+  assert.equal(parseSceneCode(JSON.stringify(bad)), null);
+});

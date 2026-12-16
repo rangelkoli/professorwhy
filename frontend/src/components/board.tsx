@@ -699,6 +699,7 @@ function Player({
       return;
     }
     if (frameRef.current === null && beatStartRef.current !== null) {
+      elapsedRef.current = Math.max(0, performance.now() - beatStartRef.current);
       const writeDuration = audioDurationsRef.current[beatIndexRef.current] ?? beatWriteMs(beat);
       startLoop(writeDuration, beatHoldMs(beat), genRef.current);
     }
@@ -767,7 +768,7 @@ function Player({
         <button
           type="button"
           className="board-player-button"
-          aria-label={playing ? "Pause" : finished ? "Replay" : "Play"}
+          aria-label={playing ? "Pause" : finished ? "Play again" : "Play"}
           onClick={toggle}
         >
           {playing ? (
@@ -778,7 +779,7 @@ function Player({
             <Play size={14} aria-hidden="true" />
           )}
         </button>
-        <button type="button" className="board-player-button" aria-label="Replay" onClick={replay}>
+        <button type="button" className="board-player-button" aria-label="Replay from start" onClick={replay}>
           <RotateCcw size={14} aria-hidden="true" />
         </button>
         <button

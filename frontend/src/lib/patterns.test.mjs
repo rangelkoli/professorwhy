@@ -498,6 +498,34 @@ test("network hub chords place labels apart", () => {
 test("adjacent ring edge labels stay clear of node boxes", () => {
   const cases = [
     compilePattern({
+      title: "State3",
+      pattern: "state",
+      data: {
+        states: Array.from({ length: 3 }, (_, i) => ({ id: `s${i}`, label: `S${i}` })),
+        transitions: Array.from({ length: 3 }, (_, i) => ({
+          id: `t${i}`,
+          from: `s${i}`,
+          to: `s${(i + 1) % 3}`,
+          label: "requests",
+        })),
+      },
+      beats: [{ say: "All.", reveal: ["s0", "s1", "s2", "t0", "t1", "t2"] }],
+    }),
+    compilePattern({
+      title: "State4",
+      pattern: "state",
+      data: {
+        states: Array.from({ length: 4 }, (_, i) => ({ id: `s${i}`, label: `S${i}` })),
+        transitions: Array.from({ length: 4 }, (_, i) => ({
+          id: `t${i}`,
+          from: `s${i}`,
+          to: `s${(i + 1) % 4}`,
+          label: "requests",
+        })),
+      },
+      beats: [{ say: "All.", reveal: ["s0", "s1", "s2", "s3", "t0", "t1", "t2", "t3"] }],
+    }),
+    compilePattern({
       title: "State5",
       pattern: "state",
       data: {
@@ -596,4 +624,39 @@ test("quadrant items nudge apart and focus-only beats reveal their focus", () =>
   const traceFirst = trace.beats[0];
   assert.ok(traceFirst.write.some((a) => a.op === "circle" && a.id === "pointer"));
   assert.ok(traceFirst.write.some((a) => a.op === "box" && a.id === "a"));
+});
+
+test("revealing a transition also reveals its endpoints, and short arrows stay long enough", () => {
+  const state = compilePattern({
+    title: "Order",
+    pattern: "state",
+    data: {
+      states: [{ id: "a", label: "A" }, { id: "b", label: "B" }],
+      transitions: [{ id: "t1", from: "a", to: "b", label: "go" }],
+    },
+    beats: [{ say: "A.", reveal: ["a"], focus: ["a"] }, { say: "Then the arrow.", reveal: ["t1"], focus: ["t1"] }],
+  });
+  const second = state.beats[1];
+  const ids = second.write.map((a) => a.id);
+  assert.ok(ids.indexOf("b") < ids.indexOf("t1"));
+  assert.ok(second.focus.includes("b") && second.focus.includes("t1"));
+
+  const flow = compilePattern({
+    title: "Vertical",
+    pattern: "flow",
+    variant: "vertical",
+    data: { items: Array.from({ length: 6 }, (_, i) => ({ id: `i${i}`, label: `I${i}` })) },
+    beats: [{ say: "All.", reveal: ["i0", "i1", "i2", "i3", "i4", "i5"] }],
+  });
+  const arrows = actionsOf(flow).filter((a) => a.op === "arrow");
+  assert.ok(arrows.every((a) => Math.hypot(a.to[0] - a.from[0], a.to[1] - a.from[1]) >= 20));
+
+  const cycle = compilePattern({
+    title: "Cycle",
+    pattern: "cycle",
+    data: { items: Array.from({ length: 6 }, (_, i) => ({ id: `c${i}`, label: `C${i}` })) },
+    beats: [{ say: "All.", reveal: ["c0", "c1", "c2", "c3", "c4", "c5"] }],
+  });
+  const cycleArrows = actionsOf(cycle).filter((a) => a.op === "arrow");
+  assert.ok(cycleArrows.every((a) => Math.hypot(a.to[0] - a.from[0], a.to[1] - a.from[1]) >= 18));
 });

@@ -24,6 +24,7 @@ type Layout = {
   entries: Entry[];
   order: string[];
   pointerFor?: (id: string) => Point;
+  endpoints?: Record<string, [string, string]>;
 };
 
 type LayoutFn = (data: PatternData, variant?: string) => Layout;
@@ -130,7 +131,7 @@ const flow: LayoutFn = (raw, variant = "horizontal") => {
   if (variant === "vertical") {
     size.w = 240;
     size.h = 34;
-    const gap = n > 4 ? 14 : 28;
+    const gap = n > 4 ? 22 : 28;
     const total = n * size.h + (n - 1) * gap;
     const y0 = (BOARD_H - total) / 2;
     for (let i = 0; i < n; i++) positions.push([(BOARD_W - size.w) / 2, y0 + i * (size.h + gap)]);
@@ -233,7 +234,7 @@ const cycle: LayoutFn = (raw, variant = "ring") => {
   const { items } = raw as { items: PatternItem[] };
   const n = items.length;
   const loop = variant === "loop" && n <= 4;
-  const w = loop ? 110 : 124;
+  const w = loop ? 110 : n >= 6 ? 106 : 124;
   const h = 46;
   const cx = BOARD_W / 2;
   const cy = BOARD_H / 2;
@@ -828,7 +829,9 @@ const state: LayoutFn = (raw) => {
   const order = states.map((item) => item.id);
   const indexOf = (id: string) => states.findIndex((s) => s.id === id);
 
+  const endpoints: Record<string, [string, string]> = {};
   for (const transition of transitions) {
+    endpoints[transition.id] = [transition.from, transition.to];
     const fi = indexOf(transition.from);
     const ti = indexOf(transition.to);
     if (fi < 0 || ti < 0) continue;
@@ -867,7 +870,7 @@ const state: LayoutFn = (raw) => {
       const hasReverse = transitions.some(
         (other) => other.from === transition.to && other.to === transition.from,
       );
-      const curved = hasReverse || (n > 2 && n <= 4);
+      const curved = hasReverse;
       const bend = hasReverse ? 24 : undefined;
       const arrowLen = Math.hypot(ends.to[0] - ends.from[0], ends.to[1] - ends.from[1]);
       actions.push({
@@ -882,7 +885,7 @@ const state: LayoutFn = (raw) => {
               label: fitLabel(transition.label, curved ? 110 : Math.max(14, arrowLen - 8), 11),
               ...(curved
                 ? { labelAt: curveLabelAt(ends.from, ends.to, bend ?? 32) }
-                : n >= 4
+                : n >= 3
                   ? { labelAt: straightLabelAt(ends.from, ends.to, 8) }
                   : {}),
             }
@@ -893,7 +896,7 @@ const state: LayoutFn = (raw) => {
     order.push(transition.id);
   }
 
-  return { entries, order };
+  return { entries, order, endpoints };
 };
 
 const network: LayoutFn = (raw) => {
@@ -925,7 +928,9 @@ const network: LayoutFn = (raw) => {
   const order = nodes.map((item) => item.id);
   const indexOf = (id: string) => nodes.findIndex((node) => node.id === id);
 
+  const endpoints: Record<string, [string, string]> = {};
   for (const link of edges) {
+    endpoints[link.id] = [link.from, link.to];
     const fi = indexOf(link.from);
     const ti = indexOf(link.to);
     if (fi < 0 || ti < 0 || fi === ti) continue;
@@ -965,7 +970,7 @@ const network: LayoutFn = (raw) => {
                 label: fitLabel(link.label, curved ? 90 : Math.max(14, arrowLen - 8), 11),
                 ...(curved
                   ? { labelAt: curveLabelAt(ends.from, ends.to, bend ?? 32) }
-                  : n >= 4
+                  : n >= 3
                     ? { labelAt: straightLabelAt(ends.from, ends.to, 8) }
                     : {}),
               }
@@ -976,7 +981,7 @@ const network: LayoutFn = (raw) => {
     order.push(link.id);
   }
 
-  return { entries, order };
+  return { entries, order, endpoints };
 };
 
 const quadrant: LayoutFn = (raw) => {
@@ -1109,6 +1114,16 @@ export function compilePattern(scene: PatternScene): BoardScene {
 
   const named = new Set(scene.beats.flatMap((beat) => beat.reveal ?? []));
   const structural = (STRUCTURAL[scene.pattern] ?? []).filter((id) => byId.has(id) && !named.has(id));
+  const addDeps = (ids: string[]): string[] => {
+    const out: string[] = [];
+    const add = (id: string) => {
+      if (!byId.has(id) || out.includes(id)) return;
+      for (const dep of layout.endpoints?.[id] ?? []) add(dep);
+      out.push(id);
+    };
+    ids.forEach(add);
+    return out;
+  };
 
   scene.beats.forEach((patternBeat, beatIndex) => {
     const write: BoardAction[] = [];
@@ -1140,12 +1155,14 @@ export function compilePattern(scene: PatternScene): BoardScene {
         if (next) reveal = [next];
       }
     }
-    for (const id of reveal) {
+    const orderedReveal = addDeps(reveal);
+    for (const id of orderedReveal) {
+      if (revealed.has(id)) continue;
       write.push(...(byId.get(id) ?? []));
       revealed.add(id);
     }
 
-    let focus = (patternBeat.focus ?? []).filter((id) => byId.has(id));
+    let focus = addDeps((patternBeat.focus ?? []).filter((id) => byId.has(id)));
     if (!focus.length) focus = reveal;
 
     if (scene.pattern === "trace") {
@@ -1191,7 +1208,7 @@ export function compilePattern(scene: PatternScene): BoardScene {
   if (missing.length && beats.length) {
     const last = beats[beats.length - 1];
     for (const id of missing) last.write.push(...(byId.get(id) ?? []));
-    last.focus = [...(last.focus ?? []), ...missing];
+    if (!last.focus?.length) last.focus = missing;
   }
 
   return { title: scene.title, beats };

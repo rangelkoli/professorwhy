@@ -25,7 +25,21 @@ const inBoard = (p: Point) => p[0] >= 0 && p[0] <= BOARD_W && p[1] >= 0 && p[1] 
 const isPoint = (p: unknown): p is Point =>
   Array.isArray(p) && p.length === 2 && p.every(isNum) && inBoard([p[0], p[1]]);
 
-const isOptionalString = (value: unknown) => value === undefined || typeof value === "string";
+const isOptionalString = (value: unknown) =>
+  value === undefined || (typeof value === "string" && value.trim().length > 0 && value.length <= 200);
+const isOptionalNote = (value: unknown) =>
+  value === undefined || (typeof value === "string" && value.trim().length > 0 && value.length <= 40);
+
+const stripNulls = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(stripNulls);
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (item === null) continue;
+    out[key] = stripNulls(item);
+  }
+  return out;
+};
 const isTone = (value: unknown) =>
   value === "muted" || value === 1 || value === 2 || value === 3 || value === 4 || value === 5;
 const isIcon = (value: unknown) => typeof value === "string" && ICON_NAMES.includes(value as never);
@@ -35,9 +49,9 @@ const isCue = (value: unknown) =>
   value === undefined || (typeof value === "string" && value.trim().length > 0 && value.length <= 80);
 
 const clipLabel = (value: unknown) =>
-  typeof value === "string" ? value.trim().slice(0, 24) : value;
+  typeof value === "string" ? [...value.trim()].slice(0, 24).join("") : value;
 const clipNote = (value: unknown) =>
-  typeof value === "string" ? value.trim().slice(0, 40) : value;
+  typeof value === "string" ? [...value.trim()].slice(0, 40).join("") : value;
 const coerceNum = (value: unknown) => {
   if (typeof value !== "string" || value.trim() === "") return value;
   const num = Number(value);
@@ -116,7 +130,7 @@ function isAction(action: unknown): boolean {
         (a.at as Point)[0] + a.w <= BOARD_W &&
         (a.at as Point)[1] + a.h <= BOARD_H &&
         isOptionalString(a.label) &&
-        isOptionalString(a.note) &&
+        isOptionalNote(a.note) &&
         (a.icon === undefined || isIcon(a.icon))
       );
     case "circle":
@@ -132,7 +146,7 @@ function isAction(action: unknown): boolean {
       );
     case "icon": {
       if (!isIcon(a.name) || !isPoint(a.at)) return false;
-      if (a.size !== undefined && (!isNum(a.size) || a.size <= 0 || a.size > 64)) return false;
+      if (a.size !== undefined && (!isNum(a.size) || a.size < 12 || a.size > 64)) return false;
       const half = ((a.size as number | undefined) ?? 28) / 2;
       const at = a.at as Point;
       return (
@@ -177,7 +191,15 @@ export function parseSceneCode(code: string): Scene | null {
   try {
     const parsed: unknown = JSON.parse(code);
     if (!parsed || typeof parsed !== "object") return null;
-    const scene = parsed as { root?: unknown; edges?: unknown; beats?: unknown; pattern?: unknown; data?: unknown };
+    const normalized = stripNulls(parsed) as Record<string, unknown>;
+    const scene = normalized as {
+      root?: unknown;
+      edges?: unknown;
+      beats?: unknown;
+      pattern?: unknown;
+      data?: unknown;
+      variant?: unknown;
+    };
     if (typeof scene.pattern === "string" && PATTERN_NAMES.includes(scene.pattern as never)) {
       if (scene.root !== undefined || scene.edges !== undefined) return null;
       if (!scene.data || typeof scene.data !== "object") return null;
@@ -187,7 +209,7 @@ export function parseSceneCode(code: string): Scene | null {
         const b = beat as { say?: unknown };
         return typeof b.say === "string" && b.say.trim().length > 0;
       });
-      const stripped = stripAudio(parsed as Record<string, unknown>);
+      const stripped = stripAudio(normalized);
       const cleaned = {
         ...stripped,
         data: cleanPatternData(stripped.data),
@@ -207,6 +229,7 @@ export function parseSceneCode(code: string): Scene | null {
       }
       return cleaned as unknown as Scene;
     }
+    if (scene.data !== undefined || scene.variant !== undefined) return null;
     if (Array.isArray(scene.beats)) {
       if (scene.beats.length === 0 || scene.beats.length > 8 || !scene.beats.every(isBeat)) return null;
       if (scene.edges !== undefined) return null;
@@ -246,14 +269,14 @@ export function parseSceneCode(code: string): Scene | null {
         }
         if ((beat.focus ?? []).some((id) => !ids.has(id))) return null;
       }
-      return stripAudio(parsed as Record<string, unknown>) as unknown as Scene;
+      return stripAudio(normalized) as unknown as Scene;
     }
     if (!scene.root || typeof scene.root !== "object") return null;
     const root = scene.root as { t?: unknown; kids?: unknown };
     if (typeof root.t !== "string" || !CONTAINERS.has(root.t)) return null;
     if ("kids" in root && !Array.isArray(root.kids)) return null;
     if (scene.edges !== undefined && !Array.isArray(scene.edges)) return null;
-    return parsed as Scene;
+    return normalized as unknown as Scene;
   } catch {
     return null;
   }
