@@ -11,7 +11,9 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { loadProjectNote } from "@/lib/notes";
 
-const ProjectNoteEditor = dynamic(() => import("@/components/project-note-editor"), { ssr: false });
+export const loadNoteEditor = () => import("@/components/project-note-editor");
+export const preloadNoteEditor = () => void loadNoteEditor().catch(() => {});
+const ProjectNoteEditor = dynamic(loadNoteEditor, { ssr: false });
 
 type Load =
   | { kind: "loading" }
@@ -49,6 +51,7 @@ export function ProjectNotes({
 
   useEffect(() => {
     let cancelled = false;
+    preloadNoteEditor();
     (async () => {
       try {
         const token = await getToken();

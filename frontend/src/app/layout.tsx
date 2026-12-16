@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Gabarito, Geist, Geist_Mono, Shantell_Sans } from "next/font/google";
+import { Geist, Geist_Mono, Shantell_Sans } from "next/font/google";
 
 // ponytail: the landing page draws in Gabarito and Shantell only, so the app fonts load when used
 const geistSans = Geist({
@@ -19,11 +19,6 @@ const shantellSans = Shantell_Sans({
   subsets: ["latin"],
 });
 
-const gabarito = Gabarito({
-  variable: "--font-gabarito",
-  subsets: ["latin"],
-});
-
 export const metadata: Metadata = {
   // Unset locally, so Next falls back to its own default origin instead of a hard-coded host.
   metadataBase: process.env.NEXT_PUBLIC_SITE_URL ? new URL(process.env.NEXT_PUBLIC_SITE_URL) : undefined,
@@ -36,7 +31,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} ${shantellSans.variable} ${gabarito.variable} h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} ${shantellSans.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">{children}</body>
     </html>
