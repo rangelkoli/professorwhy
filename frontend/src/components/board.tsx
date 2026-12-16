@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useAuth } from "@clerk/nextjs";
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw, SkipBack } from "lucide-react";
 import { cn } from "cn";
@@ -33,7 +33,7 @@ import {
   unlockSpeech,
   type SpeakHandle,
 } from "@/lib/speech";
-import { audioDurationMs, beatAudioUrl } from "@/lib/tts";
+import { audioDurationMs, beatAudioUrl, warmBeats } from "@/lib/tts";
 
 const TONES: Tone[] = ["muted", 1, 2, 3, 4, 5];
 const REDUCED = "(prefers-reduced-motion: reduce)";
@@ -104,7 +104,7 @@ const fitText = (raw: unknown, maxWidth: number, baseSize: number, minSize: numb
   return { text: maxChars <= 1 ? "…" : `${text.slice(0, maxChars - 1)}…`, fontSize };
 };
 
-function Mark({ mark, markers }: { mark: Shown; markers: string }) {
+const Mark = memo(function Mark({ mark, markers }: { mark: Shown; markers: string }) {
   const { action, progress } = mark;
   const color = toneColor(action.tone);
   const ink = { fontFamily: "var(--font-marker)" } as const;
@@ -353,7 +353,13 @@ function Mark({ mark, markers }: { mark: Shown; markers: string }) {
       );
     }
   }
-}
+},
+// The loop re-renders the board every frame; only the mark being written changes.
+(prev, next) =>
+  prev.markers === next.markers &&
+  prev.mark.key === next.mark.key &&
+  prev.mark.action === next.mark.action &&
+  prev.mark.progress === next.mark.progress);
 
 const sceneIds = new WeakMap<object, number>();
 let nextSceneId = 0;
@@ -650,6 +656,10 @@ function Player({
   useEffect(() => {
     if (playingRef.current) startBeat(beatIndexRef.current, 0, false);
   }, [startBeat]);
+
+  useEffect(() => {
+    if (active && !preview) warmBeats(beats, () => tokenRef.current());
+  }, [active, preview, beats]);
 
   useEffect(
     () => () => {

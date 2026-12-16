@@ -1,6 +1,7 @@
 "use client";
 
 import { Code2, Eye, Maximize2, X } from "lucide-react";
+import dynamic from "next/dynamic";
 import {
   Component,
   createContext,
@@ -12,8 +13,6 @@ import {
   type ReactNode,
 } from "react";
 
-import { BoardPlayer } from "@/components/board";
-import { SceneView } from "@/components/scene";
 import { hasBeats } from "@/lib/scene";
 import {
   ARTIFACT_HEIGHT_TYPE,
@@ -23,6 +22,9 @@ import {
   svgDataUri,
   type ArtifactKind,
 } from "@/lib/artifact";
+
+const BoardPlayer = dynamic(() => import("@/components/board").then((m) => m.BoardPlayer));
+const SceneView = dynamic(() => import("@/components/scene").then((m) => m.SceneView));
 
 export const ChatStreamingContext = createContext(false);
 

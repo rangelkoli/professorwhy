@@ -46,6 +46,11 @@ export async function beatAudioUrl(beat: Beat, getToken: TokenGetter): Promise<s
   }
 }
 
+/** Starts fetching the narration of a scene's opening beats, so the first lines play without a wait. */
+export function warmBeats(beats: Beat[], getToken: TokenGetter, count = 2): void {
+  for (const beat of beats.slice(0, count)) void beatAudioUrl(beat, getToken);
+}
+
 export function audioDurationMs(url: string): Promise<number | null> {
   if (typeof Audio === "undefined") return Promise.resolve(null);
   return new Promise((resolve) => {

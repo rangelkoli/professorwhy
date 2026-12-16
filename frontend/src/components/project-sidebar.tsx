@@ -21,6 +21,7 @@ import { useEffect, useId } from "react";
 
 import type { Project, Topic } from "@/lib/projects";
 import { DueCount } from "@/components/due-label";
+import { preloadNoteEditor } from "@/components/project-notes";
 import { ProjectLogo } from "@/components/project-logo";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
@@ -164,6 +165,8 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
               <Link
                 href="/dashboard/notes"
                 aria-current={isNotes ? "page" : undefined}
+                onPointerEnter={preloadNoteEditor}
+                onFocus={preloadNoteEditor}
               >
                 <NotebookPen />
                 <span className="group-data-[collapsible=icon]:hidden">Notes</span>

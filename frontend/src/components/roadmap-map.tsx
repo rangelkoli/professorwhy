@@ -15,6 +15,7 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
+import "@xyflow/react/style.css";
 import { Check, Network } from "lucide-react";
 import Link from "next/link";
 import { memo, useEffect, useRef } from "react";

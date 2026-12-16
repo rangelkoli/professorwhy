@@ -1,0 +1,92 @@
+[
+  {
+    "route": "/",
+    "rawKB": 481,
+    "gzipKB": 147,
+    "chunks": 8
+  },
+  {
+    "route": "/_not-found",
+    "rawKB": 451,
+    "gzipKB": 135,
+    "chunks": 7
+  },
+  {
+    "route": "/dashboard",
+    "rawKB": 893,
+    "gzipKB": 276,
+    "chunks": 17
+  },
+  {
+    "route": "/dashboard/chat",
+    "rawKB": 906,
+    "gzipKB": 279,
+    "chunks": 18
+  },
+  {
+    "route": "/dashboard/mastery",
+    "rawKB": 882,
+    "gzipKB": 272,
+    "chunks": 17
+  },
+  {
+    "route": "/dashboard/new",
+    "rawKB": 904,
+    "gzipKB": 278,
+    "chunks": 17
+  },
+  {
+    "route": "/dashboard/notes",
+    "rawKB": 882,
+    "gzipKB": 271,
+    "chunks": 17
+  },
+  {
+    "route": "/dashboard/projects",
+    "rawKB": 880,
+    "gzipKB": 271,
+    "chunks": 16
+  },
+  {
+    "route": "/dashboard/projects/[id]",
+    "rawKB": 882,
+    "gzipKB": 271,
+    "chunks": 17
+  },
+  {
+    "route": "/dashboard/projects/[id]/review",
+    "rawKB": 897,
+    "gzipKB": 277,
+    "chunks": 17
+  },
+  {
+    "route": "/qa/graphs",
+    "rawKB": 1023,
+    "gzipKB": 322,
+    "chunks": 14
+  },
+  {
+    "route": "/qa/lesson",
+    "rawKB": 1107,
+    "gzipKB": 352,
+    "chunks": 18
+  },
+  {
+    "route": "/qa/scenes",
+    "rawKB": 827,
+    "gzipKB": 253,
+    "chunks": 15
+  },
+  {
+    "route": "/sign-in/[[...sign-in]]",
+    "rawKB": 753,
+    "gzipKB": 227,
+    "chunks": 12
+  },
+  {
+    "route": "/sign-up/[[...sign-up]]",
+    "rawKB": 753,
+    "gzipKB": 227,
+    "chunks": 12
+  }
+]

@@ -5,7 +5,7 @@ import { Brain, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ChatComposer, type Attachment } from "@/components/chat-composer";
-import { MessageList, type Message } from "@/components/chat";
+import { preloadChatChunks, MessageList, type Message } from "@/components/chat";
 import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -64,10 +64,12 @@ export function GeneralChat() {
     const controller = new AbortController();
 
     async function load() {
+      const chunksReady = preloadChatChunks();
       try {
         const res = await request("/api/general-chat", { signal: controller.signal });
         if (!res.ok) throw new Error(`Could not load saved chat (${res.status})`);
         const data: { messages: Message[] } = await res.json();
+        await chunksReady();
         if (!controller.signal.aborted) setMessages(data.messages);
       } catch (err) {
         if (!controller.signal.aborted) setHistoryError(errorMessage(err));

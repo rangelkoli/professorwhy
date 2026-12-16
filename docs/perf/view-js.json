@@ -1,0 +1,8 @@
+{
+  "method": "Playwright, signed-in production build, sum of .js response body bytes after load, 1 run per view",
+  "raw_js_kb": {
+    "roadmap": { "before": 2594, "after": 2476 },
+    "concepts": { "before": 2594, "after": 2231 },
+    "lesson": { "before": 2594, "after": 2574 }
+  }
+}

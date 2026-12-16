@@ -5,14 +5,12 @@ import { notFound, redirect } from "next/navigation";
 import { ViewTransition } from "react";
 
 import { DueLabel } from "@/components/due-label";
-import { KnowledgeGraph } from "@/components/knowledge-graph";
-import { LessonStage } from "@/components/lesson-stage";
 import { ProjectLogo } from "@/components/project-logo";
-import { RoadmapMap } from "@/components/roadmap-map";
+import { KnowledgeGraph, LessonStage, RoadmapMap, WarmLessonView } from "@/components/project-views";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { loadLesson, loadProjects, type Project } from "@/lib/projects";
-import { dueCount, nextDue } from "@/lib/review";
+import { dueCount, isDue, nextDue } from "@/lib/review";
 
 // ponytail: auth() needs the request, so this route can't prerender
 export const instant = false;
@@ -39,6 +37,7 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
 
   return (
     <div className="@container mx-auto w-full min-w-0 max-w-6xl flex-1">
+      <WarmLessonView />
       <div className="flex flex-col gap-3 pb-6 sm:flex-row sm:items-center sm:justify-between">
         <h1 className="flex items-center gap-2 text-lg font-semibold">
           <ProjectLogo
@@ -227,6 +226,7 @@ export default async function ProjectPage({
   if (active) {
     const opened = project.topics.find((item) => item.id === active);
     if (!opened) notFound();
+    const following = project.topics[project.topics.indexOf(opened) + 1];
 
     return (
       <ViewTransition key={opened.id} name="lesson" share="auto" enter="auto" default="none">
@@ -238,6 +238,11 @@ export default async function ProjectPage({
             goal={project.goal || project.title}
             lesson={stored ?? undefined}
             depth={project.depth}
+            reviewDue={Object.entries(project.review_due ?? {}).some(
+              // A minute of slack covers clock skew between this server and the API's.
+              ([topicId, due]) => topicId !== opened.id && isDue(due, undefined, 60_000),
+            )}
+            nextHref={following && `/dashboard/projects/${project.id}?topic=${following.id}`}
             topic={{
               title: opened.title,
               objective: opened.body || opened.title,

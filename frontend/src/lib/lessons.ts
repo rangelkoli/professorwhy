@@ -142,13 +142,21 @@ function parsed<T>(text: string, start: number, end: number): T | undefined {
   }
 }
 
+/** Finished elements by `start:end`, so a value already read keeps its identity as the text grows. */
+type Finished = Map<string, unknown>;
+
 /** The complete elements of the array whose `[` is at `start`. */
-function elements<T>(text: string, start: number, end: number): T[] {
+function elements<T>(text: string, start: number, end: number, finished: Finished): T[] {
   const items: T[] = [];
   for (let i = skipSpace(text, start + 1); i < end && text[i] === "{"; ) {
     const itemEnd = valueEnd(text, i);
     if (itemEnd < 0) break;
-    const item = parsed<T>(text, i, itemEnd);
+    const key = `${i}:${itemEnd}`;
+    let item = finished.get(key) as T | undefined;
+    if (item === undefined) {
+      item = parsed<T>(text, i, itemEnd);
+      if (item !== undefined) finished.set(key, item);
+    }
     if (item !== undefined) items.push(item);
     i = skipSpace(text, itemEnd);
     if (text[i] !== ",") break;
@@ -157,7 +165,7 @@ function elements<T>(text: string, start: number, end: number): T[] {
   return items;
 }
 
-function readSublesson(text: string, start: number, end: number): DraftSublesson {
+function readSublesson(text: string, start: number, end: number, finished: Finished): DraftSublesson {
   const sub: DraftSublesson = { parts: [], check: [] };
   let i = skipSpace(text, start + 1);
   while (i < end && text[i] === '"') {
@@ -170,7 +178,7 @@ function readSublesson(text: string, start: number, end: number): DraftSublesson
     const itemEnd = valueEnd(text, i);
     if (key === "parts" || key === "check") {
       if (text[i] === "[") {
-        const items = elements(text, i, itemEnd < 0 ? end : itemEnd);
+        const items = elements(text, i, itemEnd < 0 ? end : itemEnd, finished);
         if (key === "parts") sub.parts = items as LessonPart[];
         else sub.check = items as LessonCheck[];
       }
@@ -187,11 +195,11 @@ function readSublesson(text: string, start: number, end: number): DraftSublesson
 }
 
 /** Finished sublessons plus the one still being written, with its finished parts and checks. */
-function sublessonsIn(text: string, start: number, end: number): DraftSublesson[] {
+function sublessonsIn(text: string, start: number, end: number, finished: Finished): DraftSublesson[] {
   const items: DraftSublesson[] = [];
   for (let i = skipSpace(text, start + 1); i < end && text[i] === "{"; ) {
     const itemEnd = valueEnd(text, i);
-    items.push(readSublesson(text, i, itemEnd < 0 ? end : Math.min(itemEnd, end)));
+    items.push(readSublesson(text, i, itemEnd < 0 ? end : Math.min(itemEnd, end), finished));
     if (itemEnd < 0) break;
     i = skipSpace(text, itemEnd);
     if (text[i] !== ",") break;
@@ -202,9 +210,10 @@ function sublessonsIn(text: string, start: number, end: number): DraftSublesson[
 
 /**
  * Reads a lesson out of the text written so far. Only finished values count: a string once its quote
- * closes, a part or check once its closing brace arrives. Safe to call at any split point.
+ * closes, a part or check once its closing brace arrives. Safe to call at any split point. Pass the
+ * same `finished` map for each longer prefix of one text to get back the same objects for finished elements.
  */
-export function readDraft(text: string): LessonDraft {
+export function readDraft(text: string, finished: Finished = new Map()): LessonDraft {
   const draft: LessonDraft = { parts: [], check: [] };
   let i = skipSpace(text, 0);
   if (text[i] !== "{") return draft;
@@ -220,13 +229,13 @@ export function readDraft(text: string): LessonDraft {
     if (key === "parts" || key === "check") {
       // An unfinished array still yields the elements inside it that are finished.
       if (text[i] === "[") {
-        const items = elements(text, i, end < 0 ? text.length : end);
+        const items = elements(text, i, end < 0 ? text.length : end, finished);
         if (key === "parts") draft.parts = items as LessonPart[];
         else draft.check = items as LessonCheck[];
       }
     } else if (key === "sublessons") {
       if (text[i] === "[") {
-        draft.sublessons = sublessonsIn(text, i, end < 0 ? text.length : end);
+        draft.sublessons = sublessonsIn(text, i, end < 0 ? text.length : end, finished);
       }
     } else if (end >= 0 && (key === "objective" || key === "misconception")) {
       const value = parsed<string>(text, i, end);
@@ -318,12 +327,30 @@ export async function draftLessonStream(
   signal: AbortSignal,
 ): Promise<void> {
   let written = "";
+  let finished: Finished = new Map();
+  // One draft per frame: a lesson arrives in thousands of deltas.
+  let frame: number | undefined;
+  const flush = () => {
+    if (frame === undefined) return;
+    cancelAnimationFrame(frame);
+    frame = undefined;
+    handlers.onLesson(readDraft(written, finished));
+  };
   try {
     const body = { project_id: projectId, topic_id: topicId, goal, topic };
     for await (const { event, data } of streamEvents(token, "/api/lessons/stream", body, signal)) {
+      if (event === "reset") {
+        if (frame !== undefined) cancelAnimationFrame(frame);
+        frame = undefined;
+      } else if (event === "done" || event === "error") flush();
       if (event === "delta") {
         written += (JSON.parse(data) as { text: string }).text;
-        handlers.onLesson(readDraft(written));
+        if (typeof requestAnimationFrame !== "function") handlers.onLesson(readDraft(written, finished));
+        else
+          frame ??= requestAnimationFrame(() => {
+            frame = undefined;
+            handlers.onLesson(readDraft(written, finished));
+          });
       } else if (event === "speed") {
         const raw = JSON.parse(data) as { ttft_ms: number; tokens: number; tok_per_sec?: number };
         handlers.onSpeed?.({
@@ -333,6 +360,7 @@ export async function draftLessonStream(
         });
       } else if (event === "reset") {
         written = "";
+        finished = new Map();
         handlers.onReset();
         handlers.onSpeed?.(null);
       } else if (event === "done") {
@@ -343,11 +371,15 @@ export async function draftLessonStream(
         return;
       }
     }
+    flush();
     handlers.onError("The lesson stopped before it was finished");
   } catch (error) {
     if (!signal.aborted) {
+      flush();
       handlers.onError(error instanceof Error ? error.message : "Request failed");
     }
+  } finally {
+    if (frame !== undefined) cancelAnimationFrame(frame);
   }
 }
 
