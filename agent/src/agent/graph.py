@@ -250,12 +250,30 @@ Reply shape. JSON only, no other text.
 {"scenes": [{"index": 0, "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "...", "step": 0}, {"t": "node", "id": "b", "label": "...", "step": 1}]}}}, {"index": 1, "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "dot", "id": "p", "motion": [{"kind": "along", "from": "a", "to": "b", "dur": 2, "at": 0, "loop": false}]}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b", "motion": [{"kind": "draw", "dur": 1.2, "at": 0, "loop": false}]}]}}]}
 """ + "\n\n" + SCENE_PARTS
 
-ASK_PROMPT = """You are tutoring one learner who is reading a lesson. You are given the course goal, the lesson's topic, the part of the lesson they picked, and their question. Answer that question about that part.
+ASK_PROMPT = """You are tutoring one learner who is reading a lesson. You are given the lesson's topic, its objective, the wrong picture it replaces, the part they are reading, the card they are on, and their question.
 
 - Plain prose, two to four sentences. No headings, no lists, no markdown, no code fences unless the question is about code.
-- Stay with the part they picked. Say when the lesson has not covered something rather than inventing detail.
+- Stay with the part they are reading. Say when the lesson has not covered something rather than inventing detail.
 - Be concrete: an example or a reason, not a restatement of the lesson.
-- If the question is not about the lesson, answer it briefly and bring it back to the topic."""
+- If the question is not about the lesson, answer it briefly and bring it back to the topic.
+{card_rules}"""
+
+ASK_INSTRUCTION_RULE = "- Answer the question directly. End with one short question that checks whether the learner understood the answer."
+ASK_HINT_RULES = {
+    "check": "- The learner is on a check-yourself quiz card. Give a one-step hint that moves them toward the answer. Never state the answer, never name an option, and do not explain the whole idea. Two sentences at most.",
+    "teachBack": "- The learner is on a teach-back card, explaining the idea in their own words. Give one short nudge that points at the gap or a way to think about it. Do not write the explanation for them. Two sentences at most.",
+}
+ASK_EXPLAIN_RULE = "- The learner asked you to explain after a hint. Explain the idea directly in two to four sentences."
+
+
+def _ask_prompt(card: str, explain: bool) -> str:
+    if card == "instruction":
+        rules = ASK_INSTRUCTION_RULE
+    elif explain:
+        rules = ASK_EXPLAIN_RULE
+    else:
+        rules = ASK_HINT_RULES[card]
+    return ASK_PROMPT.format(card_rules=rules)
 
 LOGO_PROMPT = """You design the logo mark for a learner's course. You are given the course title and goal. Reply with one SVG document and nothing else.
 
@@ -491,12 +509,24 @@ async def scenes_turn(goal: str, topic_title: str, parts: list[dict]) -> dict:
     return json.loads(_text(reply.content))
 
 
-def _ask_messages(goal: str, topic_title: str, part: str | None, question: str) -> list[tuple[str, str]]:
-    said = f"Course goal: {goal}\nLesson: {topic_title}"
+def _ask_messages(
+    topic_title: str,
+    objective: str,
+    misconception: str,
+    part: str | None,
+    question: str,
+    card: str = "instruction",
+    explain: bool = False,
+) -> list[tuple[str, str]]:
+    lines = [f"Lesson: {topic_title}"]
+    if objective:
+        lines.append(f"Lesson objective: {objective}")
+    if misconception:
+        lines.append(f"The wrong picture it replaces: {misconception}")
     if part:
-        said += f"\nThe part they picked: {part}"
-    said += f"\nTheir question: {question}"
-    return [("system", ASK_PROMPT), ("user", said)]
+        lines.append(f"The part they are reading: {part}")
+    lines.append(f"Their question: {question}")
+    return [("system", _ask_prompt(card, explain)), ("user", "\n".join(lines))]
 
 
 def _graph_messages(title: str, lesson: dict) -> list[tuple[str, str]]:
@@ -555,9 +585,19 @@ async def logo_turn(title: str, goal: str) -> str:
     return _text(reply.content)
 
 
-async def ask_turn_stream(goal: str, topic_title: str, part: str | None, question: str):
+async def ask_turn_stream(
+    *,
+    topic_title: str,
+    objective: str,
+    misconception: str,
+    part: str | None,
+    question: str,
+    card: str = "instruction",
+    explain: bool = False,
+):
     """Answer a learner's question about one part of the lesson, one text piece at a time."""
-    async for chunk in _llm().astream(_ask_messages(goal, topic_title, part, question)):
+    messages = _ask_messages(topic_title, objective, misconception, part, question, card, explain)
+    async for chunk in _llm().astream(messages):
         yield _text(chunk.content)
 
 
@@ -627,9 +667,18 @@ if __name__ == "__main__":
         assert text in told
     assert told.count("Idea:") == 3
     assert hasattr(lesson_turn_stream("goal", topic, prior), "__anext__")
-    asked = _ask_messages("goal", "Caching", "A TTL is a lifetime.", "Why does it expire?")
+    asked = _ask_messages("Caching", "Explain a TTL.", "Answers never expire.", "A TTL is a lifetime.", "Why does it expire?")
     assert "A TTL is a lifetime." in asked[-1][1] and "Why does it expire?" in asked[-1][1]
-    assert "The part they picked" not in _ask_messages("goal", "Caching", None, "Why?")[-1][1]
+    assert "Lesson objective: Explain a TTL." in asked[-1][1]
+    assert "The wrong picture it replaces: Answers never expire." in asked[-1][1]
+    assert "one short question" in asked[0][1]
+    assert "The part they are reading" not in _ask_messages("Caching", "", "", None, "Why?")[-1][1]
+    hint = _ask_messages("Caching", "Explain a TTL.", "Trap.", "A TTL is a lifetime.", "Is A right?", card="check")
+    assert "one-step hint" in hint[0][1] and "one short question" not in hint[0][1]
+    teach = _ask_messages("Caching", "Explain a TTL.", "Trap.", "Explain a TTL.", "Is this right?", card="teachBack")
+    assert "teach-back card" in teach[0][1]
+    explained = _ask_messages("Caching", "Explain a TTL.", "Trap.", "A TTL is a lifetime.", "Is A right?", card="check", explain=True)
+    assert "Explain the idea directly" in explained[0][1]
     sample = {
         "objective": "Explain a TTL.",
         "misconception": "A resolver keeps answers forever.",
