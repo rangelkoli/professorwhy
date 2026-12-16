@@ -25,6 +25,8 @@ SAMPLE_RATE = 24000
 
 _lock = threading.RLock()
 _kokoro = None
+_inflight: dict[Path, threading.Event] = {}
+_inflight_lock = threading.Lock()
 
 
 def wav_bytes(samples, sr: int) -> bytes:
@@ -117,12 +119,23 @@ def _fix_wav_sizes(data: bytes) -> bytes:
     return bytes(out)
 
 
+# ponytail: bounds parallel ONNX runs so a burst can't oversubscribe the CPU; Cartesia stays unbounded
+_kokoro_slots = threading.BoundedSemaphore(3)
+
+
 def _synthesize_cached(cache_key: str, render) -> bytes:
     cache = _cache_dir()
     path = cache / f"{cache_key}.wav"
-    if path.exists():
-        return path.read_bytes()
-    with _lock:
+    while True:
+        if path.exists():
+            return path.read_bytes()
+        with _inflight_lock:
+            done = _inflight.get(path)
+            if done is None:
+                done = _inflight[path] = threading.Event()
+                break
+        done.wait()
+    try:
         if path.exists():
             return path.read_bytes()
         data = render()
@@ -135,7 +148,11 @@ def _synthesize_cached(cache_key: str, render) -> bytes:
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
-    return data
+        return data
+    finally:
+        with _inflight_lock:
+            del _inflight[path]
+        done.set()
 
 
 def synthesize(text: str) -> bytes:
@@ -151,7 +168,8 @@ def synthesize(text: str) -> bytes:
     key = hashlib.sha256(f"{voice}|{speed}|{text}".encode()).hexdigest()
 
     def render():
-        samples, sr = get_kokoro().create(text, voice=voice, speed=speed, lang="en-us")
+        with _kokoro_slots:
+            samples, sr = get_kokoro().create(text, voice=voice, speed=speed, lang="en-us")
         return wav_bytes(samples, sr)
 
     return _synthesize_cached(key, render)

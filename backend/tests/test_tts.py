@@ -37,6 +37,7 @@ def test_synthesize_caches_by_text(monkeypatch, tmp_path):
             calls.append((text, voice, speed, lang))
             return np.array([0.1, -0.1], dtype=np.float32), 24000
 
+    monkeypatch.delenv("CARTESIA_API_KEY", raising=False)
     monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(tts, "get_kokoro", lambda: FakeKokoro())
     first = tts.synthesize("hello")
@@ -91,6 +92,7 @@ def test_synthesize_double_checks_cache_under_lock(monkeypatch, tmp_path):
             release.wait(timeout=5)
             return np.array([0.1, -0.1], dtype=np.float32), 24000
 
+    monkeypatch.delenv("CARTESIA_API_KEY", raising=False)
     monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(tts, "get_kokoro", lambda: SlowKokoro())
     results = []

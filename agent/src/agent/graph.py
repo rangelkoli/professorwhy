@@ -3,6 +3,7 @@
 Extend by adding tools to TOOLS and editing SYSTEM_PROMPT.
 """
 
+import asyncio
 import inspect
 import json
 import os
@@ -10,6 +11,7 @@ from functools import lru_cache
 from types import SimpleNamespace
 from typing import Annotated, TypedDict
 
+import openai
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
@@ -344,16 +346,38 @@ def _text(content) -> str:
     )
 
 
-def _llm() -> ChatOpenAI:
+SMALL_REPLY_TOKENS = 8192
+_models: dict[asyncio.AbstractEventLoop, dict[int, ChatOpenAI]] = {}
+
+
+def _new_llm(max_tokens: int) -> ChatOpenAI:
     # ponytail: placeholder key keeps the keyless wiring self-check constructible
     return ChatOpenAI(
         model=MODEL,
         base_url=BASE_URL,
         api_key=SecretStr(os.getenv("FIREWORKS_API_KEY") or "not-set"),
-        # ponytail: reasoning model spends ~12k tokens thinking before an in-depth lesson
-        max_tokens=32768,
+        max_tokens=max_tokens,
+        # A non-streaming reply sends no bytes until it is done, so read covers the whole generation.
+        timeout=openai.Timeout(120 if max_tokens <= SMALL_REPLY_TOKENS else 600, connect=5),
+        max_retries=1,
         stream_usage=True,
     )
+
+
+# ponytail: reasoning model spends ~12k tokens thinking before an in-depth lesson
+def _llm(max_tokens: int = 32768) -> ChatOpenAI:
+    """One model per event loop and cap, so calls reuse its pooled connections.
+    An async httpx client belongs to the loop that opened it."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return _new_llm(max_tokens)
+    for closed in [key for key in _models if key.is_closed()]:
+        del _models[closed]
+    models = _models.setdefault(loop, {})
+    if max_tokens not in models:
+        models[max_tokens] = _new_llm(max_tokens)
+    return models[max_tokens]
 
 
 def build_graph(system_prompt: str = SYSTEM_PROMPT, extra_tools=()):
@@ -438,7 +462,7 @@ def _probe_messages(goal: str, turns: list[dict], allowed: list[str], skipped: b
 
 async def probe_turn(goal: str, turns: list[dict], allowed: list[str], skipped: bool = False) -> dict:
     """Ask for the next probe reply, one of the allowed kinds. Unvalidated: the caller checks the shape."""
-    llm = _llm().bind(response_format={"type": "json_object"})
+    llm = _llm(SMALL_REPLY_TOKENS).bind(response_format={"type": "json_object"})
     reply = await llm.ainvoke(_probe_messages(goal, turns, allowed, skipped))
     return json.loads(_text(reply.content))
 
@@ -624,7 +648,7 @@ def _teachback_messages(
 
 async def grade_teachback(objective: str, rubric: list[str], text: str) -> dict:
     """Grade one teach-back explanation against the rubric. Unvalidated: the caller checks the shape."""
-    llm = _llm().bind(response_format={"type": "json_object"})
+    llm = _llm(SMALL_REPLY_TOKENS).bind(response_format={"type": "json_object"})
     reply = await llm.ainvoke(_teachback_messages(objective, rubric, text))
     return json.loads(_text(reply.content))
 
@@ -648,7 +672,7 @@ async def ask_turn_stream(
 ):
     """Answer a learner's question about one part of the lesson, one text piece at a time."""
     messages = _ask_messages(topic_title, objective, misconception, part, question, card, explain)
-    async for chunk in _llm().astream(messages):
+    async for chunk in _llm(SMALL_REPLY_TOKENS).astream(messages):
         yield _text(chunk.content)
 
 
@@ -898,6 +922,17 @@ if __name__ == "__main__":
     assert inspect.iscoroutinefunction(expand_roadmap)
     assert inspect.isasyncgenfunction(lesson_turn_stream)
     assert inspect.isasyncgenfunction(general_chat_stream)
+
+    async def _loop_models():
+        return _llm(), _llm(), _llm(SMALL_REPLY_TOKENS)
+
+    big, again, small = asyncio.run(_loop_models())
+    assert big is again and big is not small
+    assert big.max_tokens == 32768 and small.max_tokens == SMALL_REPLY_TOKENS
+    assert big.max_retries == 1 and big.request_timeout.read == 600 and small.request_timeout.read == 120
+    assert big.request_timeout.connect == 5
+    assert asyncio.run(_loop_models())[0] is not big
+    assert len(_models) == 1
     assert "add_to_mastery" in GENERAL_CHAT_PROMPT and "remember" in GENERAL_CHAT_PROMPT
     assert "```scene" in GENERAL_CHAT_PROMPT and "```html" in GENERAL_CHAT_PROMPT
     assert "sandboxed iframe" in GENERAL_CHAT_PROMPT
