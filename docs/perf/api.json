@@ -1,0 +1,38 @@
+{
+  "GET /api/projects": {
+    "before_p50_ms": 37.5,
+    "after_p50_ms": 48.0
+  },
+  "GET lesson": {
+    "before_p50_ms": 59.2,
+    "after_p50_ms": 34.9
+  },
+  "POST /api/lessons/stream (stored)": {
+    "before_p50_ms": 64.2,
+    "after_p50_ms": 32.0
+  },
+  "GET review-queue": {
+    "before_p50_ms": 33.2,
+    "after_p50_ms": 33.7
+  },
+  "GET notes": {
+    "before_p50_ms": 28.6,
+    "after_p50_ms": 33.9
+  },
+  "GET note": {
+    "before_p50_ms": 29.4,
+    "after_p50_ms": 30.2
+  },
+  "GET /api/chat": {
+    "before_p50_ms": 29.6,
+    "after_p50_ms": 35.5
+  },
+  "GET /api/general-chat": {
+    "before_p50_ms": 30.6,
+    "after_p50_ms": 35.4
+  },
+  "GET /api/mastery/nodes": {
+    "before_p50_ms": 29.2,
+    "after_p50_ms": 31.6
+  }
+}
