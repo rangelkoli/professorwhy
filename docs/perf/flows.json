@@ -1,56 +1,56 @@
 {
   "http://localhost:3101": {
     "dashboard: project cards": {
-      "p50_ms": 205,
-      "min_ms": 154,
-      "max_ms": 210
+      "p50_ms": 215,
+      "min_ms": 144,
+      "max_ms": 225
     },
     "roadmap: topics drawn": {
-      "p50_ms": 201,
-      "min_ms": 144,
-      "max_ms": 216
+      "p50_ms": 211,
+      "min_ms": 139,
+      "max_ms": 218
     },
     "lesson: first card": {
-      "p50_ms": 809,
-      "min_ms": 802,
-      "max_ms": 814
+      "p50_ms": 810,
+      "min_ms": 798,
+      "max_ms": 834
     },
     "roadmap -> lesson click": {
-      "p50_ms": 385,
-      "min_ms": 233,
-      "max_ms": 525
+      "p50_ms": 279,
+      "min_ms": 245,
+      "max_ms": 314
     },
     "lesson -> next lesson click": {
-      "p50_ms": 275,
-      "min_ms": 229,
-      "max_ms": 377
+      "p50_ms": 296,
+      "min_ms": 246,
+      "max_ms": 417
     }
   },
   "http://localhost:3100": {
     "dashboard: project cards": {
-      "p50_ms": 218,
-      "min_ms": 194,
-      "max_ms": 223
+      "p50_ms": 214,
+      "min_ms": 196,
+      "max_ms": 222
     },
     "roadmap: topics drawn": {
-      "p50_ms": 210,
-      "min_ms": 139,
-      "max_ms": 216
+      "p50_ms": 207,
+      "min_ms": 145,
+      "max_ms": 220
     },
     "lesson: first card": {
-      "p50_ms": 303,
-      "min_ms": 298,
-      "max_ms": 311
+      "p50_ms": 301,
+      "min_ms": 296,
+      "max_ms": 327
     },
     "roadmap -> lesson click": {
-      "p50_ms": 256,
-      "min_ms": 192,
-      "max_ms": 1077
+      "p50_ms": 217,
+      "min_ms": 195,
+      "max_ms": 254
     },
     "lesson -> next lesson click": {
-      "p50_ms": 211,
-      "min_ms": 154,
-      "max_ms": 274
+      "p50_ms": 222,
+      "min_ms": 194,
+      "max_ms": 448
     }
   }
 }

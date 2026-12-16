@@ -1,0 +1,56 @@
+{
+  "GET /api/projects": {
+    "p50_ms": 40.5,
+    "p90_ms": 44.6,
+    "db_checkouts": 1,
+    "body_KB": 60.7
+  },
+  "GET lesson": {
+    "p50_ms": 36.6,
+    "p90_ms": 45.0,
+    "db_checkouts": 2,
+    "body_KB": 2.5
+  },
+  "POST /api/lessons/stream (stored)": {
+    "p50_ms": 39.2,
+    "p90_ms": 43.0,
+    "db_checkouts": 2,
+    "body_KB": 2.6
+  },
+  "GET review-queue": {
+    "p50_ms": 33.4,
+    "p90_ms": 39.6,
+    "db_checkouts": 1,
+    "body_KB": 2.6
+  },
+  "GET notes": {
+    "p50_ms": 33.1,
+    "p90_ms": 34.8,
+    "db_checkouts": 1,
+    "body_KB": 1.2
+  },
+  "GET note": {
+    "p50_ms": 30.7,
+    "p90_ms": 34.8,
+    "db_checkouts": 1,
+    "body_KB": 2.1
+  },
+  "GET /api/chat": {
+    "p50_ms": 33.6,
+    "p90_ms": 38.5,
+    "db_checkouts": 1,
+    "body_KB": 3.0
+  },
+  "GET /api/general-chat": {
+    "p50_ms": 33.8,
+    "p90_ms": 42.0,
+    "db_checkouts": 1,
+    "body_KB": 13.7
+  },
+  "GET /api/mastery/nodes": {
+    "p50_ms": 33.4,
+    "p90_ms": 35.2,
+    "db_checkouts": 1,
+    "body_KB": 0.2
+  }
+}

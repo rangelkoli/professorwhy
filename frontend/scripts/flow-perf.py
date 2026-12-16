@@ -65,7 +65,9 @@ def main():
         for name in cases(bases[0]):
             samples = {base: [] for base in bases}
             for i in range(runs + 1):
-                for base in bases:
+                # Alternate which build goes first, so neither always runs right after the other warmed the API.
+                order = bases if i % 2 == 0 else bases[::-1]
+                for base in order:
                     context, page = fresh()
                     try:
                         ms = cases(base)[name](page)
