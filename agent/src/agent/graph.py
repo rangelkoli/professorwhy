@@ -166,7 +166,7 @@ Where to next
 - "next" is two or three short questions this lesson leaves the learner wanting to ask, each one sentence ending in a question mark. They are read at the end of the lesson as what to ask about it. Ask about this lesson's idea, not the whole course.
 
 Building on earlier topics
-- You may be given earlier topics this one builds on, with the ideas their lessons taught and how those ideas connect. Treat them as what the learner already holds.
+- You may be given earlier topics this one builds on, with the ideas their lessons taught and how those ideas connect. Treat solid ones as what the learner already holds. For a fading or lapsed topic, anchor its key idea briefly before building on it.
 - Do not teach them again. Use an earlier idea as given, in one clause at most where a part needs it, and spend the parts on what is new here.
 - Call a reused idea by the label you were given. Do not rename it or bring in a synonym for it.
 - A topic marked not yet studied is one the learner meets later. Lean on it only as far as its objective says.
@@ -212,7 +212,7 @@ Where to next
 - "next" is two or three short questions this lesson leaves the learner wanting to ask, each one sentence ending in a question mark. They are read at the end of the lesson as what to ask about it. Ask about this topic's ideas, not the whole course.
 
 Building on earlier topics
-- You may be given earlier topics this one builds on, with the ideas their lessons taught and how those ideas connect. Treat them as what the learner already holds.
+- You may be given earlier topics this one builds on, with the ideas their lessons taught and how those ideas connect. Treat solid ones as what the learner already holds. For a fading or lapsed topic, anchor its key idea briefly before building on it.
 - Do not teach them again. Use an earlier idea as given, in one clause at most where a part needs it, and spend the parts on what is new here.
 - Call a reused idea by the label you were given. Do not rename it or bring in a synonym for it.
 - A topic marked not yet studied is one the learner meets later. Lean on it only as far as its objective says.
@@ -408,8 +408,10 @@ async def probe_turn(goal: str, turns: list[dict], allowed: list[str], skipped: 
 
 
 PRIOR_STATES = {
+    "solid": "the learner recalled this recently; build on it directly",
+    "fading": "the learner studied this earlier and is due for review; anchor it briefly",
+    "lapsed": "the learner studied this earlier but failed a recent review; re-establish the essentials",
     "taught": "taught in an earlier lesson",
-    "known": "the learner showed they know it",
     "untaught": "on the course, not studied yet",
 }
 IDEA_KINDS = {
@@ -610,7 +612,7 @@ if __name__ == "__main__":
                 "links": [{"from": "resolver", "to": "ttl", "relation": "leads to"}],
             },
         },
-        {"title": "Packets", "objective": "Explain what a packet carries.", "state": "known", "graph": None},
+        {"title": "Packets", "objective": "Explain what a packet carries.", "state": "solid", "graph": None},
         {"title": "Ports", "objective": "Name what a port identifies.", "state": "untaught", "graph": None},
     ]
     told = _lesson_messages("goal", topic, prior)[-1][1]
@@ -619,7 +621,7 @@ if __name__ == "__main__":
         "Names to numbers (taught in an earlier lesson): Trace a hostname to an IP.",
         "Resolver (concept)", "Stale answers (wrong picture, already replaced)",
         "Link: Resolver leads to TTL",
-        "Packets (the learner showed they know it)",
+        "Packets (the learner recalled this recently; build on it directly)",
         "Ports (on the course, not studied yet)",
     ):
         assert text in told
