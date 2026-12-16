@@ -8,6 +8,10 @@ export type MasteryNode = {
   title: string;
   summary: string;
   requires: string[];
+  kind?: string;
+  source_type?: string;
+  source_id?: string;
+  source_label?: string;
 };
 
 export const loadMasteryNodes = cache(async (): Promise<MasteryNode[]> => {

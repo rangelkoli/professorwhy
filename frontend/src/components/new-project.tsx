@@ -1,12 +1,13 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { ArrowDown, ArrowUp, Check, LoaderCircle, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ExternalLink, LoaderCircle, Plus, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
 import {
   blockedReason,
+  host,
   rowsFrom,
   runs,
   topicsFrom,
@@ -758,7 +759,10 @@ function Review({
     const id = `step-${nextId.current++}`;
     const last = rows[rows.length - 1];
     focusAfter.current = `${id}-title`;
-    setRows([...rows, { id, title: "", body: "", known: false, requires: last ? [last.id] : [] }]);
+    setRows([
+      ...rows,
+      { id, title: "", body: "", known: false, requires: last ? [last.id] : [], sources: [] },
+    ]);
   }
 
   async function save() {
@@ -945,6 +949,25 @@ function Review({
                   <p className="px-2 pb-1 text-xs text-muted-foreground">
                     Builds on {buildsOn.join(", ")}
                   </p>
+                )}
+                {row.sources.length > 0 && (
+                  <ul aria-label={`Sources for ${name}`} className="flex flex-wrap gap-x-3 gap-y-0.5 px-2 pb-1.5 text-xs">
+                    {row.sources.map((source) => (
+                      <li key={source.url} className="min-w-0">
+                        <a
+                          href={source.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={source.title}
+                          className="inline-flex max-w-full items-center gap-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                        >
+                          <ExternalLink aria-hidden="true" className="size-3 shrink-0" />
+                          <span className="truncate">{host(source.url)}</span>
+                          <span className="sr-only"> (opens in new tab)</span>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
                 )}
               </div>
             </li>

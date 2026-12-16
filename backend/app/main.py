@@ -10,12 +10,15 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from html import escape
 from typing import Annotated, Literal, Self
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 from agent import (
     GENERAL_CHAT_PROMPT,
     ask_turn_stream,
+    chat_title,
     expand_roadmap,
+    extract_knowledge,
     general_chat_stream,
     grade_teachback,
     graph_turn,
@@ -24,6 +27,7 @@ from agent import (
     logo_turn,
     probe_turn,
     run_agent,
+    topic_sources,
 )
 from langchain_core.tools import tool
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
@@ -93,13 +97,38 @@ class ChatHistory(BaseModel):
     messages: list[Message]
 
 
-class MemoryOut(BaseModel):
+class ChatThreadOut(BaseModel):
     id: int
-    fact: str
+    title: str
+    created_at: str
+    updated_at: str
 
 
-class MemoryList(BaseModel):
-    memories: list[MemoryOut]
+class ChatThreadList(BaseModel):
+    chats: list[ChatThreadOut]
+
+
+class ChatThreadDetail(ChatThreadOut):
+    messages: list[Message]
+
+
+class ChatRename(BaseModel):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
+
+class KnowledgeEntryOut(BaseModel):
+    id: int
+    kind: str
+    text: str
+    summary: str = ""
+    source_type: str = ""
+    source_id: str = ""
+    source_label: str = ""
+    created_at: str
+
+
+class KnowledgeList(BaseModel):
+    entries: list[KnowledgeEntryOut]
 
 
 class MasteryNodeOut(BaseModel):
@@ -107,10 +136,57 @@ class MasteryNodeOut(BaseModel):
     title: str
     summary: str = ""
     requires: list[str] = []
+    kind: str = ""
+    source_type: str = ""
+    source_id: str = ""
+    source_label: str = ""
 
 
 class MasteryNodeList(BaseModel):
     nodes: list[MasteryNodeOut]
+
+
+MAX_SOURCES = 3
+SourceTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+SourceUrl = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
+
+
+def web_url(url: str) -> str:
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError("source url must be http or https")
+    return url
+
+
+class Source(BaseModel):
+    title: SourceTitle
+    url: Annotated[SourceUrl, AfterValidator(web_url)]
+
+
+SOURCE = TypeAdapter(Source)
+
+
+def usable_sources(value: object) -> list[Source]:
+    """Keep the valid sources, drop repeats by url, stop at MAX_SOURCES."""
+    if not isinstance(value, list):
+        return []
+    out: list[Source] = []
+    seen: set[str] = set()
+    for item in value:
+        try:
+            source = SOURCE.validate_python(item)
+        except ValidationError:
+            continue
+        if source.url in seen:
+            continue
+        seen.add(source.url)
+        out.append(source)
+        if len(out) == MAX_SOURCES:
+            break
+    return out
+
+
+Sources = Annotated[list[Source], BeforeValidator(usable_sources)]
 
 
 class Topic(BaseModel):
@@ -119,6 +195,7 @@ class Topic(BaseModel):
     body: str = ""
     status: Literal["done", "current", "todo"] = "todo"
     requires: list[str] | None = None
+    sources: Sources = []
 
 
 def chained(topics: list[Topic], strict: bool = False) -> list[Topic]:
@@ -282,6 +359,7 @@ class DraftTopic(BaseModel):
     objective: Sentence
     known: bool
     requires: list[int] | None = None
+    sources: Sources = []
 
     @field_validator("requires", mode="before")
     @classmethod
@@ -375,6 +453,7 @@ def expand_known(expansion: DraftExpansion, base: list[DraftTopic]) -> ExpandedR
                 objective=topic.objective,
                 known=base[topic.from_].known,
                 requires=topic.requires,
+                sources=base[topic.from_].sources,
             )
         )
     return ExpandedRoadmap(roadmap=roadmap)
@@ -1730,6 +1809,17 @@ async def create_project(
     project = await db.project(user_id, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="No such project")
+    try:
+        await db.on_project_created(
+            user_id,
+            project_id,
+            req.title,
+            req.goal,
+            [t.model_dump() for t in req.roadmap],
+            req.diagnostic.model_dump() if req.diagnostic else {},
+        )
+    except Exception as exc:
+        logger.warning("Project created hook failed: %s", type(exc).__name__)
     start = next((i for i, topic in enumerate(req.roadmap) if topic.status != "done"), 0)
     schedule_prefetch(background_tasks, user_id, project_id, start)
     return Project.model_validate(project)
@@ -1749,6 +1839,10 @@ async def complete_topic(project_id: int, topic_id: str, user_id: str = Depends(
         if await db.topic_ids(user_id, project_id) is None:
             raise HTTPException(status_code=404, detail="No such project")
         raise HTTPException(status_code=404, detail="No such topic")
+    try:
+        await db.on_topic_completed(user_id, project_id, topic_id)
+    except Exception as exc:
+        logger.warning("Topic completed hook failed: %s", type(exc).__name__)
     return Project.model_validate(project)
 
 
@@ -1881,6 +1975,19 @@ async def draw_logo(project_id: int, user_id: str = Depends(chat_owner)) -> Logo
     raise HTTPException(status_code=502, detail="Could not draw this logo")
 
 
+async def with_sources(conclusion: Conclusion) -> Conclusion:
+    """Attach searched sources to each roadmap topic, replacing any the model supplied."""
+    try:
+        found = await topic_sources(conclusion.title, [topic.title for topic in conclusion.roadmap])
+    except Exception:
+        found = []
+    roadmap = [
+        topic.model_copy(update={"sources": usable_sources(found[i] if i < len(found) else [])})
+        for i, topic in enumerate(conclusion.roadmap)
+    ]
+    return conclusion.model_copy(update={"roadmap": roadmap})
+
+
 @app.post("/api/probe")
 async def probe(req: ProbeRequest, user_id: str = Depends(chat_owner)) -> Reply:
     allowed = allowed_kinds(req.turns, req.skip)
@@ -1897,15 +2004,17 @@ async def probe(req: ProbeRequest, user_id: str = Depends(chat_owner)) -> Reply:
                 continue
             if isinstance(reply, Quiz):
                 return reply.shuffled()
-            if isinstance(reply, Conclusion) and req.skip:
-                return reply.untested()
+            if isinstance(reply, Conclusion):
+                if req.skip:
+                    return await with_sources(reply.untested())
+                return await with_sources(reply)
             return reply
     raise HTTPException(status_code=502, detail="Could not draft a diagnostic")
 
 
 @app.post("/api/roadmap/expand")
 async def expand_roadmap_route(req: RoadmapRequest, user_id: str = Depends(chat_owner)) -> ExpandedRoadmap:
-    roadmap = [topic.model_dump(exclude_none=True) for topic in req.roadmap]
+    roadmap = [topic.model_dump(exclude_none=True, exclude={"sources"}) for topic in req.roadmap]
     for _ in range(2):
         try:
             expanded = expand_known(
@@ -2012,6 +2121,37 @@ async def get_project_note(
     return NoteOut(blocks=project_note_doc(stored))
 
 
+async def save_note_blocks(
+    user_id: str, project_id: int, topic_id: str | None, blocks: list[dict]
+) -> None:
+    try:
+        project = await db.project(user_id, project_id)
+        title = project["title"] if project else ""
+        if topic_id is None:
+            source_id, label = str(project_id), title
+        else:
+            topic = next(
+                (t for t in (project or {}).get("topics", []) if t.get("id") == topic_id), None
+            )
+            topic_title = topic.get("title") if topic else topic_id
+            source_id = f"{project_id}:{topic_id}"
+            label = f"{title} / {topic_title}" if title else topic_title
+        for block in blocks:
+            text = note_text(block)[:2000]
+            if text:
+                await db.save_knowledge(
+                    user_id,
+                    "note",
+                    text,
+                    summary="",
+                    source_type="note",
+                    source_id=source_id,
+                    source_label=label,
+                )
+    except Exception as exc:
+        logger.warning("Note hook failed: %s", type(exc).__name__)
+
+
 @app.put("/api/projects/{project_id}/note")
 async def put_project_note(
     project_id: int, req: NoteBody, user_id: str = Depends(chat_owner)
@@ -2019,6 +2159,7 @@ async def put_project_note(
     stored = await db.write_project_note(user_id, project_id, req.blocks)
     if stored is None:
         raise HTTPException(status_code=404, detail="No such project")
+    await save_note_blocks(user_id, project_id, None, stored)
     return NoteOut(blocks=stored)
 
 
@@ -2059,7 +2200,36 @@ async def put_note(
     stored = await db.write_note(user_id, project_id, topic_id, req.blocks)
     if stored is None:
         raise HTTPException(status_code=404, detail="No such project")
+    await save_note_blocks(user_id, project_id, topic_id, stored)
     return NoteOut(blocks=stored)
+
+
+async def save_teachback_gaps(
+    user_id: str, project_id: int, topic_id: str, result: TeachBackResult
+) -> None:
+    try:
+        gaps = [idea for idea in result.ideas if idea.status != "present"]
+        if not gaps:
+            return
+        project = await db.project(user_id, project_id)
+        title = project["title"] if project else ""
+        topic = next(
+            (t for t in (project or {}).get("topics", []) if t.get("id") == topic_id), None
+        )
+        topic_title = topic.get("title") if topic else topic_id
+        label = f"{title} / {topic_title}" if title else topic_title
+        for idea in gaps:
+            await db.save_knowledge(
+                user_id,
+                "concept",
+                idea.idea,
+                summary=f"Teach-back: {idea.status}",
+                source_type="teachback",
+                source_id=f"{project_id}:{topic_id}",
+                source_label=label,
+            )
+    except Exception as exc:
+        logger.warning("Teach-back hook failed: %s", type(exc).__name__)
 
 
 async def graded_teachback(objective: str, rubric: list[str], text: str) -> TeachBackResult:
@@ -2094,6 +2264,7 @@ async def post_teachback(
         result.follow_up,
         req.peeked,
     )
+    await save_teachback_gaps(user_id, req.project_id, req.topic_id, result)
     return result
 
 
@@ -2141,6 +2312,43 @@ def same_due(a: datetime | None, b: datetime | None) -> bool:
     return a.replace(microsecond=a.microsecond // 1000 * 1000) == b.replace(
         microsecond=b.microsecond // 1000 * 1000
     )
+
+
+async def save_review_gaps(
+    user_id: str, project_id: int, topic_id: str, source: dict, graded: list, recall
+) -> None:
+    try:
+        project = await db.project(user_id, project_id)
+        title = project["title"] if project else ""
+        topic = next((t for t in source["topics"] if t.get("id") == topic_id), None)
+        topic_title = (topic or {}).get("title") or topic_id
+        label = f"{title} / {topic_title}" if title else topic_title
+        source_id = f"{project_id}:{topic_id}"
+        for _, check, correct in graded:
+            if not correct:
+                await db.save_knowledge(
+                    user_id,
+                    "concept",
+                    check.question,
+                    summary=check.explanation,
+                    source_type="review",
+                    source_id=source_id,
+                    source_label=label,
+                )
+        if recall is not None:
+            for idea in recall.ideas:
+                if idea.status != "present":
+                    await db.save_knowledge(
+                        user_id,
+                        "concept",
+                        idea.idea,
+                        summary=f"Review recall: {idea.status}",
+                        source_type="review",
+                        source_id=source_id,
+                        source_label=label,
+                    )
+    except Exception as exc:
+        logger.warning("Review hook failed: %s", type(exc).__name__)
 
 
 @app.post("/api/projects/{project_id}/reviews/{topic_id}")
@@ -2221,6 +2429,7 @@ async def post_review(
         )
     if card is None:
         raise HTTPException(status_code=404, detail="No such topic")
+    await save_review_gaps(user_id, project_id, topic_id, source, graded, recall)
     return ReviewResult(
         checks=[CheckResult(correct=correct) for _, _, correct in graded],
         recall=recall,
@@ -2466,7 +2675,7 @@ async def draft_lesson(
             try:
                 drafted = usable_lesson(
                     await lesson_turn(
-                        req.goal, req.topic.model_dump(exclude_none=True), prior, depth
+                        req.goal, req.topic.model_dump(exclude_none=True, exclude={"sources"}), prior, depth
                     ),
                     depth,
                 )
@@ -2563,7 +2772,7 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
                     ttft_ms = 0
                     try:
                         async for piece in lesson_turn_stream(
-                            req.goal, req.topic.model_dump(exclude_none=True), prior, depth
+                            req.goal, req.topic.model_dump(exclude_none=True, exclude={"sources"}), prior, depth
                         ):
                             kind = piece.get("kind")
                             if kind == "usage":
@@ -2683,34 +2892,37 @@ async def ask_lesson(req: AskRequest, user_id: str = Depends(chat_owner)) -> Str
     )
 
 
-def general_chat_context(memories: list[dict], projects: list[dict], nodes: list[dict]) -> str:
+def chat_context(entries: list[dict], projects: list[dict], nodes: list[dict]) -> str:
     def q(value) -> str:
         return json.dumps(value, ensure_ascii=False)
 
-    lines = ["Memories:"]
-    lines += [f"- [memory id {m['id']}] {q(m['fact'])}" for m in memories] or ["- none yet"]
+    lines = ["Knowledge base:"]
+    knowledge_lines = []
+    for entry in entries:
+        summary = f" summary: {q(entry['summary'])}" if entry.get("summary") else ""
+        source = f" source: {q(entry['source_label'])}" if entry.get("source_label") else ""
+        knowledge_lines.append(
+            f"- [entry id {entry['id']}, {entry['kind']}] {q(entry['text'])}{summary}{source}"
+        )
+    lines += knowledge_lines or ["- none yet"]
     lines.append("")
     lines.append("Projects:")
     project_lines = []
-    mastery_lines = []
     for project in projects:
         goal = f" (goal: {q(project['goal'])})" if project.get("goal") else ""
         project_lines.append(f"- {q(project['title'])}{goal}")
         for topic in project.get("topics", []):
             status = topic.get("status", "todo")
             project_lines.append(f"  - [{status}] {q(topic.get('title', ''))}")
-            if status == "done":
-                mastery_lines.append(
-                    f"- [{project['id']}:{topic.get('id', '')}] {q(topic.get('title', ''))} "
-                    f"(from project {q(project['title'])})"
-                )
     lines += project_lines or ["- none yet"]
     lines.append("")
-    lines.append("Mastery map:")
+    lines.append("Knowledge graph:")
+    graph_lines = []
     for node in nodes:
         summary = f": {q(node['summary'])}" if node.get("summary") else ""
-        mastery_lines.append(f"- [{node['id']}] {q(node['title'])}{summary}")
-    lines += mastery_lines or ["- none yet"]
+        source = f" (source: {q(node['source_label'])})" if node.get("source_label") else ""
+        graph_lines.append(f"- [{node['id']}] {q(node['title'])}{summary}{source}")
+    lines += graph_lines or ["- none yet"]
     return "\n".join(lines)
 
 
@@ -2723,37 +2935,58 @@ def clean_text(value: str, limit: int, label: str) -> tuple[str | None, str | No
     return text, None
 
 
-def general_chat_tools(user_id: str, nodes: list[dict], projects: list[dict]):
+def chat_tools(user_id: str, chat_id: int, chat_title: str, nodes: list[dict], projects: list[dict]):
     known_ids = {node["id"] for node in nodes}
     titles = {node["title"].lower(): node["id"] for node in nodes}
-    for project in projects:
-        for topic in project.get("topics", []):
-            if topic.get("status") == "done":
-                topic_id = f"{project['id']}:{topic.get('id', '')}"
-                known_ids.add(topic_id)
-                titles.setdefault(topic.get("title", "").lower(), topic_id)
 
     @tool
-    async def remember(fact: str) -> str:
-        """Save a durable fact about the learner to persistent memory."""
-        cleaned, error = clean_text(fact, 500, "Fact")
+    async def search_knowledge(query: str) -> str:
+        """Search the learner's saved knowledge base."""
+        found = await db.search_knowledge(user_id, query, limit=10)
+        if not found:
+            return "No matching knowledge."
+        lines = []
+        for entry in found:
+            summary = f" ({entry['summary']})" if entry.get("summary") else ""
+            lines.append(f"- [id {entry['id']}, {entry['kind']}] {entry['text']}{summary}")
+        return "\n".join(lines)
+
+    @tool
+    async def save_knowledge(kind: str, text: str, summary: str = "") -> str:
+        """Save a durable fact about the learner or a concept they learned."""
+        if kind not in ("fact", "concept"):
+            return 'Kind must be "fact" or "concept".'
+        cleaned, error = clean_text(text, 500, "Text")
         if error:
             return error
-        saved = await db.remember(user_id, cleaned)
+        summary, error = clean_text(summary, 300, "Summary") if summary.strip() else ("", None)
+        if error:
+            return error
+        saved = await db.save_knowledge(
+            user_id,
+            kind,
+            cleaned,
+            summary,
+            source_type="chat",
+            source_id=str(chat_id),
+            source_label=chat_title,
+        )
         if saved is None:
-            return f"Memory is full ({db.MEMORY_LIMIT} facts). Forget an outdated memory first."
-        return f"Saved memory {saved['id']}."
+            return f"Knowledge base is full ({db.KB_LIMIT} entries). Forget an entry first."
+        if saved.get("created"):
+            return f"Saved knowledge {saved['id']}."
+        return f"Already saved as knowledge {saved['id']}."
 
     @tool
-    async def forget(memory_id: int) -> str:
-        """Remove one saved memory by its id."""
-        if await db.forget(user_id, memory_id):
-            return f"Forgot memory {memory_id}."
-        return f"No memory with id {memory_id}."
+    async def forget_knowledge(entry_id: int) -> str:
+        """Remove one saved knowledge entry by its id."""
+        if await db.forget_knowledge(user_id, entry_id):
+            return f"Forgot knowledge {entry_id}."
+        return f"No knowledge with id {entry_id}."
 
     @tool
-    async def add_to_mastery(title: str, summary: str = "", requires: list[str] | None = None) -> str:
-        """Add a topic to the learner's mastery map."""
+    async def add_to_graph(title: str, summary: str = "", requires: list[str] | None = None) -> str:
+        """Add a concept or topic to the learner's knowledge graph."""
         title, error = clean_text(title, 120, "Title")
         if error:
             return error
@@ -2761,43 +2994,208 @@ def general_chat_tools(user_id: str, nodes: list[dict], projects: list[dict]):
         if error:
             return error
         if title.lower() in titles:
-            return f"Already on the mastery map as {titles[title.lower()]}."
+            return f"Already on the knowledge graph as {titles[title.lower()]}."
         requires = list(dict.fromkeys(requires or []))
         if len(requires) > 20:
             return "Too many prerequisites (max 20)."
         unknown = [ref for ref in requires if ref not in known_ids]
         if unknown:
             available = ", ".join(sorted(known_ids)) or "none"
-            return f"Unknown mastery ids: {', '.join(unknown)}. Use only these ids: {available}"
-        node = await db.add_mastery_node(user_id, title, summary, requires)
+            return f"Unknown graph ids: {', '.join(unknown)}. Use only these ids: {available}"
+        node = await db.add_graph_node(
+            user_id,
+            title,
+            summary,
+            requires,
+            kind="concept",
+            source_type="chat",
+            source_id=str(chat_id),
+            source_label=chat_title,
+        )
         if node is None:
-            return f"Mastery map is full ({db.MASTERY_LIMIT} topics). Remove a topic first."
+            return f"Knowledge graph is full ({db.GRAPH_LIMIT} nodes). Remove a node first."
         titles[title.lower()] = node["id"]
         known_ids.add(node["id"])
-        return f"Added mastery node {node['id']}: {node['title']}."
+        return f"Added graph node {node['id']}: {node['title']}."
 
-    return [remember, forget, add_to_mastery]
+    return [search_knowledge, save_knowledge, forget_knowledge, add_to_graph]
 
 
-@app.get("/api/general-chat")
-async def get_general_chat(response: Response, user_id: str = Depends(chat_owner)) -> ChatHistory:
+def collapse(value: str) -> str:
+    return " ".join(value.split())
+
+
+async def after_chat_turn(
+    user_id: str, chat_id: int, title_snapshot: str, prompt: str, reply: str
+) -> None:
+    label = title_snapshot
+    if title_snapshot == "New chat":
+        title = ""
+        try:
+            title = await chat_title(prompt)
+        except Exception as exc:
+            logger.warning("Chat title failed: %s", type(exc).__name__)
+        title = collapse(title)[:60] or collapse(prompt)[:60] or "New chat"
+        try:
+            renamed = await db.rename_chat(user_id, chat_id, title, only_if_default=True)
+        except Exception as exc:
+            logger.warning("Chat rename failed: %s", type(exc).__name__)
+            renamed = None
+        if renamed is not None:
+            label = renamed["title"]
+    try:
+        nodes = await db.graph_nodes(user_id)
+        result = await extract_knowledge(prompt, reply, nodes)
+    except Exception as exc:
+        logger.warning("Knowledge extraction failed: %s", type(exc).__name__)
+        return
+    if not isinstance(result, dict):
+        return
+    entries = result.get("entries")
+    saved_entries = 0
+    for item in entries if isinstance(entries, list) else []:
+        if saved_entries >= 5:
+            break
+        if not isinstance(item, dict) or item.get("kind") not in ("fact", "concept"):
+            continue
+        raw_text = item.get("text")
+        if not isinstance(raw_text, str):
+            continue
+        text = collapse(raw_text)
+        if not text or len(text) > 500:
+            continue
+        raw_summary = item.get("summary", "")
+        summary = collapse(raw_summary) if isinstance(raw_summary, str) else ""
+        if len(summary) > 300:
+            continue
+        saved_entries += 1
+        try:
+            await db.save_knowledge(
+                user_id,
+                item["kind"],
+                text,
+                summary,
+                source_type="chat",
+                source_id=str(chat_id),
+                source_label=label,
+            )
+        except Exception as exc:
+            logger.warning("Knowledge save failed: %s", type(exc).__name__)
+    current_ids = {node["id"] for node in nodes}
+    new_nodes = result.get("nodes")
+    saved_nodes = 0
+    for item in new_nodes if isinstance(new_nodes, list) else []:
+        if saved_nodes >= 5:
+            break
+        if not isinstance(item, dict):
+            continue
+        raw_title = item.get("title")
+        if not isinstance(raw_title, str):
+            continue
+        node_title = collapse(raw_title)
+        if not node_title or len(node_title) > 120:
+            continue
+        raw_summary = item.get("summary", "")
+        node_summary = collapse(raw_summary) if isinstance(raw_summary, str) else ""
+        if len(node_summary) > 300:
+            continue
+        raw_requires = item.get("requires", [])
+        requires = []
+        if isinstance(raw_requires, list):
+            for ref in raw_requires:
+                if isinstance(ref, str) and ref in current_ids and ref not in requires:
+                    requires.append(ref)
+            requires = requires[:20]
+        saved_nodes += 1
+        try:
+            await db.add_graph_node(
+                user_id,
+                node_title,
+                node_summary,
+                requires,
+                kind="concept",
+                source_type="chat",
+                source_id=str(chat_id),
+                source_label=label,
+            )
+        except Exception as exc:
+            logger.warning("Graph node save failed: %s", type(exc).__name__)
+
+
+@app.get("/api/chats")
+async def get_chats(response: Response, user_id: str = Depends(chat_owner)) -> ChatThreadList:
     response.headers["Cache-Control"] = "no-store"
-    return ChatHistory.model_validate({"messages": await db.general_history(user_id)})
+    return ChatThreadList.model_validate({"chats": await db.list_chats(user_id)})
 
 
-@app.post("/api/general-chat")
-async def general_chat(req: ChatRequest, user_id: str = Depends(chat_owner)) -> StreamingResponse:
+@app.post("/api/chats")
+async def create_chat_thread(user_id: str = Depends(chat_owner)) -> ChatThreadOut:
+    return ChatThreadOut.model_validate(await db.create_chat(user_id))
+
+
+@app.get("/api/chats/{chat_id}")
+async def get_chat_thread(
+    chat_id: int, response: Response, user_id: str = Depends(chat_owner)
+) -> ChatThreadDetail:
+    chat = await db.chat_thread(user_id, chat_id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="No such chat")
+    response.headers["Cache-Control"] = "no-store"
+    return ChatThreadDetail.model_validate(chat)
+
+
+@app.patch("/api/chats/{chat_id}")
+async def rename_chat_thread(
+    chat_id: int, req: ChatRename, user_id: str = Depends(chat_owner)
+) -> ChatThreadOut:
+    chat = await db.rename_chat(user_id, chat_id, req.title)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="No such chat")
+    return ChatThreadOut.model_validate(chat)
+
+
+@app.delete("/api/chats/{chat_id}", status_code=204)
+async def delete_chat_thread(chat_id: int, user_id: str = Depends(chat_owner)) -> Response:
+    if not await db.delete_chat(user_id, chat_id):
+        raise HTTPException(status_code=404, detail="No such chat")
+    return Response(status_code=204)
+
+
+@app.post("/api/chats/{chat_id}/messages")
+async def chat_message(
+    chat_id: int, req: ChatRequest, user_id: str = Depends(chat_owner)
+) -> StreamingResponse:
     prompt = req.content.strip()
     if not prompt and not req.attachments:
         raise HTTPException(status_code=422, detail="Add a message or a file")
+    chat = await db.chat_thread(user_id, chat_id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="No such chat")
     attachments = [a.model_dump() for a in req.attachments]
+
+    async def search():
+        return await db.search_knowledge(user_id, prompt, limit=8) if prompt else []
+
     # The turn is saved only once its context loaded, so a failed read leaves no orphan prompt.
-    memories, projects, nodes = await asyncio.gather(
-        db.memories(user_id), db.projects(user_id), db.mastery_nodes(user_id)
+    recent, matches, projects, nodes = await asyncio.gather(
+        db.knowledge_entries(user_id, limit=50),
+        search(),
+        db.projects(user_id),
+        db.graph_nodes(user_id),
     )
-    turn_id, messages = await db.start_general_turn(user_id, prompt, attachments)
-    system_prompt = GENERAL_CHAT_PROMPT + general_chat_context(memories, projects, nodes)
-    tools = general_chat_tools(user_id, nodes, projects)
+    entries = list(recent)
+    seen = {entry["id"] for entry in entries}
+    for entry in matches:
+        if entry["id"] not in seen:
+            entries.append(entry)
+            seen.add(entry["id"])
+    entries = entries[:60]
+    started = await db.start_chat_turn(user_id, chat_id, prompt, attachments)
+    if started is None:
+        raise HTTPException(status_code=404, detail="No such chat")
+    turn_id, messages = started
+    system_prompt = GENERAL_CHAT_PROMPT + chat_context(entries, projects, nodes)
+    tools = chat_tools(user_id, chat_id, chat["title"], nodes, projects)
     agent_messages = with_attachments(messages, prompt, req.attachments)
 
     async def events():
@@ -2810,10 +3208,11 @@ async def general_chat(req: ChatRequest, user_id: str = Depends(chat_owner)) -> 
             if not reply.strip():
                 yield sse("error", {"message": "Could not generate a reply"})
                 return
-            await db.finish_general_turn(user_id, turn_id, reply)
+            await db.finish_chat_turn(user_id, chat_id, turn_id, reply)
+            spawn(after_chat_turn(user_id, chat_id, chat["title"], prompt, reply))
             yield sse("done", {})
         except Exception as exc:
-            logger.error("General chat stream failed: %s", type(exc).__name__)
+            logger.error("Chat stream failed: %s", type(exc).__name__)
             yield sse("error", {"message": "Could not generate a reply"})
 
     return StreamingResponse(
@@ -2823,28 +3222,28 @@ async def general_chat(req: ChatRequest, user_id: str = Depends(chat_owner)) -> 
     )
 
 
-@app.get("/api/memories")
-async def get_memories(response: Response, user_id: str = Depends(chat_owner)) -> MemoryList:
+@app.get("/api/knowledge")
+async def get_knowledge(response: Response, user_id: str = Depends(chat_owner)) -> KnowledgeList:
     response.headers["Cache-Control"] = "no-store"
-    return MemoryList.model_validate({"memories": await db.memories(user_id)})
+    return KnowledgeList.model_validate({"entries": await db.knowledge_entries(user_id)})
 
 
-@app.delete("/api/memories/{memory_id}", status_code=204)
-async def delete_memory(memory_id: int, user_id: str = Depends(chat_owner)) -> Response:
-    if not await db.forget(user_id, memory_id):
-        raise HTTPException(status_code=404, detail="No such memory")
+@app.delete("/api/knowledge/{entry_id}", status_code=204)
+async def delete_knowledge(entry_id: int, user_id: str = Depends(chat_owner)) -> Response:
+    if not await db.forget_knowledge(user_id, entry_id):
+        raise HTTPException(status_code=404, detail="No such knowledge")
     return Response(status_code=204)
 
 
 @app.get("/api/mastery/nodes")
 async def get_mastery_nodes(response: Response, user_id: str = Depends(chat_owner)) -> MasteryNodeList:
     response.headers["Cache-Control"] = "no-store"
-    return MasteryNodeList.model_validate({"nodes": await db.mastery_nodes(user_id)})
+    return MasteryNodeList.model_validate({"nodes": await db.graph_nodes(user_id)})
 
 
 @app.delete("/api/mastery/nodes/{node_id}", status_code=204)
 async def delete_mastery_node(node_id: int, user_id: str = Depends(chat_owner)) -> Response:
-    if not await db.delete_mastery_node(user_id, node_id):
+    if not await db.delete_graph_node(user_id, node_id):
         raise HTTPException(status_code=404, detail="No such mastery node")
     return Response(status_code=204)
 

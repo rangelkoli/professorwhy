@@ -26,6 +26,14 @@ app = main.app
 client = TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def no_perplexity(monkeypatch):
+    async def topic_sources(subject, titles):
+        return [[] for _ in titles]
+
+    monkeypatch.setattr(main, "topic_sources", topic_sources)
+
+
 def test_health():
     res = client.get("/health")
     assert res.status_code == 200
@@ -101,6 +109,7 @@ def conclusion(known=(True, False, False, False), requires=None, **overrides):
                 "objective": f"Explain idea {i}.",
                 "known": is_known,
                 "requires": requires[i] if requires is not None else ([] if i == 0 else [i - 1]),
+                "sources": [],
             }
             for i, is_known in enumerate(known)
         ],
@@ -230,6 +239,70 @@ def test_probe_untested_keeps_requires():
     untested = main.Conclusion.model_validate(reply).untested()
     assert [topic.requires for topic in untested.roadmap] == [[], [0], [0], []]
     assert all(not topic.known for topic in untested.roadmap)
+
+
+def test_probe_attaches_searched_sources(signed_in, monkeypatch):
+    calls = []
+
+    async def topic_sources(subject, titles):
+        calls.append((subject, titles))
+        return [
+            [
+                {"title": "A", "url": "https://a.test"},
+                {"title": "bad", "url": "javascript:alert(1)"},
+                {"title": "ftp", "url": "ftp://x"},
+                {"title": "dup", "url": "https://a.test"},
+                {"title": "  ", "url": "https://blank.test"},
+                {"title": "missing"},
+                {"title": "B", "url": "https://b.test"},
+                {"title": "C", "url": "https://c.test"},
+                {"title": "D", "url": "https://d.test"},
+            ],
+            [],
+            [{"title": "T2", "url": "https://t2.test"}],
+            [],
+        ]
+
+    monkeypatch.setattr(main, "topic_sources", topic_sources)
+    serve_replies(monkeypatch, conclusion())
+    res = post_probe(THREE)
+    assert res.status_code == 200
+    topics = res.json()["roadmap"]
+    assert topics[0]["sources"] == [
+        {"title": "A", "url": "https://a.test"},
+        {"title": "B", "url": "https://b.test"},
+        {"title": "C", "url": "https://c.test"},
+    ]
+    assert topics[1]["sources"] == []
+    assert topics[2]["sources"] == [{"title": "T2", "url": "https://t2.test"}]
+    assert topics[3]["sources"] == []
+    assert calls == [("Understand DNS", ["Topic 0", "Topic 1", "Topic 2", "Topic 3"])]
+
+    calls.clear()
+    serve_replies(monkeypatch, quiz())
+    res = post_probe([CLARIFIED, answered()])
+    assert res.status_code == 200
+    assert calls == []
+
+
+def test_probe_ignores_model_invented_sources(signed_in, monkeypatch):
+    reply = conclusion()
+    reply["roadmap"][0]["sources"] = [{"title": "Fake", "url": "https://fake.test"}]
+    serve_replies(monkeypatch, reply)
+    res = post_probe(THREE)
+    assert res.status_code == 200
+    assert res.json()["roadmap"][0]["sources"] == []
+
+
+def test_probe_survives_search_failure(signed_in, monkeypatch):
+    async def topic_sources(subject, titles):
+        raise RuntimeError("search down")
+
+    monkeypatch.setattr(main, "topic_sources", topic_sources)
+    serve_replies(monkeypatch, conclusion())
+    res = post_probe(THREE)
+    assert res.status_code == 200
+    assert all(topic["sources"] == [] for topic in res.json()["roadmap"])
 
 
 def unusable(id, reply, turns=(answered(),), usable=quiz()):
@@ -376,6 +449,36 @@ def test_project_create_fills_missing_requires_linear():
     assert [topic.requires for topic in project.roadmap] == [[], ["a"], ["b"]]
 
 
+def test_project_create_drops_unusable_sources():
+    project = main.ProjectCreate.model_validate(
+        {
+            "title": "Understand DNS",
+            "roadmap": [
+                {
+                    "id": "a",
+                    "title": "A",
+                    "sources": [
+                        {"title": "Good", "url": "https://a.test"},
+                        {"title": "Bad scheme", "url": "javascript:alert(1)"},
+                        {"title": "No host", "url": "https://"},
+                        {"title": "Dup", "url": "https://a.test"},
+                        {"title": " ", "url": "https://blank.test"},
+                        {"title": "No url"},
+                        {"title": "Two", "url": "https://b.test"},
+                        {"title": "Three", "url": "https://c.test"},
+                        {"title": "Four", "url": "https://d.test"},
+                    ],
+                }
+            ],
+        }
+    )
+    assert [(source.title, source.url) for source in project.roadmap[0].sources] == [
+        ("Good", "https://a.test"),
+        ("Two", "https://b.test"),
+        ("Three", "https://c.test"),
+    ]
+
+
 def test_project_read_normalizes_legacy_requires():
     project = main.Project.model_validate(
         {
@@ -390,6 +493,13 @@ def test_project_read_normalizes_legacy_requires():
         }
     )
     assert [topic.requires for topic in project.topics] == [[], ["a"], ["a"], ["c", "a"]]
+
+
+def test_project_read_legacy_topics_have_no_sources():
+    project = main.Project.model_validate(
+        {"id": "1", "title": "Legacy", "topics": [{"id": "a", "title": "A"}]}
+    )
+    assert project.topics[0].sources == []
 
 
 OBJECTIVE = "You will be able to say when a resolver asks upstream again."
@@ -2808,7 +2918,9 @@ def chat_users(monkeypatch):
     async def cleanup():
         async with db.database() as conn:
             await conn.execute("DELETE FROM chat_turns WHERE user_id = ANY(%s)", (users,))
+            await conn.execute("DELETE FROM chat_threads WHERE user_id = ANY(%s)", (users,))
             await conn.execute("DELETE FROM general_chat_turns WHERE user_id = ANY(%s)", (users,))
+            await conn.execute("DELETE FROM knowledge_entries WHERE user_id = ANY(%s)", (users,))
             await conn.execute("DELETE FROM memories WHERE user_id = ANY(%s)", (users,))
             await conn.execute("DELETE FROM mastery_nodes WHERE user_id = ANY(%s)", (users,))
             await conn.execute("DELETE FROM projects WHERE user_id = ANY(%s)", (users,))
@@ -2883,18 +2995,38 @@ def test_chat_attachments(chat_users, monkeypatch):
     assert client.get("/api/chat").json()["messages"][0]["attachments"] == [attachment]
 
 
-def test_general_chat_endpoints_require_auth():
-    assert client.get("/api/general-chat").status_code == 401
-    assert client.post("/api/general-chat", json={"content": "hi"}).status_code == 401
-    assert client.get("/api/memories").status_code == 401
-    assert client.delete("/api/memories/1").status_code == 401
+def test_chat_knowledge_and_graph_endpoints_require_auth():
+    assert client.get("/api/chats").status_code == 401
+    assert client.post("/api/chats").status_code == 401
+    assert client.get("/api/chats/1").status_code == 401
+    assert client.patch("/api/chats/1", json={"title": "x"}).status_code == 401
+    assert client.delete("/api/chats/1").status_code == 401
+    assert client.post("/api/chats/1/messages", json={"content": "hi"}).status_code == 401
+    assert client.get("/api/knowledge").status_code == 401
+    assert client.delete("/api/knowledge/1").status_code == 401
     assert client.get("/api/mastery/nodes").status_code == 401
     assert client.delete("/api/mastery/nodes/1").status_code == 401
 
 
-def test_general_chat_context_lists_memory_projects_and_mastery():
-    ctx = main.general_chat_context(
-        [{"id": 3, "fact": "Prefers examples"}],
+def test_old_general_chat_and_memory_endpoints_are_gone(signed_in):
+    assert client.get("/api/general-chat").status_code == 404
+    assert client.post("/api/general-chat", json={"content": "hi"}).status_code == 404
+    assert client.get("/api/memories").status_code == 404
+    assert client.delete("/api/memories/1").status_code == 404
+
+
+def test_chat_context_lists_knowledge_projects_and_graph():
+    ctx = main.chat_context(
+        [
+            {"id": 3, "kind": "fact", "text": "Prefers examples", "summary": "", "source_label": ""},
+            {
+                "id": 4,
+                "kind": "note",
+                "text": "TTL notes",
+                "summary": "Cache lifetime",
+                "source_label": "DNS / Caching",
+            },
+        ],
         [
             {
                 "id": "7",
@@ -2906,187 +3038,980 @@ def test_general_chat_context_lists_memory_projects_and_mastery():
                 ],
             }
         ],
-        [{"id": "chat:9", "title": "HTTP", "summary": "How requests work", "requires": []}],
+        [
+            {
+                "id": "chat:9",
+                "title": "HTTP",
+                "summary": "How requests work",
+                "source_label": "Web",
+            }
+        ],
     )
-    assert '- [memory id 3] "Prefers examples"' in ctx
+    assert "Knowledge base:" in ctx
+    assert '- [entry id 3, fact] "Prefers examples"' in ctx
+    assert '- [entry id 4, note] "TTL notes" summary: "Cache lifetime" source: "DNS / Caching"' in ctx
     assert '- "DNS" (goal: "Learn DNS")' in ctx
-    assert '[7:a] "Caching" (from project "DNS")' in ctx
-    assert '[current] "Delegation"' in ctx
-    assert '[chat:9] "HTTP": "How requests work"' in ctx
-    empty = main.general_chat_context([], [], [])
+    assert '[done] "Caching"' in ctx and '[current] "Delegation"' in ctx
+    assert "Knowledge graph:" in ctx
+    assert '- [chat:9] "HTTP": "How requests work" (source: "Web")' in ctx
+    empty = main.chat_context([], [], [])
     assert empty.count("none yet") == 3
 
 
-def test_general_chat_streams_saves_and_isolates(chat_users, monkeypatch):
-    user_id, other_user = chat_users
-    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
-    seen = []
+def test_chat_thread_endpoints_crud_and_isolate_users(signed_in, monkeypatch):
+    chats = {
+        1: {
+            "id": 1,
+            "title": "New chat",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "messages": [{"role": "user", "content": "hi", "attachments": []}],
+        }
+    }
+    next_id = [2]
 
-    async def stream(messages, system_prompt, tools):
-        seen.append((messages, system_prompt, [t.name for t in tools]))
-        if messages[-1]["content"] == "fails":
+    def summary(chat):
+        return {key: value for key, value in chat.items() if key != "messages"}
+
+    async def list_chats(user_id):
+        if user_id != "user":
+            return []
+        return [summary(chat) for chat in chats.values()]
+
+    async def create_chat(user_id):
+        assert user_id == "user"
+        chat = {
+            "id": next_id[0],
+            "title": "New chat",
+            "created_at": "2026-01-02T00:00:00+00:00",
+            "updated_at": "2026-01-02T00:00:00+00:00",
+            "messages": [],
+        }
+        next_id[0] += 1
+        chats[chat["id"]] = chat
+        return summary(chat)
+
+    async def chat_thread(user_id, chat_id):
+        return chats.get(chat_id) if user_id == "user" else None
+
+    async def rename_chat(user_id, chat_id, title, only_if_default=False):
+        if user_id != "user" or chat_id not in chats:
+            return None
+        chats[chat_id]["title"] = title
+        return summary(chats[chat_id])
+
+    async def delete_chat(user_id, chat_id):
+        return user_id == "user" and chats.pop(chat_id, None) is not None
+
+    monkeypatch.setattr(db, "list_chats", list_chats)
+    monkeypatch.setattr(db, "create_chat", create_chat)
+    monkeypatch.setattr(db, "chat_thread", chat_thread)
+    monkeypatch.setattr(db, "rename_chat", rename_chat)
+    monkeypatch.setattr(db, "delete_chat", delete_chat)
+
+    listed = client.get("/api/chats")
+    assert listed.headers["Cache-Control"] == "no-store"
+    assert listed.json() == {"chats": [summary(chats[1])]}
+
+    created = client.post("/api/chats")
+    assert created.status_code == 200
+    assert created.json()["id"] == 2 and created.json()["title"] == "New chat"
+
+    detail = client.get("/api/chats/1")
+    assert detail.headers["Cache-Control"] == "no-store"
+    assert detail.json() == chats[1]
+    assert client.get("/api/chats/9").status_code == 404
+
+    renamed = client.patch("/api/chats/2", json={"title": "  DNS basics  "})
+    assert renamed.status_code == 200
+    assert renamed.json()["title"] == "DNS basics"
+    assert client.patch("/api/chats/2", json={"title": "   "}).status_code == 422
+    assert client.patch("/api/chats/9", json={"title": "x"}).status_code == 404
+
+    assert client.delete("/api/chats/2").status_code == 204
+    assert client.delete("/api/chats/2").status_code == 404
+
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": "other"})
+    assert client.get("/api/chats").json() == {"chats": []}
+    assert client.get("/api/chats/1").status_code == 404
+    assert client.patch("/api/chats/1", json={"title": "mine"}).status_code == 404
+    assert client.delete("/api/chats/1").status_code == 404
+
+
+def test_chat_message_streams_saves_turn_and_spawns_extraction(signed_in, monkeypatch):
+    seen = []
+    saved = []
+    finished = []
+    after = []
+    order = []
+
+    async def chat_thread(user_id, chat_id):
+        if (user_id, chat_id) != ("user", 5):
+            return None
+        return {
+            "id": 5,
+            "title": "New chat",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "messages": [],
+        }
+
+    async def knowledge_entries(user_id, limit=200):
+        assert limit == 50
+        return [
+            {"id": 1, "kind": "fact", "text": "Likes examples", "summary": "", "source_label": ""},
+            {"id": 2, "kind": "fact", "text": "Knows DNS", "summary": "", "source_label": ""},
+        ]
+
+    queries = []
+
+    async def search_knowledge(user_id, query, limit=8):
+        queries.append((query, limit))
+        return [
+            {"id": 2, "kind": "fact", "text": "Knows DNS", "summary": "", "source_label": ""},
+            {"id": 3, "kind": "concept", "text": "TTL", "summary": "Lifetime", "source_label": ""},
+        ]
+
+    async def projects(user_id):
+        return []
+
+    async def graph_nodes(user_id):
+        return [{"id": "chat:1", "title": "HTTP", "summary": "", "requires": [], "source_label": ""}]
+
+    async def start_chat_turn(user_id, chat_id, prompt, attachments):
+        saved.append((user_id, chat_id, prompt, attachments))
+        return 11, [{"role": "user", "content": prompt, "attachments": attachments}]
+
+    async def finish_chat_turn(user_id, chat_id, turn_id, reply):
+        finished.append((user_id, chat_id, turn_id, reply))
+
+    async def general_chat_stream(messages, system_prompt, tools):
+        seen.append((messages, system_prompt, sorted(t.name for t in tools)))
+        if messages[-1]["content"].startswith("fails"):
             yield "partial"
             raise RuntimeError("model down")
+        if messages[-1]["content"].startswith("empty"):
+            yield ""
+            return
         yield "hel"
         yield "lo"
 
-    monkeypatch.setattr(main, "general_chat_stream", stream)
-    asyncio.run(db.remember(user_id, "Prefers examples"))
+    async def after_chat_turn(user_id, chat_id, title, prompt, reply):
+        after.append((user_id, chat_id, title, prompt, reply))
+        order.append("after")
 
-    assert client.post("/api/general-chat", json={"content": " "}).status_code == 422
-    res = client.post("/api/general-chat", json={"content": "first"})
-    assert res.status_code == 200
-    assert res.text == (
+    monkeypatch.setattr(db, "chat_thread", chat_thread)
+    monkeypatch.setattr(db, "knowledge_entries", knowledge_entries)
+    monkeypatch.setattr(db, "search_knowledge", search_knowledge)
+    monkeypatch.setattr(db, "projects", projects)
+    monkeypatch.setattr(db, "graph_nodes", graph_nodes)
+    monkeypatch.setattr(db, "start_chat_turn", start_chat_turn)
+    monkeypatch.setattr(db, "finish_chat_turn", finish_chat_turn)
+    monkeypatch.setattr(main, "general_chat_stream", general_chat_stream)
+    monkeypatch.setattr(main, "after_chat_turn", after_chat_turn)
+
+    assert client.post("/api/chats/5/messages", json={"content": " "}).status_code == 422
+    assert client.post("/api/chats/9/messages", json={"content": "hi"}).status_code == 404
+
+    async def run(body):
+        res = await main.chat_message(5, main.ChatRequest(content=body), user_id="user")
+        chunks = []
+        async for chunk in res.body_iterator:
+            await asyncio.sleep(0)
+            chunks.append(chunk)
+            if "event: done" in chunk:
+                order.append("done")
+        while main._spawned:
+            await asyncio.gather(*main._spawned)
+            await asyncio.sleep(0)
+        return "".join(chunks)
+
+    text = asyncio.run(run("hello"))
+    assert text == (
         'event: delta\ndata: {"text": "hel"}\n\n'
         'event: delta\ndata: {"text": "lo"}\n\n'
         "event: done\ndata: {}\n\n"
     )
-    assert "Prefers examples" in seen[-1][1]
-    assert {"remember", "forget", "add_to_mastery"} <= set(seen[-1][2])
+    messages, system_prompt, tool_names = seen[-1]
+    assert messages == [{"role": "user", "content": "hello"}]
+    assert tool_names == ["add_to_graph", "forget_knowledge", "save_knowledge", "search_knowledge"]
+    assert "Knowledge base:" in system_prompt and "Likes examples" in system_prompt
+    assert "TTL" in system_prompt and "Knowledge graph:" in system_prompt
+    assert system_prompt.count('"TTL"') == 1
+    assert saved[-1] == ("user", 5, "hello", [])
+    assert finished == [("user", 5, 11, "hello")]
+    assert after == [("user", 5, "New chat", "hello", "hello")]
+    assert order == ["after", "done"]
+    assert queries[0] == ("hello", 8)
 
-    failed = client.post("/api/general-chat", json={"content": "fails"})
-    assert failed.status_code == 200
-    assert 'event: delta\ndata: {"text": "partial"}' in failed.text
-    assert "event: error" in failed.text
+    failed = asyncio.run(run("fails"))
+    assert 'event: delta\ndata: {"text": "partial"}' in failed
+    assert "event: error" in failed
+    assert len(finished) == 1
 
-    saved = client.get("/api/general-chat")
-    assert saved.headers["Cache-Control"] == "no-store"
-    assert saved.json() == {
-        "messages": [
-            {"role": "user", "content": "first", "attachments": []},
-            {"role": "assistant", "content": "hello", "attachments": []},
-            {"role": "user", "content": "fails", "attachments": []},
-        ]
-    }
-
-    assert client.post("/api/general-chat", json={"content": "next"}).status_code == 200
-    assert seen[-1][0] == [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "hello"},
-        {"role": "user", "content": "next"},
-    ]
-
-    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": other_user})
-    assert client.get("/api/general-chat").json() == {"messages": []}
+    empty = asyncio.run(run("empty"))
+    assert "event: error" in empty
+    assert len(finished) == 1
+    assert len(after) == 1
 
 
-def test_general_chat_attachments(chat_users, monkeypatch):
-    user_id, _ = chat_users
-    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
+def test_chat_message_attachments(signed_in, monkeypatch):
     seen = []
+    saved = []
 
-    async def stream(messages, system_prompt, tools):
+    async def chat_thread(user_id, chat_id):
+        return {
+            "id": 5,
+            "title": "Files",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "messages": [],
+        }
+
+    async def empty(*args, **kwargs):
+        return []
+
+    async def start_chat_turn(user_id, chat_id, prompt, attachments):
+        saved.append(attachments)
+        return 11, [{"role": "user", "content": prompt, "attachments": attachments}]
+
+    async def finish_chat_turn(*args):
+        pass
+
+    async def general_chat_stream(messages, system_prompt, tools):
         seen.append(messages)
         yield "read it"
 
-    monkeypatch.setattr(main, "general_chat_stream", stream)
+    async def after_chat_turn(*args):
+        pass
+
+    monkeypatch.setattr(db, "chat_thread", chat_thread)
+    monkeypatch.setattr(db, "knowledge_entries", empty)
+    monkeypatch.setattr(db, "search_knowledge", empty)
+    monkeypatch.setattr(db, "projects", empty)
+    monkeypatch.setattr(db, "graph_nodes", empty)
+    monkeypatch.setattr(db, "start_chat_turn", start_chat_turn)
+    monkeypatch.setattr(db, "finish_chat_turn", finish_chat_turn)
+    monkeypatch.setattr(main, "general_chat_stream", general_chat_stream)
+    monkeypatch.setattr(main, "after_chat_turn", after_chat_turn)
+
     attachment = {"name": "notes.md", "content": "# Notes\nDNS caches answers."}
-    res = client.post("/api/general-chat", json={"content": "", "attachments": [attachment]})
+    res = client.post("/api/chats/5/messages", json={"content": "", "attachments": [attachment]})
     assert res.status_code == 200
     assert '<file name="notes.md">' in seen[-1][-1]["content"]
     assert "DNS caches answers." in seen[-1][-1]["content"]
-    assert client.get("/api/general-chat").json()["messages"][0]["attachments"] == [
-        {"name": "notes.md", "content": ""}
-    ]
+    assert saved == [[attachment]]
 
 
-def test_general_chat_tools_manage_memory_and_mastery(chat_users):
-    user_id, other_user = chat_users
-    projects = [
+def test_chat_message_404_when_turn_cannot_start(signed_in, monkeypatch):
+    async def chat_thread(user_id, chat_id):
+        return {
+            "id": 5,
+            "title": "New chat",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "messages": [],
+        }
+
+    async def empty(*args, **kwargs):
+        return []
+
+    async def start_chat_turn(*args):
+        return None
+
+    monkeypatch.setattr(db, "chat_thread", chat_thread)
+    monkeypatch.setattr(db, "knowledge_entries", empty)
+    monkeypatch.setattr(db, "search_knowledge", empty)
+    monkeypatch.setattr(db, "projects", empty)
+    monkeypatch.setattr(db, "graph_nodes", empty)
+    monkeypatch.setattr(db, "start_chat_turn", start_chat_turn)
+    assert client.post("/api/chats/5/messages", json={"content": "hi"}).status_code == 404
+
+
+def test_chat_message_saves_no_turn_when_its_context_fails_to_load(signed_in, monkeypatch):
+    saved = []
+
+    async def chat_thread(user_id, chat_id):
+        return {
+            "id": 5,
+            "title": "New chat",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "messages": [],
+        }
+
+    async def empty(*args, **kwargs):
+        return []
+
+    async def broken(*args, **kwargs):
+        raise db.DatabaseNotConfigured("down")
+
+    async def start_chat_turn(*args):
+        saved.append(args)
+        return 11, []
+
+    monkeypatch.setattr(db, "chat_thread", chat_thread)
+    monkeypatch.setattr(db, "knowledge_entries", broken)
+    monkeypatch.setattr(db, "search_knowledge", empty)
+    monkeypatch.setattr(db, "projects", empty)
+    monkeypatch.setattr(db, "graph_nodes", empty)
+    monkeypatch.setattr(db, "start_chat_turn", start_chat_turn)
+    res = client.post("/api/chats/5/messages", json={"content": "hello"})
+    assert res.status_code == 503
+    assert saved == []
+
+
+def test_chat_tools_manage_knowledge_and_graph(monkeypatch):
+    entries = []
+    nodes = [{"id": "chat:1", "title": "HTTP", "summary": "", "requires": []}]
+    calls = []
+    next_entry = [1]
+    next_node = [2]
+
+    async def search_knowledge(user_id, query, limit=8):
+        return [e for e in entries if query.lower() in e["text"].lower()][:limit]
+
+    async def save_knowledge(
+        user_id, kind, text, summary="", source_type="chat", source_id="", source_label=""
+    ):
+        calls.append(("save", user_id, kind, text, summary, source_type, source_id, source_label))
+        for entry in entries:
+            if entry["text"].lower() == text.lower():
+                return {**entry, "created": False}
+        if len(entries) >= 2:
+            return None
+        entry = {
+            "id": next_entry[0],
+            "kind": kind,
+            "text": text,
+            "summary": summary,
+            "source_type": source_type,
+            "source_id": source_id,
+            "source_label": source_label,
+            "created_at": "2026-01-01T00:00:00+00:00",
+        }
+        next_entry[0] += 1
+        entries.append(entry)
+        return {**entry, "created": True}
+
+    async def forget_knowledge(user_id, entry_id):
+        for i, entry in enumerate(entries):
+            if entry["id"] == entry_id:
+                entries.pop(i)
+                return True
+        return False
+
+    async def add_graph_node(
+        user_id, title, summary="", requires=None, kind="topic", source_type="chat", source_id="", source_label=""
+    ):
+        calls.append(
+            ("node", user_id, title, summary, requires, kind, source_type, source_id, source_label)
+        )
+        if len(nodes) >= 3:
+            return None
+        node = {
+            "id": f"chat:{next_node[0]}",
+            "title": title,
+            "summary": summary,
+            "requires": requires or [],
+            "kind": kind,
+            "source_type": source_type,
+            "source_id": source_id,
+            "source_label": source_label,
+        }
+        next_node[0] += 1
+        nodes.append(node)
+        return node
+
+    monkeypatch.setattr(db, "search_knowledge", search_knowledge)
+    monkeypatch.setattr(db, "save_knowledge", save_knowledge)
+    monkeypatch.setattr(db, "forget_knowledge", forget_knowledge)
+    monkeypatch.setattr(db, "add_graph_node", add_graph_node)
+    monkeypatch.setattr(db, "KB_LIMIT", 2)
+    monkeypatch.setattr(db, "GRAPH_LIMIT", 3)
+
+    async def run():
+        tools = {
+            t.name: t for t in main.chat_tools("user", 5, "DNS chat", nodes, [])
+        }
+        assert set(tools) == {"search_knowledge", "save_knowledge", "forget_knowledge", "add_to_graph"}
+
+        assert await tools["search_knowledge"].ainvoke({"query": "nothing"}) == "No matching knowledge."
+        assert "fact" in await tools["save_knowledge"].ainvoke(
+            {"kind": "bogus", "text": "x", "summary": ""}
+        )
+        assert "Saved knowledge 1" in await tools["save_knowledge"].ainvoke(
+            {"kind": "fact", "text": "Likes\nexamples", "summary": ""}
+        )
+        assert entries[0]["text"] == "Likes examples"
+        assert (entries[0]["source_type"], entries[0]["source_id"], entries[0]["source_label"]) == (
+            "chat",
+            "5",
+            "DNS chat",
+        )
+        assert "Already saved as knowledge 1" in await tools["save_knowledge"].ainvoke(
+            {"kind": "fact", "text": "Likes examples", "summary": ""}
+        )
+        assert "too long" in await tools["save_knowledge"].ainvoke(
+            {"kind": "fact", "text": "x" * 501, "summary": ""}
+        )
+        assert "too long" in await tools["save_knowledge"].ainvoke(
+            {"kind": "fact", "text": "ok", "summary": "s" * 301}
+        )
+        assert "Saved knowledge 2" in await tools["save_knowledge"].ainvoke(
+            {"kind": "concept", "text": "TTL", "summary": "Answer lifetime"}
+        )
+        assert "full (2 entries)" in await tools["save_knowledge"].ainvoke(
+            {"kind": "concept", "text": "third", "summary": ""}
+        )
+        found = await tools["search_knowledge"].ainvoke({"query": "likes"})
+        assert found == "- [id 1, fact] Likes examples"
+        found = await tools["search_knowledge"].ainvoke({"query": "ttl"})
+        assert found == "- [id 2, concept] TTL (Answer lifetime)"
+        assert "Forgot knowledge 1" in await tools["forget_knowledge"].ainvoke({"entry_id": 1})
+        assert "No knowledge with id 1" in await tools["forget_knowledge"].ainvoke({"entry_id": 1})
+
+        assert "Already on the knowledge graph as chat:1" in await tools["add_to_graph"].ainvoke(
+            {"title": "http", "summary": "", "requires": []}
+        )
+        assert "Unknown graph ids" in await tools["add_to_graph"].ainvoke(
+            {"title": "DNS", "summary": "", "requires": ["nope"]}
+        )
+        assert "too long" in await tools["add_to_graph"].ainvoke(
+            {"title": "x" * 121, "summary": "", "requires": []}
+        )
+        assert "Too many" in await tools["add_to_graph"].ainvoke(
+            {"title": "DNS", "summary": "", "requires": [f"chat:{i}" for i in range(21)]}
+        )
+        assert "Added graph node chat:2: DNS" in await tools["add_to_graph"].ainvoke(
+            {"title": "DNS", "summary": "How names resolve", "requires": ["chat:1", "chat:1"]}
+        )
+        assert "Already on the knowledge graph as chat:2" in await tools["add_to_graph"].ainvoke(
+            {"title": "dns", "summary": "", "requires": []}
+        )
+        assert "Added graph node chat:3: TCP" in await tools["add_to_graph"].ainvoke(
+            {"title": "TCP", "summary": "", "requires": ["chat:2"]}
+        )
+        assert "full (3 nodes)" in await tools["add_to_graph"].ainvoke(
+            {"title": "UDP", "summary": "", "requires": []}
+        )
+        node_calls = [call for call in calls if call[0] == "node"]
+        assert node_calls[0][4] == ["chat:1"]
+        assert node_calls[0][5:] == ("concept", "chat", "5", "DNS chat")
+        assert node_calls[1][4] == ["chat:2"]
+
+    asyncio.run(run())
+
+
+def test_knowledge_and_graph_endpoints_isolate_users(signed_in, monkeypatch):
+    entries = [
         {
-            "id": "7",
-            "title": "DNS",
-            "goal": "Learn DNS",
-            "topics": [{"id": "a", "title": "Caching", "status": "done"}],
+            "id": 4,
+            "kind": "fact",
+            "text": "Likes examples",
+            "summary": "",
+            "source_type": "chat",
+            "source_id": "1",
+            "source_label": "DNS",
+            "created_at": "2026-01-01T00:00:00+00:00",
+        }
+    ]
+    nodes = [
+        {
+            "id": "chat:7",
+            "title": "HTTP",
+            "summary": "How requests work",
+            "requires": [],
+            "kind": "concept",
+            "source_type": "chat",
+            "source_id": "1",
+            "source_label": "DNS",
         }
     ]
 
-    async def run():
-        tools = {t.name: t for t in main.general_chat_tools(user_id, [], projects)}
-        assert "Saved memory" in await tools["remember"].ainvoke({"fact": "Likes\nexamples"})
-        memories = await db.memories(user_id)
-        assert [m["fact"] for m in memories] == ["Likes examples"]
+    async def knowledge_entries(user_id, limit=200):
+        return entries if user_id == "user" else []
 
-        assert "too long" in await tools["remember"].ainvoke({"fact": "x" * 501})
-        assert "Already on the mastery map as 7:a" in await tools["add_to_mastery"].ainvoke(
-            {"title": "Caching", "summary": "", "requires": []}
-        )
-        assert "Added mastery node chat:" in await tools["add_to_mastery"].ainvoke(
-            {"title": "HTTP", "summary": "How requests work", "requires": ["7:a"]}
-        )
-        node_id = (await db.mastery_nodes(user_id))[0]["id"]
-        assert "Already on the mastery map" in await tools["add_to_mastery"].ainvoke(
-            {"title": "http", "summary": "", "requires": []}
-        )
-        assert "Unknown mastery ids" in await tools["add_to_mastery"].ainvoke(
-            {"title": "TCP", "summary": "", "requires": ["nope"]}
-        )
-        assert "too long" in await tools["add_to_mastery"].ainvoke(
-            {"title": "x" * 121, "summary": "", "requires": []}
-        )
-        assert "Added mastery node" in await tools["add_to_mastery"].ainvoke(
-            {"title": "TCP", "summary": "", "requires": [node_id]}
-        )
-        nodes = await db.mastery_nodes(user_id)
-        assert [n["title"] for n in nodes] == ["HTTP", "TCP"]
-        assert nodes[0]["requires"] == ["7:a"]
-        assert nodes[-1]["requires"] == [node_id]
+    async def forget_knowledge(user_id, entry_id):
+        return user_id == "user" and entry_id == 4
 
-        assert await db.memories(other_user) == []
-        assert await db.mastery_nodes(other_user) == []
+    async def graph_nodes(user_id):
+        return nodes if user_id == "user" else []
 
-        assert "Forgot memory" in await tools["forget"].ainvoke({"memory_id": memories[0]["id"]})
-        assert await db.memories(user_id) == []
-        assert "No memory" in await tools["forget"].ainvoke({"memory_id": memories[0]["id"]})
+    async def delete_graph_node(user_id, node_id):
+        return user_id == "user" and node_id == 7
 
-    asyncio.run(run())
+    monkeypatch.setattr(db, "knowledge_entries", knowledge_entries)
+    monkeypatch.setattr(db, "forget_knowledge", forget_knowledge)
+    monkeypatch.setattr(db, "graph_nodes", graph_nodes)
+    monkeypatch.setattr(db, "delete_graph_node", delete_graph_node)
 
+    listed = client.get("/api/knowledge")
+    assert listed.headers["Cache-Control"] == "no-store"
+    assert listed.json() == {"entries": entries}
+    graph = client.get("/api/mastery/nodes")
+    assert graph.headers["Cache-Control"] == "no-store"
+    assert graph.json() == {"nodes": nodes}
+    assert client.delete("/api/knowledge/9").status_code == 404
+    assert client.delete("/api/mastery/nodes/9").status_code == 404
 
-def test_deleting_a_mastery_node_drops_dangling_requires(chat_users):
-    user_id, _ = chat_users
-
-    async def run():
-        first = await db.add_mastery_node(user_id, "HTTP", "", [])
-        second = await db.add_mastery_node(user_id, "TCP", "", [first["id"]])
-        assert await db.delete_mastery_node(user_id, int(first["id"].split(":")[1]))
-        remaining = await db.mastery_nodes(user_id)
-        assert [n["id"] for n in remaining] == [second["id"]]
-        assert remaining[0]["requires"] == []
-
-    asyncio.run(run())
-
-
-def test_memories_and_mastery_endpoints_isolate_users(chat_users, monkeypatch):
-    user_id, other_user = chat_users
-    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
-    saved = asyncio.run(db.remember(user_id, "Likes examples"))
-    node = asyncio.run(db.add_mastery_node(user_id, "HTTP", "How requests work", []))
-
-    assert client.get("/api/memories").json() == {"memories": [saved]}
-    assert client.get("/api/mastery/nodes").json() == {"nodes": [node]}
-
-    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": other_user})
-    assert client.delete(f"/api/memories/{saved['id']}").status_code == 404
-    assert client.delete(f"/api/mastery/nodes/{node['id'].split(':')[1]}").status_code == 404
-    assert client.get("/api/memories").json() == {"memories": []}
-
-    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": user_id})
-    assert client.delete(f"/api/memories/{saved['id']}").status_code == 204
-    assert client.delete(f"/api/mastery/nodes/{node['id'].split(':')[1]}").status_code == 204
-    assert client.get("/api/memories").json() == {"memories": []}
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": "other"})
+    assert client.get("/api/knowledge").json() == {"entries": []}
+    assert client.delete("/api/knowledge/4").status_code == 404
     assert client.get("/api/mastery/nodes").json() == {"nodes": []}
+    assert client.delete("/api/mastery/nodes/7").status_code == 404
+
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: {"sub": "user"})
+    assert client.delete("/api/knowledge/4").status_code == 204
+    assert client.delete("/api/mastery/nodes/7").status_code == 204
 
 
-def test_remember_respects_the_limit(chat_users, monkeypatch):
-    user_id, _ = chat_users
-    monkeypatch.setattr(db, "MEMORY_LIMIT", 1)
+def test_after_chat_turn_titles_and_extracts_knowledge(monkeypatch):
+    calls = []
+    saved = []
+    added = []
 
-    async def run():
-        assert await db.remember(user_id, "one") is not None
-        assert await db.remember(user_id, "two") is None
-        assert [m["fact"] for m in await db.memories(user_id)] == ["one"]
+    async def chat_title(prompt):
+        calls.append(("title", prompt))
+        return "DNS Basics"
 
-    asyncio.run(run())
+    async def extract_knowledge(prompt, reply, existing):
+        calls.append(("extract", prompt, reply, existing))
+        return {
+            "entries": [
+                {"kind": "fact", "text": "  Likes\nDNS  ", "summary": "Prefers examples"},
+                {"kind": "bogus", "text": "skip"},
+                {"kind": "concept", "text": "   "},
+                {"kind": "concept", "text": "x" * 501},
+                {"kind": "concept", "text": "TTL", "summary": "s" * 301},
+                "not a dict",
+                {"kind": "concept", "text": "A"},
+                {"kind": "concept", "text": "B"},
+                {"kind": "concept", "text": "C"},
+                {"kind": "concept", "text": "D"},
+                {"kind": "concept", "text": "E"},
+            ],
+            "nodes": [
+                {"title": "Caching", "summary": "Keep answers", "requires": ["chat:1", "chat:9", "chat:1"]},
+                {"title": "", "summary": ""},
+                {"title": "x" * 121, "summary": ""},
+                {"title": "Bad summary", "summary": "s" * 301},
+                {"title": "A", "summary": ""},
+                {"title": "B", "summary": ""},
+                {"title": "C", "summary": ""},
+                {"title": "D", "summary": ""},
+                {"title": "E", "summary": ""},
+            ],
+        }
+
+    async def graph_nodes(user_id):
+        return [{"id": "chat:1", "title": "HTTP", "summary": "Requests"}]
+
+    async def rename_chat(user_id, chat_id, title, only_if_default=False):
+        calls.append(("rename", user_id, chat_id, title, only_if_default))
+        return {
+            "id": chat_id,
+            "title": title,
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        }
+
+    async def save_knowledge(user_id, kind, text, summary="", source_type="", source_id="", source_label=""):
+        saved.append((user_id, kind, text, summary, source_type, source_id, source_label))
+
+    async def add_graph_node(
+        user_id, title, summary="", requires=None, kind="", source_type="", source_id="", source_label=""
+    ):
+        added.append((user_id, title, summary, requires, kind, source_type, source_id, source_label))
+        return {"id": f"chat:{len(added) + 1}", "title": title}
+
+    monkeypatch.setattr(main, "chat_title", chat_title)
+    monkeypatch.setattr(main, "extract_knowledge", extract_knowledge)
+    monkeypatch.setattr(db, "graph_nodes", graph_nodes)
+    monkeypatch.setattr(db, "rename_chat", rename_chat)
+    monkeypatch.setattr(db, "save_knowledge", save_knowledge)
+    monkeypatch.setattr(db, "add_graph_node", add_graph_node)
+
+    asyncio.run(main.after_chat_turn("user", 5, "New chat", "hello", "hi there"))
+    assert calls[0] == ("title", "hello")
+    assert calls[1] == ("rename", "user", 5, "DNS Basics", True)
+    assert calls[2] == (
+        "extract",
+        "hello",
+        "hi there",
+        [{"id": "chat:1", "title": "HTTP", "summary": "Requests"}],
+    )
+    assert saved == [
+        ("user", "fact", "Likes DNS", "Prefers examples", "chat", "5", "DNS Basics"),
+        ("user", "concept", "A", "", "chat", "5", "DNS Basics"),
+        ("user", "concept", "B", "", "chat", "5", "DNS Basics"),
+        ("user", "concept", "C", "", "chat", "5", "DNS Basics"),
+        ("user", "concept", "D", "", "chat", "5", "DNS Basics"),
+    ]
+    assert added == [
+        ("user", "Caching", "Keep answers", ["chat:1"], "concept", "chat", "5", "DNS Basics"),
+        ("user", "A", "", [], "concept", "chat", "5", "DNS Basics"),
+        ("user", "B", "", [], "concept", "chat", "5", "DNS Basics"),
+        ("user", "C", "", [], "concept", "chat", "5", "DNS Basics"),
+        ("user", "D", "", [], "concept", "chat", "5", "DNS Basics"),
+    ]
+
+
+def test_after_chat_turn_title_fallbacks(monkeypatch):
+    renames = []
+    extracted = []
+
+    async def chat_title(prompt):
+        if prompt.startswith("boom"):
+            raise RuntimeError("model down")
+        if prompt == "blank":
+            return "   "
+        return "HTTP basics"
+
+    async def extract_knowledge(prompt, reply, existing):
+        extracted.append((prompt, existing))
+        return {}
+
+    async def graph_nodes(user_id):
+        return []
+
+    async def rename_chat(user_id, chat_id, title, only_if_default=False):
+        renames.append((user_id, chat_id, title, only_if_default))
+        if title == "fails":
+            raise RuntimeError("db down")
+        return {
+            "id": chat_id,
+            "title": title,
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        }
+
+    saved = []
+
+    async def save_knowledge(*args):
+        saved.append(args)
+
+    monkeypatch.setattr(main, "chat_title", chat_title)
+    monkeypatch.setattr(main, "extract_knowledge", extract_knowledge)
+    monkeypatch.setattr(db, "graph_nodes", graph_nodes)
+    monkeypatch.setattr(db, "rename_chat", rename_chat)
+    monkeypatch.setattr(db, "save_knowledge", save_knowledge)
+
+    asyncio.run(main.after_chat_turn("user", 1, "New chat", "boom", "reply"))
+    assert renames[-1] == ("user", 1, "boom", True)
+
+    long_prompt = "boom " + "word " * 30
+    asyncio.run(main.after_chat_turn("user", 3, "New chat", long_prompt, "reply"))
+    assert renames[-1][2] == " ".join(long_prompt.split())[:60]
+
+    asyncio.run(main.after_chat_turn("user", 4, "New chat", "blank", "reply"))
+    assert renames[-1][2] == "blank"
+
+    asyncio.run(main.after_chat_turn("user", 5, "New chat", "fails", "reply"))
+    assert extracted[-1] == ("fails", [])
+
+    asyncio.run(main.after_chat_turn("user", 6, "Custom title", "hi", "reply"))
+    assert len(renames) == 4
+    assert extracted[-1] == ("hi", [])
+    assert saved == []
+
+
+def test_after_chat_turn_swallows_extraction_failures(monkeypatch):
+    async def graph_nodes(user_id):
+        return []
+
+    async def broken_extract(prompt, reply, existing):
+        raise RuntimeError("bad json")
+
+    monkeypatch.setattr(main, "extract_knowledge", broken_extract)
+    monkeypatch.setattr(db, "graph_nodes", graph_nodes)
+    asyncio.run(main.after_chat_turn("user", 1, "Named", "hi", "reply"))
+
+    async def broken_nodes(user_id):
+        raise db.DatabaseNotConfigured("down")
+
+    monkeypatch.setattr(db, "graph_nodes", broken_nodes)
+    asyncio.run(main.after_chat_turn("user", 1, "Named", "hi", "reply"))
+
+    async def not_a_dict(prompt, reply, existing):
+        return ["nope"]
+
+    monkeypatch.setattr(main, "extract_knowledge", not_a_dict)
+    monkeypatch.setattr(db, "graph_nodes", graph_nodes)
+    asyncio.run(main.after_chat_turn("user", 1, "Named", "hi", "reply"))
+
+
+def test_after_chat_turn_keeps_saving_when_one_item_fails(monkeypatch):
+    saved = []
+
+    async def graph_nodes(user_id):
+        return []
+
+    async def extract_knowledge(prompt, reply, existing):
+        return {
+            "entries": [
+                {"kind": "fact", "text": "first", "summary": ""},
+                {"kind": "fact", "text": "second", "summary": ""},
+            ]
+        }
+
+    async def save_knowledge(user_id, kind, text, *args, **kwargs):
+        if text == "first":
+            raise RuntimeError("db down")
+        saved.append(text)
+
+    monkeypatch.setattr(main, "extract_knowledge", extract_knowledge)
+    monkeypatch.setattr(db, "graph_nodes", graph_nodes)
+    monkeypatch.setattr(db, "save_knowledge", save_knowledge)
+    asyncio.run(main.after_chat_turn("user", 1, "Named", "hi", "reply"))
+    assert saved == ["second"]
+
+
+def test_project_create_calls_the_hook(signed_in, monkeypatch):
+    calls = []
+    roadmap = [{"id": "step-1", "title": "One", "body": "", "status": "current"}]
+
+    async def add_project(*args):
+        return 1
+
+    async def project(user_id, project_id):
+        return {
+            "id": "1",
+            "title": "DNS",
+            "goal": GOAL,
+            "topics": [{**roadmap[0], "requires": []}],
+        }
+
+    async def on_project_created(*args):
+        calls.append(args)
+
+    monkeypatch.setattr(main, "schedule_prefetch", lambda *args: None)
+    monkeypatch.setattr(db, "add_project", add_project)
+    monkeypatch.setattr(db, "project", project)
+    monkeypatch.setattr(db, "on_project_created", on_project_created)
+    diagnostic = {
+        "summary": "You reason well about caching.",
+        "strands": [{"strand": "Caching", "assessment": "Solid."}],
+        "turns": [],
+    }
+    res = client.post(
+        "/api/projects",
+        json={"title": "DNS", "goal": GOAL, "roadmap": roadmap, "diagnostic": diagnostic},
+    )
+    assert res.status_code == 200
+    assert len(calls) == 1
+    user_id, project_id, title, goal, stored_roadmap, stored_diagnostic = calls[0]
+    assert (user_id, project_id, title, goal) == ("user", 1, "DNS", GOAL)
+    assert stored_roadmap[0]["id"] == "step-1"
+    assert stored_diagnostic == diagnostic
+
+
+def test_project_create_survives_a_failing_hook(signed_in, monkeypatch):
+    async def add_project(*args):
+        return 1
+
+    async def project(user_id, project_id):
+        return {"id": "1", "title": "DNS", "goal": GOAL, "topics": []}
+
+    async def broken(*args):
+        raise RuntimeError("hook down")
+
+    monkeypatch.setattr(main, "schedule_prefetch", lambda *args: None)
+    monkeypatch.setattr(db, "add_project", add_project)
+    monkeypatch.setattr(db, "project", project)
+    monkeypatch.setattr(db, "on_project_created", broken)
+    res = client.post(
+        "/api/projects",
+        json={"title": "DNS", "roadmap": [{"id": "step-1", "title": "One", "status": "current"}]},
+    )
+    assert res.status_code == 200
+
+
+def test_complete_topic_calls_the_hook(signed_in, monkeypatch):
+    updated = [
+        {"id": "step-1", "title": "One", "body": "", "status": "done", "requires": [], "sources": []}
+    ]
+    calls = []
+
+    async def complete_topic(user_id, project_id, topic_id):
+        return {"id": "1", "title": "Course", "goal": GOAL, "topics": updated}
+
+    async def on_topic_completed(*args):
+        calls.append(args)
+
+    monkeypatch.setattr(db, "complete_topic", complete_topic)
+    monkeypatch.setattr(db, "on_topic_completed", on_topic_completed)
+    res = client.post("/api/projects/1/topics/step-1/complete")
+    assert res.status_code == 200
+    assert calls == [("user", 1, "step-1")]
+
+
+def test_complete_topic_survives_a_failing_hook(signed_in, monkeypatch):
+    updated = [
+        {"id": "step-1", "title": "One", "body": "", "status": "done", "requires": [], "sources": []}
+    ]
+
+    async def complete_topic(user_id, project_id, topic_id):
+        return {"id": "1", "title": "Course", "goal": GOAL, "topics": updated}
+
+    async def broken(*args):
+        raise RuntimeError("hook down")
+
+    monkeypatch.setattr(db, "complete_topic", complete_topic)
+    monkeypatch.setattr(db, "on_topic_completed", broken)
+    assert client.post("/api/projects/1/topics/step-1/complete").status_code == 200
+
+
+def test_notes_save_blocks_to_knowledge(signed_in, monkeypatch):
+    saved = []
+    blocks = [
+        {"id": "1", "type": "paragraph", "content": "DNS caches answers."},
+        {"id": "2", "type": "paragraph", "content": [{"type": "text", "text": "TTL matters."}]},
+        {"id": "3", "type": "paragraph", "content": "  "},
+    ]
+
+    async def project(user_id, project_id):
+        return {
+            "id": "1",
+            "title": "DNS",
+            "topics": [{"id": "step-1", "title": "Caching"}],
+        }
+
+    async def topic_ids(user_id, project_id):
+        return ["step-1"]
+
+    async def write_note(user_id, project_id, topic_id, stored):
+        return blocks
+
+    async def write_project_note(user_id, project_id, stored):
+        return blocks
+
+    async def save_knowledge(user_id, kind, text, summary="", source_type="", source_id="", source_label=""):
+        saved.append((user_id, kind, text, summary, source_type, source_id, source_label))
+
+    monkeypatch.setattr(db, "project", project)
+    monkeypatch.setattr(db, "topic_ids", topic_ids)
+    monkeypatch.setattr(db, "write_note", write_note)
+    monkeypatch.setattr(db, "write_project_note", write_project_note)
+    monkeypatch.setattr(db, "save_knowledge", save_knowledge)
+
+    assert client.put("/api/projects/1/notes/step-1", json={"blocks": blocks}).status_code == 200
+    assert saved == [
+        ("user", "note", "DNS caches answers.", "", "note", "1:step-1", "DNS / Caching"),
+        ("user", "note", "TTL matters.", "", "note", "1:step-1", "DNS / Caching"),
+    ]
+    saved.clear()
+    assert client.put("/api/projects/1/note", json={"blocks": blocks}).status_code == 200
+    assert saved == [
+        ("user", "note", "DNS caches answers.", "", "note", "1", "DNS"),
+        ("user", "note", "TTL matters.", "", "note", "1", "DNS"),
+    ]
+
+
+def test_notes_survive_a_failing_knowledge_hook(signed_in, monkeypatch):
+    blocks = [{"id": "1", "type": "paragraph", "content": "DNS caches answers."}]
+
+    async def project(user_id, project_id):
+        return {"id": "1", "title": "DNS", "topics": [{"id": "step-1", "title": "Caching"}]}
+
+    async def topic_ids(user_id, project_id):
+        return ["step-1"]
+
+    async def write_note(user_id, project_id, topic_id, stored):
+        return blocks
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(db, "project", project)
+    monkeypatch.setattr(db, "topic_ids", topic_ids)
+    monkeypatch.setattr(db, "write_note", write_note)
+    monkeypatch.setattr(db, "save_knowledge", broken)
+    res = client.put("/api/projects/1/notes/step-1", json={"blocks": blocks})
+    assert res.status_code == 200
+    assert res.json() == {"blocks": blocks}
+
+
+def test_teachback_saves_gaps_to_knowledge(teachbacks, monkeypatch):
+    serve_teachbacks(
+        monkeypatch,
+        {"statuses": ["present", "contradicted", "missing"], "follow_up": None},
+    )
+    saved = []
+
+    async def project(user_id, project_id):
+        return {"id": "1", "title": "DNS", "topics": [{"id": "step-1", "title": "Caching"}]}
+
+    async def save_knowledge(user_id, kind, text, summary="", source_type="", source_id="", source_label=""):
+        saved.append((user_id, kind, text, summary, source_type, source_id, source_label))
+
+    monkeypatch.setattr(db, "project", project)
+    monkeypatch.setattr(db, "save_knowledge", save_knowledge)
+    res = post_teachback()
+    assert res.status_code == 200
+    assert saved == [
+        ("user", "concept", RUBRIC[1], "Teach-back: contradicted", "teachback", "1:step-1", "DNS / Caching"),
+        ("user", "concept", RUBRIC[2], "Teach-back: missing", "teachback", "1:step-1", "DNS / Caching"),
+    ]
+
+
+def test_review_saves_missed_checks_and_recall_gaps(review_submit, monkeypatch):
+    serve_teachbacks(monkeypatch, {"statuses": ["present", "contradicted", "missing"], "follow_up": None})
+    saved = []
+
+    async def project(user_id, project_id):
+        return {"id": "1", "title": "DNS", "topics": [{"id": "step-1", "title": "Caching"}]}
+
+    async def save_knowledge(user_id, kind, text, summary="", source_type="", source_id="", source_label=""):
+        saved.append((user_id, kind, text, summary, source_type, source_id, source_label))
+
+    monkeypatch.setattr(db, "project", project)
+    monkeypatch.setattr(db, "save_knowledge", save_knowledge)
+    res = client.post(
+        "/api/projects/1/reviews/step-1",
+        json={
+            "due": review_submit_due,
+            "recall": {"section": 0, "text": "A TTL is how long an answer lives."},
+            "checks": [
+                {"section": 0, "question": 0, "choice": 3, "confidence": "certain"},
+                {"section": 0, "question": 1, "choice": 0, "confidence": "fairly_sure"},
+            ],
+        },
+    )
+    assert res.status_code == 200
+    lesson_data = main.Lesson.model_validate(lesson())
+    wrong = lesson_data.check[0]
+    assert saved[0] == (
+        "user",
+        "concept",
+        wrong.question,
+        wrong.explanation,
+        "review",
+        "1:step-1",
+        "DNS / STEP-1",
+    )
+    assert saved[1][:4] == ("user", "concept", RUBRIC[1], "Review recall: contradicted")
+    assert saved[2][:4] == ("user", "concept", RUBRIC[2], "Review recall: missing")
+    assert all(entry[4:6] == ("review", "1:step-1") for entry in saved)
+
+
+def test_review_survives_a_failing_knowledge_hook(review_submit, monkeypatch):
+    serve_teachbacks(monkeypatch, ALL_PRESENT)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(db, "save_knowledge", broken)
+    assert post_review().status_code == 200
+
+
+def test_general_chat_prompt_names_the_new_tools():
+    from agent import GENERAL_CHAT_PROMPT
+
+    for name in ("search_knowledge", "save_knowledge", "forget_knowledge", "add_to_graph"):
+        assert name in GENERAL_CHAT_PROMPT
+    assert "add_to_mastery" not in GENERAL_CHAT_PROMPT
+    assert "remember(" not in GENERAL_CHAT_PROMPT
 
 
 def test_projects_create_persist_and_isolate(chat_users, monkeypatch):
@@ -3153,8 +4078,8 @@ def test_complete_topic_requires_auth():
 
 def test_complete_topic_route(signed_in, monkeypatch):
     roadmap = [
-        {"id": "step-1", "title": "One", "body": "", "status": "current", "requires": []},
-        {"id": "step-2", "title": "Two", "body": "", "status": "todo", "requires": ["step-1"]},
+        {"id": "step-1", "title": "One", "body": "", "status": "current", "requires": [], "sources": []},
+        {"id": "step-2", "title": "Two", "body": "", "status": "todo", "requires": ["step-1"], "sources": []},
     ]
     updated = [
         {**roadmap[0], "status": "done"},
@@ -3517,10 +4442,21 @@ def test_roadmap_expand_returns_the_expanded_roadmap(signed_in, monkeypatch):
     for topic in expected["roadmap"]:
         topic.pop("from")
         topic["known"] = False
+        topic["sources"] = []
     assert res.json() == expected
     assert "all its lessons have \"known\": true" in ROADMAP_PROMPT
     assert "no cap on the number of lessons" in ROADMAP_PROMPT
     assert "\"from\": 0" in ROADMAP_PROMPT
+
+
+def test_roadmap_expand_carries_sources_from_base(signed_in, monkeypatch):
+    sources = [{"title": "Guide", "url": "https://guide.test"}]
+    base = [{**EXPAND_INPUT[0], "sources": sources}]
+    calls = serve_roadmaps(monkeypatch, expanded())
+    res = post_expand(roadmap=base)
+    assert res.status_code == 200
+    assert all(topic["sources"] == sources for topic in res.json()["roadmap"])
+    assert "sources" not in calls[0][1][0]
 
 
 def test_roadmap_expand_sanitizes_requires_and_derives_known(signed_in, monkeypatch):
@@ -4885,11 +5821,11 @@ def reads_in_flight_together(monkeypatch, reads):
     started = []
     for name, base in reads.items():
 
-        async def read(*args, base=base):
+        async def read(*args, base=base, **kwargs):
             started.append(name)
             for _ in range(100):
                 if len(started) == len(reads):
-                    return await base(*args)
+                    return await base(*args, **kwargs)
                 await asyncio.sleep(0.001)
             raise AssertionError("reads ran one after another")
 
@@ -5044,32 +5980,55 @@ def test_ask_reads_together_and_logs_off_the_answer_path(lessons, lesson_stores,
     assert [args[2] for args in lesson_stores["asks"]] == ["step-2"]
 
 
-def test_general_chat_loads_its_context_together_then_saves_the_turn(signed_in, monkeypatch):
-    async def memories(user_id):
+def test_chat_message_loads_its_context_together_then_saves_the_turn(signed_in, monkeypatch):
+    async def chat_thread(user_id, chat_id):
+        return {
+            "id": 5,
+            "title": "DNS",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "messages": [],
+        }
+
+    async def knowledge_entries(user_id, *args, **kwargs):
+        return []
+
+    async def search_knowledge(user_id, query, *args, **kwargs):
         return []
 
     async def projects(user_id):
         return []
 
-    async def mastery_nodes(user_id):
+    async def graph_nodes(user_id):
         return []
 
-    async def start_general_turn(user_id, prompt, attachments):
+    async def start_chat_turn(user_id, chat_id, prompt, attachments):
         return 7, [{"role": "user", "content": prompt}]
 
-    async def finish_general_turn(user_id, turn_id, reply):
-        assert (turn_id, reply) == (7, "Hi.")
+    async def finish_chat_turn(user_id, chat_id, turn_id, reply):
+        assert (chat_id, turn_id, reply) == (5, 7, "Hi.")
 
     async def general_chat_stream(messages, system_prompt, tools):
         yield "Hi."
 
+    async def after_chat_turn(*args):
+        pass
+
     reads_in_flight_together(
-        monkeypatch, {"memories": memories, "projects": projects, "mastery_nodes": mastery_nodes}
+        monkeypatch,
+        {
+            "knowledge_entries": knowledge_entries,
+            "search_knowledge": search_knowledge,
+            "projects": projects,
+            "graph_nodes": graph_nodes,
+        },
     )
-    monkeypatch.setattr(db, "start_general_turn", start_general_turn)
-    monkeypatch.setattr(db, "finish_general_turn", finish_general_turn)
+    monkeypatch.setattr(db, "chat_thread", chat_thread)
+    monkeypatch.setattr(db, "start_chat_turn", start_chat_turn)
+    monkeypatch.setattr(db, "finish_chat_turn", finish_chat_turn)
     monkeypatch.setattr(main, "general_chat_stream", general_chat_stream)
-    res = client.post("/api/general-chat", json={"content": "hello"})
+    monkeypatch.setattr(main, "after_chat_turn", after_chat_turn)
+    res = client.post("/api/chats/5/messages", json={"content": "hello"})
     assert read_events(res.text) == [("delta", {"text": "Hi."}), ("done", {})]
 
 
@@ -5143,9 +6102,17 @@ def test_migrate_sends_the_schema_in_one_round_trip(monkeypatch):
 
     sent = []
 
+    class Result:
+        async def fetchall(self):
+            return []
+
+        async def fetchone(self):
+            return None
+
     class Conn:
         async def execute(self, query, params=None):
             sent.append(query)
+            return Result()
 
         @asynccontextmanager
         async def transaction(self):
@@ -5157,31 +6124,8 @@ def test_migrate_sends_the_schema_in_one_round_trip(monkeypatch):
 
     monkeypatch.setattr(db, "database", database)
     asyncio.run(db.migrate())
-    assert len(sent) == 1
     assert sent[0].startswith("SELECT pg_advisory_xact_lock")
-    assert sent[0].count("CREATE TABLE IF NOT EXISTS") == 8
-
-
-def test_general_chat_saves_no_turn_when_its_context_fails_to_load(signed_in, monkeypatch):
-    saved = []
-
-    async def empty(user_id):
-        return []
-
-    async def broken(user_id):
-        raise db.DatabaseNotConfigured("down")
-
-    async def start_general_turn(user_id, prompt, attachments):
-        saved.append(prompt)
-        return 7, []
-
-    monkeypatch.setattr(db, "memories", broken)
-    monkeypatch.setattr(db, "projects", empty)
-    monkeypatch.setattr(db, "mastery_nodes", empty)
-    monkeypatch.setattr(db, "start_general_turn", start_general_turn)
-    res = client.post("/api/general-chat", json={"content": "hello"})
-    assert res.status_code == 503
-    assert saved == []
+    assert sent[0].count("CREATE TABLE IF NOT EXISTS") == 11
 
 
 def test_two_followers_each_restart_cleanly_when_the_prefetch_draft_fails(prefetch_stores, monkeypatch):

@@ -2,7 +2,7 @@ import { auth } from "@clerk/nextjs/server";
 import { cache } from "react";
 
 import type { Lesson } from "@/lib/lessons";
-import type { Depth } from "@/lib/probe";
+import type { Depth, Source } from "@/lib/probe";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -13,6 +13,7 @@ export type Topic = {
   body: string;
   status: TopicStatus;
   requires: string[];
+  sources?: Source[];
 };
 export type Project = {
   id: string;

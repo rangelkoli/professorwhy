@@ -1,24 +1,23 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { Brain, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 
 import { ChatComposer, type Attachment } from "@/components/chat-composer";
 import { preloadChatChunks, MessageList, type Message } from "@/components/chat";
+import { KnowledgeSheet } from "@/components/knowledge-sheet";
 import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-  SheetTrigger,
-} from "@/components/ui/sheet";
+  ChatRequestError,
+  createChat,
+  fallbackChatTitle,
+  getChat,
+  notifyChatsChanged,
+} from "@/lib/chats";
 import { streamEvents, StreamHttpError } from "@/lib/lessons";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 const SUGGESTIONS = [
   "Why is the sky blue?",
@@ -26,92 +25,79 @@ const SUGGESTIONS = [
   "Help me plan what to learn next",
 ];
 
-type Memory = { id: number; fact: string };
-
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Request failed";
 }
 
-export function GeneralChat() {
+export function GeneralChat({ chatId }: { chatId?: number }) {
   const { getToken } = useAuth();
-  const [messages, setMessages] = useState<Message[] | null>(null);
+  const router = useRouter();
+  const [messages, setMessages] = useState<Message[] | null>(chatId === undefined ? [] : null);
+  const [title, setTitle] = useState<string | null>(null);
+  const [createdId, setCreatedId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [missing, setMissing] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
-  const [memories, setMemories] = useState<Memory[] | null>(null);
-  const [memoryOpen, setMemoryOpen] = useState(false);
-  const [memoryError, setMemoryError] = useState<string | null>(null);
-  const [forgetting, setForgetting] = useState<Set<number>>(new Set());
   const endRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const streamAbortRef = useRef<AbortController | null>(null);
 
-  const request = useCallback(
-    async (path: string, init: RequestInit = {}) => {
-      const token = await getToken();
-      if (!token) throw new Error("Sign in to chat");
-      return fetch(`${API_URL}${path}`, {
-        ...init,
-        cache: "no-store",
-        headers: { ...init.headers, Authorization: `Bearer ${token}` },
-      });
-    },
-    [getToken],
-  );
-
   useEffect(() => {
+    if (chatId === undefined) return;
+    const id = chatId;
     const controller = new AbortController();
 
     async function load() {
       const chunksReady = preloadChatChunks();
       try {
-        const res = await request("/api/general-chat", { signal: controller.signal });
-        if (!res.ok) throw new Error(`Could not load saved chat (${res.status})`);
-        const data: { messages: Message[] } = await res.json();
+        const token = await getToken();
+        if (!token) throw new Error("Sign in to chat");
+        const chat = await getChat(token, id, controller.signal);
         await chunksReady();
-        if (!controller.signal.aborted) setMessages(data.messages);
-      } catch (err) {
-        if (!controller.signal.aborted) setHistoryError(errorMessage(err));
-      }
-    }
-
-    void load();
-    return () => controller.abort();
-  }, [request, reload]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-
-    async function load() {
-      try {
-        const res = await request("/api/memories", { signal: controller.signal });
-        if (!res.ok) throw new Error(`Could not load memory (${res.status})`);
-        const data: { memories: Memory[] } = await res.json();
         if (!controller.signal.aborted) {
-          setMemories(data.memories);
-          setMemoryError(null);
+          setMessages(chat.messages);
+          setTitle(chat.title);
+          setMissing(false);
+          setHistoryError(null);
         }
       } catch (err) {
-        if (!controller.signal.aborted) setMemoryError(errorMessage(err));
+        if (controller.signal.aborted) return;
+        if (err instanceof ChatRequestError && err.status === 404) {
+          setMissing(true);
+          setHistoryError("Chat not found");
+        } else {
+          setHistoryError(errorMessage(err));
+        }
       }
     }
 
     void load();
     return () => controller.abort();
-  }, [request]);
+  }, [chatId, getToken, reload]);
 
-  const loadMemories = useCallback(async () => {
-    try {
-      const res = await request("/api/memories");
-      if (!res.ok) throw new Error(`Could not load memory (${res.status})`);
-      const data: { memories: Memory[] } = await res.json();
-      setMemories(data.memories);
-      setMemoryError(null);
-    } catch (err) {
-      setMemoryError(errorMessage(err));
-    }
-  }, [request]);
+  useEffect(() => {
+    if (chatId === undefined || title !== "New chat") return;
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const token = await getToken();
+        if (!token || cancelled) return;
+        const chat = await getChat(token, chatId);
+        if (!cancelled) setTitle(chat.title);
+      } catch {
+        // Background title generation may still be running; the next timer retries.
+      }
+    };
+    const timers = [1500, 4000, 8000].map((ms) =>
+      window.setTimeout(() => void refresh(), ms),
+    );
+    return () => {
+      cancelled = true;
+      timers.forEach((timer) => window.clearTimeout(timer));
+    };
+  }, [chatId, title, getToken]);
 
   useEffect(() => {
     const onScroll = () => {
@@ -129,33 +115,16 @@ export function GeneralChat() {
   useEffect(() => () => streamAbortRef.current?.abort(), []);
 
   function reloadHistory() {
+    if (chatId === undefined) return;
     setHistoryError(null);
+    setMissing(false);
     setMessages(null);
     setReload((value) => value + 1);
   }
 
-  async function forget(id: number) {
-    if (!window.confirm("Delete this memory?")) return;
-    setForgetting((current) => new Set(current).add(id));
-    setMemoryError(null);
-    try {
-      const res = await request(`/api/memories/${id}`, { method: "DELETE" });
-      if (!res.ok && res.status !== 404) {
-        throw new Error(`Could not delete memory (${res.status})`);
-      }
-      setMemories((current) => (current ?? []).filter((memory) => memory.id !== id));
-    } catch (err) {
-      setMemoryError(errorMessage(err));
-    } finally {
-      setForgetting((current) => {
-        const next = new Set(current);
-        next.delete(id);
-        return next;
-      });
-    }
-  }
-
   async function send(content: string, attachments: Attachment[]) {
+    if (busy) return false;
+    const previous = messages;
     setBusy(true);
     setSendError(null);
     stickRef.current = true;
@@ -171,13 +140,22 @@ export function GeneralChat() {
     let errorText: string | null = null;
     const controller = new AbortController();
     streamAbortRef.current = controller;
+    const freshChat = chatId === undefined && createdId === null;
+    let threadId: number | undefined = chatId ?? createdId ?? undefined;
 
     try {
       const token = await getToken();
       if (!token) throw new Error("Sign in to chat");
+      if (threadId === undefined) {
+        const thread = await createChat(token);
+        threadId = thread.id;
+        setCreatedId(thread.id);
+        setTitle(thread.title || fallbackChatTitle(content));
+        notifyChatsChanged();
+      }
       const events = streamEvents(
         token,
-        "/api/general-chat",
+        `/api/chats/${threadId}/messages`,
         { content, attachments },
         controller.signal,
         () => {
@@ -219,15 +197,30 @@ export function GeneralChat() {
       failed = true;
       errorText = "The reply stopped before it finished.";
     }
+    notifyChatsChanged();
+    if (completed) {
+      window.setTimeout(notifyChatsChanged, 2500);
+      window.setTimeout(notifyChatsChanged, 6000);
+    }
+
     if (failed) {
       setSendError(
         accepted ? "Your message was saved, but no reply was generated." : errorText,
       );
-      void loadMemories();
-      reloadHistory();
+      if (freshChat && threadId === undefined) {
+        setMessages(previous ?? []);
+      } else if (!freshChat) {
+        reloadHistory();
+      }
+      if (freshChat && threadId !== undefined) {
+        router.replace(`/dashboard/chat/${threadId}`);
+      }
       return accepted;
     }
-    void loadMemories();
+
+    if (freshChat && threadId !== undefined) {
+      router.replace(`/dashboard/chat/${threadId}`);
+    }
     return true;
   }
 
@@ -239,84 +232,21 @@ export function GeneralChat() {
     <div data-dashboard-shell className="flex flex-1 flex-col px-4 sm:px-6">
       <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col pt-6 md:pt-8">
         <div className="flex items-start justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <p className="text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
               Ask
             </p>
-            <h1 id="chat-heading" className="mt-0.5 text-2xl font-semibold tracking-tight">
-              Chat
+            <h1
+              id="chat-heading"
+              className="mt-0.5 truncate text-2xl font-semibold tracking-tight"
+            >
+              {title ?? "Chat"}
             </h1>
             <p className="mt-0.5 text-sm text-muted-foreground">
-              Ask anything. I remember what matters and can add topics to your mastery map.
+              Ask anything. I keep what you learn in your knowledge base and knowledge graph.
             </p>
           </div>
-          <Sheet open={memoryOpen} onOpenChange={setMemoryOpen}>
-            <SheetTrigger asChild>
-              <Button type="button" variant="outline" size="sm">
-                <Brain />
-                Memory
-              </Button>
-            </SheetTrigger>
-            <SheetContent side="right" className="w-full sm:max-w-sm">
-              <SheetHeader>
-                <SheetTitle>Memory</SheetTitle>
-                <SheetDescription>
-                  Facts the assistant reads on every turn. It can add or forget facts as you chat.
-                  Delete any you want gone.
-                </SheetDescription>
-              </SheetHeader>
-              <div className="flex-1 overflow-y-auto px-4 pb-4">
-                {memories && (
-                  <p className="mb-3 text-xs text-muted-foreground">
-                    {memories.length} / 100 facts saved
-                  </p>
-                )}
-                {memoryError && (
-                  <Alert variant="destructive" className="mb-3">
-                    <AlertTitle>{memoryError}</AlertTitle>
-                    <AlertAction>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onClick={() => void loadMemories()}
-                      >
-                        Retry
-                      </Button>
-                    </AlertAction>
-                  </Alert>
-                )}
-                {memories === null && !memoryError && (
-                  <p className="text-sm text-muted-foreground">Loading memory…</p>
-                )}
-                {memories?.length === 0 && (
-                  <p className="text-sm text-muted-foreground">
-                    No memories yet. They build up as you chat.
-                  </p>
-                )}
-                <ul className="space-y-2">
-                  {memories?.map((memory) => (
-                    <li
-                      key={memory.id}
-                      className="flex items-start gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm"
-                    >
-                      <span className="min-w-0 flex-1 wrap-anywhere">{memory.fact}</span>
-                      <button
-                        type="button"
-                        onClick={() => void forget(memory.id)}
-                        disabled={forgetting.has(memory.id)}
-                        aria-label={`Delete memory: ${memory.fact}`}
-                        title="Delete memory"
-                        className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
-                      >
-                        <Trash2 className="size-3.5" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </SheetContent>
-          </Sheet>
+          <KnowledgeSheet />
         </div>
 
         <section aria-labelledby="chat-heading" className="mt-6 flex flex-1 flex-col">
@@ -373,9 +303,15 @@ export function GeneralChat() {
                   <Alert variant="destructive">
                     <AlertTitle>{historyError}</AlertTitle>
                     <AlertAction>
-                      <Button type="button" size="xs" variant="outline" onClick={reloadHistory}>
-                        Retry
-                      </Button>
+                      {missing ? (
+                        <Button type="button" size="xs" variant="outline" asChild>
+                          <Link href="/dashboard/chat">New chat</Link>
+                        </Button>
+                      ) : (
+                        <Button type="button" size="xs" variant="outline" onClick={reloadHistory}>
+                          Retry
+                        </Button>
+                      )}
                     </AlertAction>
                   </Alert>
                 )}
