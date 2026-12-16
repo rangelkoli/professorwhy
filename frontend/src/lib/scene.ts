@@ -137,6 +137,7 @@ export type BoardAction =
       w: number;
       h: number;
       label?: string;
+      note?: string;
       tone?: Tone;
       icon?: IconName;
     } & Cued)
@@ -147,6 +148,7 @@ export type BoardAction =
       at: Point;
       size?: number;
       label?: string;
+      note?: string;
       tone?: Tone;
     } & Cued)
   | ({ op: "move"; target: string; to: Point } & Cued)

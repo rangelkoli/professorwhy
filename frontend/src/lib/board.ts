@@ -1,4 +1,4 @@
-import type { Beat, BoardAction } from "./scene";
+import type { Beat, BoardAction, Point } from "./scene.ts";
 
 /** Board coordinate space. Matches the backend bounds. */
 export const BOARD_W = 520;
@@ -126,3 +126,123 @@ export const actionProgress = (span: ActionSpan, beatProgress: number): number =
   if (beatProgress >= span.end) return 1;
   return (beatProgress - span.start) / Math.max(1e-6, span.end - span.start);
 };
+
+export type Shown = {
+  action: Exclude<BoardAction, { op: "clear" | "move" }>;
+  progress: number;
+  key: string;
+  dimmed: boolean;
+  focused: boolean;
+};
+
+export type MoveShown = { key: string; target: string; dx: number; dy: number };
+
+const anchorOf = (action: Exclude<BoardAction, { op: "clear" | "move" }>): Point | null => {
+  switch (action.op) {
+    case "box":
+      return [action.at[0] + action.w / 2, action.at[1] + action.h / 2];
+    case "circle":
+    case "icon":
+      return action.at;
+    case "text":
+      return action.at;
+    default:
+      return null;
+  }
+};
+
+export function visibleMarks(
+  beats: Beat[],
+  beatIndex: number,
+  beatProgress: number,
+  reduced: boolean,
+  durations: (number | null)[],
+): Shown[] {
+  const raw: {
+    action: Exclude<BoardAction, { op: "clear" | "move" }>;
+    progress: number;
+    key: string;
+    id?: string;
+    focused: boolean;
+  }[] = [];
+  const current = beatIndex < beats.length ? beats[beatIndex] : undefined;
+  const focus = new Set(current?.focus ?? []);
+
+  for (let b = 0; b < beats.length && b <= beatIndex; b++) {
+    const beat = beats[b];
+    const done = b < beatIndex || beatIndex >= beats.length;
+    const writeMs = durations[b] ?? beatWriteMs(beat);
+    const spans = actionSpans(beat, writeMs);
+    beat.write.forEach((action, i) => {
+      const progress = done || reduced ? 1 : actionProgress(spans[i], beatProgress);
+      if (action.op === "clear") {
+        if (progress >= 1) raw.length = 0;
+        return;
+      }
+      if (action.op === "move") return;
+      if (progress > 0) {
+        const id = action.id;
+        raw.push({
+          action,
+          progress,
+          key: `${b}-${i}`,
+          id,
+          focused: focus.size > 0 && id !== undefined && focus.has(id),
+        });
+      }
+    });
+  }
+
+  const hasMatch = focus.size > 0 && raw.some((mark) => mark.focused);
+  return raw.map((mark) => ({
+    ...mark,
+    dimmed: focus.size > 0 && hasMatch && !mark.focused,
+  }));
+}
+
+export function visibleMoves(
+  beats: Beat[],
+  beatIndex: number,
+  beatProgress: number,
+  reduced: boolean,
+  durations: (number | null)[],
+): MoveShown[] {
+  const anchors = new Map<string, Point>();
+  for (let b = 0; b < beats.length && b <= beatIndex; b++) {
+    for (const action of beats[b].write) {
+      if (action.op === "clear" || action.op === "move" || !action.id) continue;
+      const anchor = anchorOf(action);
+      if (anchor && !anchors.has(action.id)) anchors.set(action.id, anchor);
+    }
+  }
+
+  const positions = new Map<string, Point>();
+  const offsets = new Map<string, { dx: number; dy: number }>();
+  for (let b = 0; b < beats.length && b <= beatIndex; b++) {
+    const beat = beats[b];
+    const done = b < beatIndex || beatIndex >= beats.length;
+    const writeMs = durations[b] ?? beatWriteMs(beat);
+    const spans = actionSpans(beat, writeMs);
+    beat.write.forEach((action, i) => {
+      if (action.op !== "move") return;
+      const anchor = anchors.get(action.target);
+      if (!anchor) return;
+      const start = positions.get(action.target) ?? anchor;
+      positions.set(action.target, start);
+      const progress = done || reduced ? 1 : actionProgress(spans[i], beatProgress);
+      if (progress <= 0) return;
+      const eased = easeInOutCubic(progress);
+      const next: Point = [
+        start[0] + (action.to[0] - start[0]) * eased,
+        start[1] + (action.to[1] - start[1]) * eased,
+      ];
+      if (progress >= 1) positions.set(action.target, action.to);
+      offsets.set(action.target, { dx: next[0] - anchor[0], dy: next[1] - anchor[1] });
+    });
+  }
+  return [...offsets.entries()].map(([target, offset]) => ({
+    key: `move-${target}`,
+    target,
+    ...offset,
+  }));
+}

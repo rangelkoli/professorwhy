@@ -17,6 +17,8 @@ import {
   MIN_BEAT_MS,
   speechMs,
   SPEAKING_RATE_WPS,
+  visibleMarks,
+  visibleMoves,
   wordCount,
 } from "./board.ts";
 import { cancelSpeech, speak, speechAvailable } from "./speech.ts";
@@ -252,4 +254,49 @@ test("speech wrapper ignores stale callbacks and falls back on blocked speech", 
     globalThis.window = prevWindow;
     globalThis.SpeechSynthesisUtterance = prevUtter;
   }
+});
+
+test("visible marks follow beat progress directly when a beat has a hold", () => {
+  const b = { say: "One two three.", write: [{ op: "box", id: "a", at: [10, 10], w: 40, h: 30 }], hold: 2 };
+  const marks = visibleMarks([b], 0, 0.5, false, [1200]);
+  assert.equal(marks.length, 1);
+  assert.ok(Math.abs(marks[0].progress - 0.5) < 1e-9);
+  const held = visibleMarks([b], 0, 1, false, [1200]);
+  assert.equal(held[0].progress, 1);
+});
+
+test("focus dims only when at least one visible mark matches", () => {
+  const beat = (id, focus) => ({
+    say: "x",
+    write: [{ op: "box", id, at: [10, 10], w: 40, h: 30 }],
+    focus,
+  });
+  const miss = visibleMarks([beat("a", ["ghost"])], 0, 1, false, []);
+  assert.equal(miss[0].dimmed, false);
+  const two = visibleMarks(
+    [
+      { say: "one", write: [{ op: "box", id: "a", at: [10, 10], w: 40, h: 30 }] },
+      { say: "two", write: [{ op: "box", id: "b", at: [80, 10], w: 40, h: 30 }], focus: ["b"] },
+    ],
+    1,
+    1,
+    false,
+    [],
+  );
+  assert.equal(two.find((m) => m.action.id === "a").dimmed, true);
+  assert.equal(two.find((m) => m.action.id === "b").dimmed, false);
+});
+
+test("moves animate from the previous position without snapping back", () => {
+  const beats = [
+    { say: "one", write: [{ op: "circle", id: "p", at: [40, 40], r: 5 }] },
+    { say: "two", write: [{ op: "move", target: "p", to: [100, 40] }] },
+    { say: "three", write: [{ op: "move", target: "p", to: [160, 40] }] },
+  ];
+  const atStart = visibleMoves(beats, 2, 0, false, []);
+  assert.equal(atStart[0].dx, 60, "stays at the previous move destination");
+  const mid = visibleMoves(beats, 2, 0.5, false, []);
+  assert.ok(mid[0].dx > 60 && mid[0].dx < 120);
+  const done = visibleMoves(beats, 2, 1, false, []);
+  assert.equal(done[0].dx, 120);
 });

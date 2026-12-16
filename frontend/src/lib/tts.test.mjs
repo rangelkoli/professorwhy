@@ -29,3 +29,12 @@ test("beatAudioUrl shares one request per say text and clears pending on settle"
     URL.createObjectURL = prevCreate;
   }
 });
+
+test("beatAudioUrl only trusts local audio paths", async () => {
+  const local = await beatAudioUrl({ say: "x", write: [], audio: "/demo/board/beat-0.wav" }, async () => null);
+  assert.equal(local, "/demo/board/beat-0.wav");
+  const remote = await beatAudioUrl({ say: "x", write: [], audio: "https://example.com/a.mp3" }, async () => null);
+  assert.equal(remote, null);
+  const protocolRelative = await beatAudioUrl({ say: "x", write: [], audio: "//example.com/a.mp3" }, async () => null);
+  assert.equal(protocolRelative, null);
+});

@@ -111,3 +111,146 @@ test("isPatternScene separates pattern scenes from raw board scenes", () => {
   assert.equal(isPatternScene({ beats: [{ say: "Hi.", write: [{ op: "clear" }] }] }), false);
   assert.equal(isPatternScene({ root: { t: "row", kids: [] } }), false);
 });
+
+const actionsOf = (compiled) => compiled.beats.flatMap((b) => b.write);
+const boxesOverlap = (a, b) =>
+  a.op === "box" &&
+  b.op === "box" &&
+  a.at[0] < b.at[0] + b.w &&
+  a.at[0] + a.w > b.at[0] &&
+  a.at[1] < b.at[1] + b.h &&
+  a.at[1] + a.h > b.at[1];
+
+const stressScene = (pattern, data, variant, beats) => ({
+  title: "Stress",
+  pattern,
+  ...(variant ? { variant } : {}),
+  data,
+  beats,
+});
+
+const items = (n, extra = {}) =>
+  Array.from({ length: n }, (_, i) => ({ id: `i${i}`, label: `Item ${i}`, ...extra }));
+const beatsFor = (n) => Array.from({ length: n }, (_, i) => ({ say: `Step ${i}.`, reveal: [`i${i}`], focus: [`i${i}`] }));
+
+test("max-size scenes stay inside the board and do not overlap boxes", () => {
+  const treeLeaves = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ id: `n${i}`, label: `N${i}` }));
+  const hierarchyData = {
+    root: {
+      id: "root",
+      label: "Root",
+      children: [
+        { id: "a", label: "A", children: treeLeaves.slice(0, 4) },
+        { id: "b", label: "B", children: treeLeaves.slice(4, 8) },
+        { id: "c", label: "C", children: [treeLeaves[8]] },
+      ],
+    },
+  };
+  const cases = [
+    stressScene("flow", { items: items(6, { note: "short note" }) }, "vertical", beatsFor(6)),
+    stressScene("flow", { items: items(6) }, "snake", beatsFor(6)),
+    stressScene("cycle", { items: items(6) }, "loop", beatsFor(6)),
+    stressScene("cycle", { items: items(6) }, "ring", beatsFor(6)),
+    stressScene("timeline", { events: items(6, { note: "short note" }) }, "horizontal", beatsFor(6)),
+    stressScene("timeline", { events: items(6, { note: "short note" }) }, "vertical", beatsFor(6)),
+    stressScene("trace", { items: items(8), pointerLabel: "i" }, "array", beatsFor(8)),
+    stressScene("trace", { items: items(8), pointerLabel: "i" }, "stack", beatsFor(8)),
+    stressScene("trace", { items: items(8), pointerLabel: "i" }, "matrix", beatsFor(8)),
+    stressScene("hierarchy", { root: hierarchyData }, "tree", [{ say: "All.", reveal: ["root", "a", "b", "c"] }]),
+    stressScene("hierarchy", { root: hierarchyData }, "columns", [{ say: "All.", reveal: ["root", "a", "b", "c"] }]),
+    stressScene(
+      "compare",
+      { left: { title: "L", items: items(4, { note: "short note" }) }, right: { title: "R", items: items(4, { note: "short note" }) } },
+      "table",
+      [{ say: "All.", reveal: ["left:title", "right:title", "i0", "i1", "i2", "i3"] }],
+    ),
+    stressScene(
+      "transform",
+      {
+        before: { title: "B", items: items(4, { note: "short note" }) },
+        after: { title: "A", items: items(4, { note: "short note" }).map((x) => ({ ...x, id: `x${x.id}` })) },
+      },
+      "stacked",
+      [{ say: "All.", reveal: ["before:title", "after:title", "transform:arrow", "i0", "i1", "i2", "i3"] }],
+    ),
+    stressScene(
+      "cause",
+      { trigger: { id: "t", label: "T" }, mechanism: [{ id: "m0", label: "M0" }, { id: "m1", label: "M1" }, { id: "m2", label: "M2" }], effect: { id: "e", label: "E" } },
+      "fan",
+      [{ say: "All.", reveal: ["t", "m0", "m1", "m2", "e"] }],
+    ),
+    stressScene("build", { layers: items(5, { note: "short note" }) }, "pyramid", beatsFor(5)),
+    stressScene("steps", { steps: items(5, { note: "short note" }) }, undefined, beatsFor(5)),
+    stressScene("plot", { values: [1, 2, 3, 4, 5, 6, 7, 8].map((value, i) => ({ label: `L${i}`, value })), yLabel: "ms", threshold: 5, thresholdLabel: "limit" }, "bars", [{ say: "All.", reveal: ["axes", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7"] }]),
+    stressScene("flow", { items: items(4, { icon: "cache", note: "short note" }) }, "vertical", beatsFor(4)),
+    stressScene("state", { states: items(5), transitions: [{ id: "t0", from: "i0", to: "i1" }, { id: "t1", from: "i1", to: "i0" }] }, undefined, [{ say: "All.", reveal: ["i0", "i1", "t0", "t1"] }]),
+    stressScene("network", { nodes: items(7), edges: [{ id: "e0", from: "i0", to: "i1" }, { id: "e1", from: "i1", to: "i2" }] }, undefined, [{ say: "All.", reveal: ["i0", "i1", "i2", "e0", "e1"] }]),
+    stressScene("quadrant", { xLabel: "X", yLabel: "Y", items: [[10, 10], [90, 10], [10, 90], [90, 90], [50, 10], [50, 90]].map(([x, y], i) => ({ id: `i${i}`, label: `Item ${i}`, x, y })) }, undefined, beatsFor(6)),
+  ];
+  for (const scene of cases) {
+    const compiled = compilePattern(scene);
+    const actions = actionsOf(compiled);
+    assert.ok(actions.length > 0, `${scene.pattern} ${scene.variant}`);
+    for (const action of actions) {
+      assert.ok(inBounds(action), `${scene.pattern} ${scene.variant}: ${action.op} out of bounds: ${JSON.stringify(action)}`);
+    }
+    const boxes = actions.filter((a) => a.op === "box");
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        assert.equal(boxesOverlap(boxes[i], boxes[j]), false, `${scene.pattern} ${scene.variant}: boxes ${JSON.stringify(boxes[i])} and ${JSON.stringify(boxes[j])} overlap`);
+      }
+    }
+  }
+});
+
+test("re-revealing an id does not draw its marks again", () => {
+  const compiled = compilePattern({
+    title: "Repeat",
+    pattern: "flow",
+    data: { items: [{ id: "a", label: "A" }, { id: "b", label: "B" }] },
+    beats: [
+      { say: "A first.", reveal: ["a"], focus: ["a"] },
+      { say: "A then B.", reveal: ["a", "b"], focus: ["b"] },
+    ],
+  });
+  const second = compiled.beats[1].write;
+  assert.equal(second.filter((a) => a.id === "a").length, 0);
+  assert.equal(second.filter((a) => a.op === "box" && a.id === "b").length, 1);
+});
+
+test("notes live inside box marks and trace label does not follow the pointer", () => {
+  const flow = compilePattern({
+    title: "Note",
+    pattern: "flow",
+    data: { items: [{ id: "a", label: "A", note: "hint" }, { id: "b", label: "B" }] },
+    beats: [{ say: "A.", reveal: ["a"], focus: ["a"] }],
+  });
+  const box = flow.beats[0].write.find((a) => a.op === "box");
+  assert.equal(box.note, "hint");
+  assert.equal(flow.beats[0].write.some((a) => a.op === "text" && a.text === "hint"), false);
+
+  const trace = compilePattern(PATTERN_SCENES.trace);
+  const label = actionsOf(trace).find((a) => a.op === "text" && a.text === "i");
+  const move = actionsOf(trace).find((a) => a.op === "move");
+  assert.equal(label.id, "pointer:label");
+  assert.equal(move.target, "pointer");
+  assert.ok(trace.beats[0].focus.includes("pointer:label"));
+});
+
+test("two-state reverse transitions curve apart", () => {
+  const compiled = compilePattern({
+    title: "Toggle",
+    pattern: "state",
+    data: {
+      states: [{ id: "off", label: "Off" }, { id: "on", label: "On" }],
+      transitions: [
+        { id: "t1", from: "off", to: "on", label: "flip" },
+        { id: "t2", from: "on", to: "off", label: "flip" },
+      ],
+    },
+    beats: [{ say: "Both ways.", reveal: ["off", "on", "t1", "t2"] }],
+  });
+  const arrows = actionsOf(compiled).filter((a) => a.op === "arrow");
+  assert.equal(arrows.length, 2);
+  assert.ok(arrows.every((a) => a.curve === true));
+});

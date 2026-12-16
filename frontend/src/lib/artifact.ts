@@ -1,4 +1,5 @@
-import { PATTERN_NAMES, type Beat, type Point, type Scene } from "./scene.ts";
+import { compilePattern } from "./patterns.ts";
+import { PATTERN_NAMES, type Beat, type PatternScene, type Point, type Scene } from "./scene.ts";
 
 export type ArtifactKind = "scene" | "html" | "svg";
 
@@ -72,7 +73,13 @@ export function parseSceneCode(code: string): Scene | null {
         const b = beat as { say?: unknown };
         return typeof b.say === "string" && b.say.trim().length > 0;
       });
-      return valid ? (parsed as Scene) : null;
+      if (!valid) return null;
+      try {
+        compilePattern(parsed as PatternScene);
+      } catch {
+        return null;
+      }
+      return parsed as Scene;
     }
     if (Array.isArray(scene.beats)) {
       if (scene.beats.length === 0 || !scene.beats.every(isBeat)) return null;

@@ -6,19 +6,18 @@ import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from "lucide-react"
 import { cn } from "cn";
 
 import {
-  actionProgress,
-  actionSpans,
   beatHoldMs,
   beatWriteMs,
   BOARD_H,
   BOARD_W,
-  easeInOutCubic,
   easeOutCubic,
+  visibleMarks,
+  visibleMoves,
+  type MoveShown,
+  type Shown,
 } from "@/lib/board";
 import { compilePattern } from "@/lib/patterns";
 import {
-  type Beat,
-  type BoardAction,
   type BoardScene,
   type IconName,
   isPatternScene,
@@ -96,116 +95,6 @@ function IconGlyph({
 
 const labelTextWidth = (text: string, size: number) => text.length * size * 0.58;
 
-type Shown = {
-  action: Exclude<BoardAction, { op: "clear" | "move" }>;
-  progress: number;
-  key: string;
-  dimmed: boolean;
-  focused: boolean;
-};
-
-type MoveShown = { key: string; target: string; dx: number; dy: number };
-
-const anchorOf = (action: Exclude<BoardAction, { op: "clear" | "move" }>): Point | null => {
-  switch (action.op) {
-    case "box":
-      return [action.at[0] + action.w / 2, action.at[1] + action.h / 2];
-    case "circle":
-    case "icon":
-      return action.at;
-    case "text":
-      return action.at;
-    default:
-      return null;
-  }
-};
-
-function visibleMarks(
-  beats: Beat[],
-  beatIndex: number,
-  beatProgress: number,
-  reduced: boolean,
-  durations: (number | null)[],
-): Shown[] {
-  const marks: Shown[] = [];
-  const current = beatIndex < beats.length ? beats[beatIndex] : undefined;
-  const focus = new Set(current?.focus ?? []);
-
-  for (let b = 0; b < beats.length && b <= beatIndex; b++) {
-    const beat = beats[b];
-    const done = b < beatIndex || beatIndex >= beats.length;
-    const writeMs = durations[b] ?? beatWriteMs(beat);
-    const holdMs = reduced ? 0 : beatHoldMs(beat);
-    const writeFraction = writeMs / Math.max(1, writeMs + holdMs);
-    const writeProgress = Math.min(1, beatProgress / Math.max(1e-6, writeFraction));
-    const spans = actionSpans(beat, writeMs);
-    beat.write.forEach((action, i) => {
-      const progress = done || reduced ? 1 : actionProgress(spans[i], writeProgress);
-      if (action.op === "clear") {
-        if (progress >= 1) marks.length = 0;
-        return;
-      }
-      if (action.op === "move") return;
-      if (progress > 0) {
-        const id = action.id;
-        const focused = focus.size > 0 && id !== undefined && focus.has(id);
-        const dimmed = focus.size > 0 && !focused;
-        marks.push({ action, progress, key: `${b}-${i}`, dimmed, focused });
-      }
-    });
-  }
-  return marks;
-}
-
-function visibleMoves(
-  beats: Beat[],
-  beatIndex: number,
-  beatProgress: number,
-  reduced: boolean,
-  durations: (number | null)[],
-): MoveShown[] {
-  const anchors = new Map<string, Point>();
-  for (let b = 0; b < beats.length && b <= beatIndex; b++) {
-    for (const action of beats[b].write) {
-      if (action.op === "clear" || action.op === "move" || !action.id) continue;
-      const anchor = anchorOf(action);
-      if (anchor && !anchors.has(action.id)) anchors.set(action.id, anchor);
-    }
-  }
-
-  const positions = new Map<string, Point>();
-  const offsets = new Map<string, { dx: number; dy: number }>();
-  for (let b = 0; b < beats.length && b <= beatIndex; b++) {
-    const beat = beats[b];
-    const done = b < beatIndex || beatIndex >= beats.length;
-    const writeMs = durations[b] ?? beatWriteMs(beat);
-    const holdMs = reduced ? 0 : beatHoldMs(beat);
-    const writeFraction = writeMs / Math.max(1, writeMs + holdMs);
-    const writeProgress = Math.min(1, beatProgress / Math.max(1e-6, writeFraction));
-    const spans = actionSpans(beat, writeMs);
-    beat.write.forEach((action, i) => {
-      if (action.op !== "move") return;
-      const anchor = anchors.get(action.target);
-      if (!anchor) return;
-      const start = positions.get(action.target) ?? anchor;
-      positions.set(action.target, start);
-      const progress = done || reduced ? 1 : actionProgress(spans[i], writeProgress);
-      if (progress <= 0) return;
-      const eased = easeInOutCubic(progress);
-      const next: Point = [
-        start[0] + (action.to[0] - start[0]) * eased,
-        start[1] + (action.to[1] - start[1]) * eased,
-      ];
-      if (progress >= 1) positions.set(action.target, action.to);
-      offsets.set(action.target, { dx: next[0] - anchor[0], dy: next[1] - anchor[1] });
-    });
-  }
-  return [...offsets.entries()].map(([target, offset]) => ({
-    key: `move-${target}`,
-    target,
-    ...offset,
-  }));
-}
 
 function Mark({ mark, markers }: { mark: Shown; markers: string }) {
   const { action, progress } = mark;
@@ -318,6 +207,18 @@ function Mark({ mark, markers }: { mark: Shown; markers: string }) {
     case "box": {
       const cx = action.at[0] + action.w / 2;
       const cy = action.at[1] + action.h / 2;
+      const baseSize = action.icon ? 13 : 15;
+      const labelSize = action.label
+        ? Math.max(9, Math.min(baseSize, (action.w - 12) / Math.max(1, action.label.length * 0.58)))
+        : baseSize;
+      const iconSize = action.note
+        ? Math.max(14, Math.min(22, action.h - 20))
+        : action.label
+          ? 22
+          : 28;
+      const iconY = action.note ? cy - 11 : action.label ? cy - 7 : cy;
+      const labelY = action.icon ? (action.note ? cy + 2 : cy + 13) : action.note ? cy - 7 : cy;
+      const noteY = action.icon ? cy + 13 : cy + 9;
       return (
         <g>
           <rect
@@ -337,8 +238,8 @@ function Mark({ mark, markers }: { mark: Shown; markers: string }) {
           {action.icon && (
             <IconGlyph
               name={action.icon}
-              at={[cx, action.label ? cy - 7 : cy]}
-              size={action.label ? 22 : 28}
+              at={[cx, iconY]}
+              size={iconSize}
               color={color}
               opacity={eased}
             />
@@ -346,15 +247,29 @@ function Mark({ mark, markers }: { mark: Shown; markers: string }) {
           {action.label && (
             <text
               x={cx}
-              y={action.icon ? cy + 13 : cy}
+              y={labelY}
               textAnchor="middle"
               dominantBaseline="central"
-              fontSize={action.icon ? 13 : 15}
+              fontSize={labelSize}
               fill="var(--foreground)"
               style={ink}
               opacity={eased}
             >
               {action.label}
+            </text>
+          )}
+          {action.note && (
+            <text
+              x={cx}
+              y={noteY}
+              textAnchor="middle"
+              dominantBaseline="central"
+              fontSize={11}
+              fill="var(--muted-foreground)"
+              style={ink}
+              opacity={eased}
+            >
+              {action.note}
             </text>
           )}
         </g>
@@ -407,6 +322,19 @@ function Mark({ mark, markers }: { mark: Shown; markers: string }) {
               opacity={eased}
             >
               {action.label}
+            </text>
+          )}
+          {action.note && (
+            <text
+              x={action.at[0]}
+              y={action.at[1] + size / 2 + 25}
+              textAnchor="middle"
+              fontSize={11}
+              fill="var(--muted-foreground)"
+              style={ink}
+              opacity={eased}
+            >
+              {action.note}
             </text>
           )}
         </g>
@@ -633,14 +561,18 @@ function Player({
     const index = beatIndexRef.current;
     const beat = beats[index];
     if (beat) {
-      const duration = (audioDurationsRef.current[index] ?? beatWriteMs(beat)) + beatHoldMs(beat);
+      const writeMs = audioDurationsRef.current[index] ?? beatWriteMs(beat);
+      const holdMs = reducedRef.current ? 0 : beatHoldMs(beat);
+      const duration = writeMs + holdMs;
       const el = audioElRef.current;
       const startedAt = beatStartRef.current;
-      elapsedRef.current = el
-        ? Math.min(duration, Math.max(0, el.currentTime * 1000))
-        : startedAt === null
-          ? Math.min(duration, elapsedRef.current)
-          : Math.min(duration, Math.max(0, performance.now() - startedAt));
+      const audioTime = el ? el.currentTime * 1000 : Infinity;
+      elapsedRef.current =
+        el && !el.ended && audioTime < writeMs
+          ? Math.min(duration, Math.max(0, audioTime))
+          : startedAt !== null
+            ? Math.min(duration, Math.max(0, performance.now() - startedAt))
+            : Math.min(duration, elapsedRef.current);
     }
     clearTimers();
     audioElRef.current?.pause();
