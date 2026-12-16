@@ -686,7 +686,79 @@ PATTERN_SCENES = {
         {"layers": [{"id": "base", "label": "Base"}, {"id": "top", "label": "Top"}]},
         [{"say": "Each layer stacks up.", "reveal": ["base", "top"], "focus": ["top"]}],
     ),
+    "state": pattern_scene(
+        "state",
+        {
+            "states": [{"id": "idle", "label": "Idle"}, {"id": "busy", "label": "Busy"}],
+            "transitions": [
+                {"id": "start", "from": "idle", "to": "busy", "label": "Start"},
+                {"id": "done", "from": "busy", "to": "idle"},
+            ],
+        },
+        [{"say": "The machine starts idle.", "reveal": ["idle", "start"], "focus": ["start"]}],
+    ),
+    "network": pattern_scene(
+        "network",
+        {
+            "nodes": [{"id": "client", "label": "Client"}, {"id": "server", "label": "Server"}],
+            "edges": [{"id": "req", "from": "client", "to": "server", "label": "Request"}],
+        },
+        [{"say": "The client asks the server.", "reveal": ["client", "req"], "focus": ["server"]}],
+    ),
+    "quadrant": pattern_scene(
+        "quadrant",
+        {
+            "xLabel": "Effort",
+            "yLabel": "Impact",
+            "items": [{"id": "quick", "label": "Quick win", "x": 20, "y": 80, "tone": 1}],
+            "quadrants": ["Do", "Plan", "Drop", "Later"],
+        },
+        [{"say": "Quick wins sit high and left.", "reveal": ["axes", "quick"], "focus": ["quick"]}],
+    ),
+    "steps": pattern_scene(
+        "steps",
+        {"steps": [{"id": "mix", "label": "Mix"}, {"id": "bake", "label": "Bake"}]},
+        [{"say": "First mix, then bake.", "reveal": ["mix", "bake"], "focus": ["bake"]}],
+    ),
 }
+
+
+PATTERN_VARIANTS = [
+    ("flow", "horizontal"), ("flow", "vertical"), ("flow", "snake"),
+    ("compare", "split"), ("compare", "table"),
+    ("cycle", "ring"), ("cycle", "loop"),
+    ("trace", "array"), ("trace", "stack"), ("trace", "matrix"),
+    ("transform", "side"), ("transform", "stacked"),
+    ("cause", "chain"), ("cause", "fan"),
+    ("plot", "bars"), ("plot", "line"), ("plot", "horizontalBars"),
+    ("hierarchy", "tree"), ("hierarchy", "columns"),
+    ("timeline", "horizontal"), ("timeline", "vertical"),
+    ("build", "stack"), ("build", "pyramid"),
+]
+
+
+@pytest.mark.parametrize("pattern,variant", PATTERN_VARIANTS)
+def test_each_pattern_variant_round_trips(pattern, variant):
+    reply = drawn({**PATTERN_SCENES[pattern], "variant": variant})
+    assert main.usable_lesson(reply, "standard").stored() == reply
+
+
+@pytest.mark.parametrize(
+    "pattern,variant",
+    [
+        pytest.param("flow", "table", id="flow takes no table variant"),
+        pytest.param("plot", "snake", id="plot takes no snake variant"),
+        pytest.param("state", "horizontal", id="state takes no variant"),
+        pytest.param("network", "ring", id="network takes no variant"),
+        pytest.param("quadrant", "matrix", id="quadrant takes no variant"),
+        pytest.param("steps", "stack", id="steps takes no variant"),
+        pytest.param("flow", "diagonal", id="unknown variant"),
+    ],
+)
+def test_disallowed_pattern_variant_is_rejected(pattern, variant):
+    reply = drawn({**PATTERN_SCENES[pattern], "variant": variant})
+    with pytest.raises(ValueError):
+        main.usable_lesson(reply, "standard")
 
 
 @pytest.mark.parametrize("pattern", sorted(PATTERN_SCENES))
@@ -717,6 +789,50 @@ BAD_PATTERN_SCENES = [
     pytest.param(pattern_scene("flow", PATTERN_SCENES["flow"]["data"], [{"say": "x", "write": [{"op": "clear"}]}]), id="pattern beat with a raw write"),
     pytest.param(pattern_scene("plot", {"values": [{"label": "A", "value": 1.0}, {"label": "B", "value": float("nan")}]}), id="plot value is not a number"),
     pytest.param(pattern_scene("flow", PATTERN_SCENES["flow"]["data"], [{"say": "x", "reveal": ["a" * 33]}]), id="reveal id too long"),
+    pytest.param(pattern_scene("state", {
+        "states": [{"id": "idle", "label": "Idle"}, {"id": "busy", "label": "Busy"}],
+        "transitions": [{"id": "go", "from": "idle", "to": "gone"}],
+    }), id="state transition to unknown state"),
+    pytest.param(pattern_scene("state", {
+        "states": [{"id": "idle", "label": "Idle"}, {"id": "busy", "label": "Busy"}],
+        "transitions": [{"id": "go", "from": "nowhere", "to": "busy"}],
+    }), id="state transition from unknown state"),
+    pytest.param(pattern_scene("state", {
+        "states": [{"id": "idle", "label": "Idle"}, {"id": "busy", "label": "Busy"}],
+        "transitions": [{"id": "busy", "from": "idle", "to": "busy"}],
+    }), id="state transition id collides with state id"),
+    pytest.param(pattern_scene("state", {
+        "states": [{"id": "idle", "label": "Idle"}, {"id": "busy", "label": "Busy"}],
+        "transitions": [
+            {"id": "go", "from": "idle", "to": "busy"},
+            {"id": "go", "from": "busy", "to": "idle"},
+        ],
+    }), id="duplicate transition ids"),
+    pytest.param(pattern_scene("network", {
+        "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+        "edges": [{"id": "e", "from": "a", "to": "missing"}],
+    }), id="network edge to unknown node"),
+    pytest.param(pattern_scene("network", {
+        "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+        "edges": [{"id": "a", "from": "a", "to": "b"}],
+    }), id="network edge id collides with node id"),
+    pytest.param(pattern_scene("quadrant", {
+        "xLabel": "X", "yLabel": "Y",
+        "items": [{"id": "p", "label": "P", "x": 101, "y": 50}],
+    }), id="quadrant item x out of range"),
+    pytest.param(pattern_scene("quadrant", {
+        "xLabel": "X", "yLabel": "Y",
+        "items": [{"id": "p", "label": "P", "x": 50, "y": -1}],
+    }), id="quadrant item y out of range"),
+    pytest.param(pattern_scene("quadrant", {
+        "xLabel": "X", "yLabel": "Y",
+        "items": [{"id": "p", "label": "P", "x": 50, "y": 50}],
+        "quadrants": ["A", "B", "C"],
+    }), id="quadrant labels wrong length"),
+    pytest.param(pattern_scene("state", PATTERN_SCENES["state"]["data"], [{"say": "x", "reveal": ["missing"]}]), id="unknown reveal id on state"),
+    pytest.param(pattern_scene("network", PATTERN_SCENES["network"]["data"], [{"say": "x", "focus": ["missing"]}]), id="unknown focus id on network"),
+    pytest.param(pattern_scene("quadrant", PATTERN_SCENES["quadrant"]["data"], [{"say": "x", "focus": ["missing"]}]), id="unknown focus id on quadrant"),
+    pytest.param(pattern_scene("steps", PATTERN_SCENES["steps"]["data"], [{"say": "x", "reveal": ["missing"]}]), id="unknown reveal id on steps"),
 ]
 
 PATTERN_EDGE_CASES = [

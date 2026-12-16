@@ -767,7 +767,27 @@ class Beat(BaseModel):
 PatternName = Literal[
     "flow", "compare", "cycle", "trace", "transform",
     "cause", "plot", "hierarchy", "timeline", "build",
+    "state", "network", "quadrant", "steps",
 ]
+
+PatternVariant = Literal[
+    "horizontal", "vertical", "snake", "split", "table", "ring", "loop",
+    "array", "stack", "matrix", "side", "stacked", "chain", "fan",
+    "bars", "line", "horizontalBars", "tree", "columns", "pyramid",
+]
+
+PATTERN_VARIANTS: dict[str, set[str]] = {
+    "flow": {"horizontal", "vertical", "snake"},
+    "compare": {"split", "table"},
+    "cycle": {"ring", "loop"},
+    "trace": {"array", "stack", "matrix"},
+    "transform": {"side", "stacked"},
+    "cause": {"chain", "fan"},
+    "plot": {"bars", "line", "horizontalBars"},
+    "hierarchy": {"tree", "columns"},
+    "timeline": {"horizontal", "vertical"},
+    "build": {"stack", "pyramid"},
+}
 
 
 class PatternItem(BaseModel):
@@ -853,9 +873,56 @@ class BuildData(BaseModel):
     layers: Annotated[list[PatternItem], Field(min_length=2, max_length=5)]
 
 
+class PatternTransition(BaseModel):
+    id: ShortId
+    from_: ShortId = Field(alias="from")
+    to: ShortId
+    label: Title | None = None
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class StateData(BaseModel):
+    states: Annotated[list[PatternItem], Field(min_length=2, max_length=5)]
+    transitions: Annotated[list[PatternTransition], Field(min_length=1, max_length=8)]
+
+
+class NetworkData(BaseModel):
+    nodes: Annotated[list[PatternItem], Field(min_length=2, max_length=7)]
+    edges: Annotated[list[PatternTransition], Field(min_length=1, max_length=10)]
+
+
+class QuadrantItem(BaseModel):
+    id: ShortId
+    label: Title
+    tone: Tone | None = None
+    note: Title | None = None
+    icon: IconName | None = None
+    x: Annotated[float, Field(ge=0, le=100)]
+    y: Annotated[float, Field(ge=0, le=100)]
+
+
+class QuadrantData(BaseModel):
+    xLabel: Title
+    yLabel: Title
+    items: Annotated[list[QuadrantItem], Field(min_length=1, max_length=6)]
+    quadrants: list[Title] | None = None
+
+    @model_validator(mode="after")
+    def four_quadrants(self) -> Self:
+        if self.quadrants is not None and len(self.quadrants) != 4:
+            raise ValueError("quadrants needs exactly 4 entries")
+        return self
+
+
+class StepsData(BaseModel):
+    steps: Annotated[list[PatternItem], Field(min_length=2, max_length=5)]
+
+
 PatternData = (
     FlowData | CompareData | CycleData | TraceData | TransformData
     | CauseData | PlotData | HierarchyData | TimelineData | BuildData
+    | StateData | NetworkData | QuadrantData | StepsData
 )
 PATTERN_DATA: dict[str, type[BaseModel]] = {
     "flow": FlowData,
@@ -868,6 +935,10 @@ PATTERN_DATA: dict[str, type[BaseModel]] = {
     "hierarchy": HierarchyData,
     "timeline": TimelineData,
     "build": BuildData,
+    "state": StateData,
+    "network": NetworkData,
+    "quadrant": QuadrantData,
+    "steps": StepsData,
 }
 
 
@@ -923,8 +994,25 @@ def _pattern_ids(pattern: str, data) -> set[str]:
     elif pattern == "timeline":
         ids = [item.id for item in data.events]
         special = {"timeline:line"}
-    else:
+    elif pattern == "build":
         ids = [item.id for item in data.layers]
+    elif pattern == "state":
+        state_ids = {item.id for item in data.states}
+        for tr in data.transitions:
+            if tr.from_ not in state_ids or tr.to not in state_ids:
+                raise ValueError(f"transition {tr.id!r} names an unknown state")
+        ids = [item.id for item in data.states] + [tr.id for tr in data.transitions]
+    elif pattern == "network":
+        node_ids = {item.id for item in data.nodes}
+        for edge in data.edges:
+            if edge.from_ not in node_ids or edge.to not in node_ids:
+                raise ValueError(f"edge {edge.id!r} names an unknown node")
+        ids = [item.id for item in data.nodes] + [edge.id for edge in data.edges]
+    elif pattern == "quadrant":
+        ids = [item.id for item in data.items]
+        special = {"axes"}
+    else:
+        ids = [item.id for item in data.steps]
     seen: set[str] = set()
     for item_id in ids:
         if item_id in seen:
@@ -936,6 +1024,7 @@ def _pattern_ids(pattern: str, data) -> set[str]:
 class PatternScene(BaseModel):
     title: Title
     pattern: PatternName
+    variant: PatternVariant | None = None
     data: PatternData | None = None
     beats: Annotated[list[PatternBeat], Field(min_length=1, max_length=MAX_BEATS)]
 
@@ -958,6 +1047,8 @@ class PatternScene(BaseModel):
             raise ValueError("a pattern scene needs data")
         if not isinstance(self.data, expected):
             raise ValueError(f"{self.pattern} needs {expected.__name__} data")
+        if self.variant is not None and self.variant not in PATTERN_VARIANTS.get(self.pattern, set()):
+            raise ValueError(f"variant {self.variant!r} is not allowed for {self.pattern}")
         known = _pattern_ids(self.pattern, self.data)
         for beat in self.beats:
             for field_name in ("reveal", "focus"):
@@ -972,6 +1063,7 @@ class Scene(BaseModel):
     root: SceneContainer | None = None
     edges: Annotated[list[SceneEdge], Field(max_length=MAX_EDGES)] | None = None
     pattern: PatternName | None = None
+    variant: PatternVariant | None = None
     data: PatternData | None = None
     beats: list[Beat] | list[PatternBeat] | None = None
 
@@ -980,6 +1072,8 @@ class Scene(BaseModel):
     def route(cls, value):
         if not isinstance(value, dict):
             return value
+        if value.get("variant") is not None and value.get("pattern") is None:
+            raise ValueError("variant needs a pattern")
         if value.get("pattern") is not None:
             if value.get("root") is not None or value.get("edges") is not None:
                 raise ValueError("a pattern scene has no root or edges")
@@ -987,6 +1081,7 @@ class Scene(BaseModel):
             return {
                 "title": scene.title,
                 "pattern": scene.pattern,
+                "variant": scene.variant,
                 "data": scene.data,
                 "beats": scene.beats,
             }

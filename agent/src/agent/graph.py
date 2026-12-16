@@ -95,21 +95,26 @@ Reply shape. JSON only, no other text.
 SCENE_PARTS = """Scene schema. A key marked ? is optional. A scene is either a pattern scene or a raw board script. Strongly prefer a pattern scene for teaching scenes; raw board scripts stay for simple drawings a pattern cannot express.
 
 Pattern scene schema, strongly preferred for every teaching scene:
-{"title": "...", "pattern": "flow", "data": {...}, "beats": [{"say": "...", "reveal": ["id"], "focus": ["id"], "hold"?: 0.4}, ...]}
+{"title": "...", "pattern": "flow", "variant"?: "horizontal", "data": {...}, "beats": [{"say": "...", "reveal": ["id"], "focus": ["id"], "hold"?: 0.4}, ...]}
 - Pick the pattern from the concept's core relation:
-  - "flow": ordered process. data {"items": [item, ...]} with 2 to 6 items.
-  - "compare": two things side by side. data {"left": {"title": "...", "items": [item, ...]}, "right": {"title": "...", "items": [item, ...]}} with 1 to 4 items per side.
-  - "cycle": loop or feedback. data {"items": [item, ...]} with 3 to 6 items.
-  - "trace": step through a structure or algorithm state. data {"items": [item, ...], "pointerLabel"?} with 2 to 8 items.
-  - "transform": before to after. data {"before": {"title"?, "items": [item, ...]}, "after": {"title"?, "items": [item, ...]}, "label"?} with 1 to 4 items per side.
-  - "cause": trigger to mechanism to effect. data {"trigger": item, "mechanism": [item, ...] (0 to 3), "effect": item}.
-  - "plot": quantity, curve, or bars. data {"kind"?: "bars"|"line", "values": [{"label": "...", "value": 1.5}, ...] (2 to 8), "yLabel"?, "threshold"?, "thresholdLabel"?}.
-  - "hierarchy": containment or classification. data {"root": tree item} where a tree item is an item with "children"?: [tree item, ...] (up to 4 children, at most 4 levels deep).
-  - "timeline": events over time. data {"events": [item, ...]} with 2 to 6 items.
-  - "build": layers accumulating. data {"layers": [item, ...]} with 2 to 5 items.
-- An item is {"id": "short-id", "label": "Title", "tone"?, "note"?, "icon"?}. Prefer semantic ids and labels over coordinates. Icons: database, browser, server, clock, lock, key, cache, cloud, user, file, network, gear.
+  - "flow": ordered process. data {"items": [item, ...]} with 2 to 6 items. variant?: "horizontal"|"vertical"|"snake".
+  - "compare": two things side by side. data {"left": {"title": "...", "items": [item, ...]}, "right": {"title": "...", "items": [item, ...]}} with 1 to 4 items per side. variant?: "split"|"table".
+  - "cycle": loop or feedback. data {"items": [item, ...]} with 3 to 6 items. variant?: "ring"|"loop".
+  - "trace": step through a structure or algorithm state. data {"items": [item, ...], "pointerLabel"?} with 2 to 8 items. variant?: "array"|"stack"|"matrix".
+  - "transform": before to after. data {"before": {"title"?, "items": [item, ...]}, "after": {"title"?, "items": [item, ...]}, "label"?} with 1 to 4 items per side. variant?: "side"|"stacked".
+  - "cause": trigger to mechanism to effect. data {"trigger": item, "mechanism": [item, ...] (0 to 3), "effect": item}. variant?: "chain"|"fan".
+  - "plot": quantity, curve, or bars. data {"kind"?: "bars"|"line", "values": [{"label": "...", "value": 1.5}, ...] (2 to 8), "yLabel"?, "threshold"?, "thresholdLabel"?}. variant?: "bars"|"line"|"horizontalBars".
+  - "hierarchy": containment or classification. data {"root": tree item} where a tree item is an item with "children"?: [tree item, ...] (up to 4 children, at most 4 levels deep). variant?: "tree"|"columns".
+  - "timeline": events over time. data {"events": [item, ...]} with 2 to 6 items. variant?: "horizontal"|"vertical".
+  - "build": layers accumulating. data {"layers": [item, ...]} with 2 to 5 items. variant?: "stack"|"pyramid".
+  - "state": states and transitions of a machine. data {"states": [item, ...] (2 to 5), "transitions": [transition, ...] (1 to 8)}. No variant.
+  - "network": nodes connected by edges. data {"nodes": [item, ...] (2 to 7), "edges": [transition, ...] (1 to 10)}. No variant.
+  - "quadrant": items placed on two axes. data {"xLabel": "Title", "yLabel": "Title", "items": [quadrant item, ...] (1 to 6), "quadrants"?: [title, title, title, title] (exactly 4)}. No variant.
+  - "steps": numbered procedure. data {"steps": [item, ...]} with 2 to 5 items. No variant.
+- "variant" is optional and picks a layout alternative for the pattern; omit it for the default layout. Only the variants listed for that pattern are allowed, and state, network, quadrant and steps take no variant.
+- An item is {"id": "short-id", "label": "Title", "tone"?, "note"?, "icon"?}. A transition is {"id": "short-id", "from": "state-id", "to": "state-id", "label"?}. A quadrant item is {"id": "short-id", "label": "Title", "tone"?, "note"?, "icon"?, "x": 0-100, "y": 0-100}. Prefer semantic ids and labels over coordinates. Icons: database, browser, server, clock, lock, key, cache, cloud, user, file, network, gear.
 - Pattern beats need no "cue". Write 3 to 6 beats in teaching order. Every beat has one spoken sentence in "say" (at most 25 words) and uses "reveal" (ids that appear in that beat) and "focus" (one id to highlight); "hold" (0 to 5 seconds) and "audio" are optional.
-- Every id in reveal and focus must exist in data. Pattern handles also count: plot "axes" and "v0" to "vN-1" (one per value); compare "left:title" and "right:title"; transform "before:title", "after:title" and "transform:arrow"; trace "pointer"; cause "trigger"; timeline "timeline:line".
+- Every id in reveal and focus must exist in data, and every id in data must be unique. Pattern handles also count: plot "axes" and "v0" to "vN-1" (one per value); compare "left:title" and "right:title"; transform "before:title", "after:title" and "transform:arrow"; trace "pointer"; cause "trigger"; timeline "timeline:line"; quadrant "axes". For state, reveal/focus may name state ids and transition ids; for network, node ids and edge ids; for steps, step ids. Every transition "from" and "to" must name an existing state, and every edge "from" and "to" must name an existing node.
 - Compact pattern example: {"title": "How a cache answers", "pattern": "flow", "data": {"items": [{"id": "ask", "label": "Ask resolver"}, {"id": "check", "label": "Check cache"}, {"id": "answer", "label": "Answer"}]}, "beats": [{"say": "The resolver asks for a name.", "reveal": ["ask"], "focus": ["ask"]}, {"say": "It checks the cache first.", "reveal": ["check"], "focus": ["check"]}, {"say": "A hit returns at once.", "reveal": ["answer"], "focus": ["answer"], "hold": 0.4}]}
 
 Raw board script schema, for unusual drawings. A key marked ? is optional.
@@ -143,7 +148,7 @@ GENERAL_CHAT_PROMPT += """
 
 Visual blocks
 You can draw animated diagrams and interactive components directly in your reply with fenced code blocks. Use one when a visual makes the idea clearer, not for every answer. Keep surrounding prose short.
-- ```scene: an animated whiteboard sequence using the scene schema below. Prefer a pattern scene chosen from the concept's relation, with reveal and focus in every beat; a raw board script is fine for unusual drawings. The player speaks each beat's sentence while drawing its marks. Best for step-by-step workings, flows, comparisons, and anything built up in stages. Always write at least 3 beats. Put only the JSON object inside the fence.
+- ```scene: an animated whiteboard sequence using the scene schema below. Prefer a pattern scene chosen from the concept's relation, picking from flow, compare, cycle, trace, transform, cause, plot, hierarchy, timeline, build, state, network, quadrant, steps, with reveal and focus in every beat; a raw board script is fine for unusual drawings. The player speaks each beat's sentence while drawing its marks. Best for step-by-step workings, flows, comparisons, and anything built up in stages. Always write at least 3 beats. Put only the JSON object inside the fence.
 - ```html: a self-contained interactive or animated component using HTML, CSS, vanilla JavaScript, and inline SVG. Best for sliders, step-through demos, simulations, and small tools. Include no external scripts, stylesheets, fonts, images, or network requests; everything must be inline. Output only the body fragment, with no <html>, <head>, or <body> wrapper. It runs in a sandboxed iframe with scripts allowed and network blocked. Make it responsive and keep the default height compact, around 260 to 420 pixels.
 - ```svg: a standalone animated SVG using SMIL or CSS animations. No scripts or external resources.
 Do not mention these fence names unless the user asks how it works.
@@ -163,7 +168,7 @@ How to write a part
 
 When to draw
 - Every part except the teachBack part carries one "scene" with a "title". The teachBack part has no scene. A scene may be a pattern scene or a raw board script; strongly prefer a pattern scene for teaching. A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, or a shape built up in stages.
-- Choose a pattern from the concept's core relation (flow, compare, cycle, trace, transform, cause, plot, hierarchy, timeline, build) and emit its "data" plus 3 to 6 "beats". Use reveal and focus in every beat: "reveal" lists the ids that appear, and "focus" names one id to highlight. Prefer semantic ids and labels over coordinates. Say each beat as one spoken sentence of at most 25 words.
+- Choose a pattern from the concept's core relation (flow, compare, cycle, trace, transform, cause, plot, hierarchy, timeline, build, state, network, quadrant, steps) and emit its "data" plus 3 to 6 "beats". Use reveal and focus in every beat: "reveal" lists the ids that appear, and "focus" names one id to highlight. Prefer semantic ids and labels over coordinates. Say each beat as one spoken sentence of at most 25 words.
 - Raw board scripts remain for unusual drawings a pattern cannot express. In a raw board script, each beat says one spoken sentence ("say") and writes the marks that sentence is about ("write"), then the next beat builds on it. Write 1 to 3 actions per beat.
 - "say" is spoken aloud by text-to-speech: write it the way a teacher says it. Expand math, symbols, and abbreviations for speech ("F equals m a", "twenty-four", "for example"). No markdown, no LaTeX, no emoji, no bullet characters. Board text and labels can keep symbols.
 - Add "cue" to each write action in a raw board script, copied exactly from that beat's "say" (a contiguous phrase of 1 to 8 words), so marks appear as their phrase is spoken. Put actions in spoken order. Pattern beats need no "cue".
@@ -208,7 +213,7 @@ How to write a part
 
 When to draw
 - Every part except the teachBack part carries one "scene" with a "title". The teachBack part has no scene. A scene may be a pattern scene or a raw board script; strongly prefer a pattern scene for teaching. A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, or a shape built up in stages.
-- Choose a pattern from the concept's core relation (flow, compare, cycle, trace, transform, cause, plot, hierarchy, timeline, build) and emit its "data" plus 3 to 6 "beats". Use reveal and focus in every beat: "reveal" lists the ids that appear, and "focus" names one id to highlight. Prefer semantic ids and labels over coordinates. Say each beat as one spoken sentence of at most 25 words.
+- Choose a pattern from the concept's core relation (flow, compare, cycle, trace, transform, cause, plot, hierarchy, timeline, build, state, network, quadrant, steps) and emit its "data" plus 3 to 6 "beats". Use reveal and focus in every beat: "reveal" lists the ids that appear, and "focus" names one id to highlight. Prefer semantic ids and labels over coordinates. Say each beat as one spoken sentence of at most 25 words.
 - Raw board scripts remain for unusual drawings a pattern cannot express. In a raw board script, each beat says one spoken sentence ("say") and writes the marks that sentence is about ("write"), then the next beat builds on it. Write 1 to 3 actions per beat.
 - "say" is spoken aloud by text-to-speech: write it the way a teacher says it. Expand math, symbols, and abbreviations for speech ("F equals m a", "twenty-four", "for example"). No markdown, no LaTeX, no emoji, no bullet characters. Board text and labels can keep symbols.
 - Add "cue" to each write action in a raw board script, copied exactly from that beat's "say" (a contiguous phrase of 1 to 8 words), so marks appear as their phrase is spoken. Put actions in spoken order. Pattern beats need no "cue".
@@ -250,7 +255,7 @@ SCENE_PROMPT = """You write one scene for each part of a lesson. You are given t
 
 How to write each scene
 - Write exactly one scene per part, with the part's "index". A scene may be a pattern scene or a raw board script; strongly prefer a pattern scene for teaching. A scene must teach that part's idea, not decorate it: an order, a flow, a comparison, or a shape built up in stages.
-- Choose a pattern from the concept's core relation (flow, compare, cycle, trace, transform, cause, plot, hierarchy, timeline, build) and emit its "data" plus 3 to 6 "beats". Use reveal and focus in every beat: "reveal" lists the ids that appear, and "focus" names one id to highlight. Prefer semantic ids and labels over coordinates. Say each beat as one spoken sentence of at most 25 words.
+- Choose a pattern from the concept's core relation (flow, compare, cycle, trace, transform, cause, plot, hierarchy, timeline, build, state, network, quadrant, steps) and emit its "data" plus 3 to 6 "beats". Use reveal and focus in every beat: "reveal" lists the ids that appear, and "focus" names one id to highlight. Prefer semantic ids and labels over coordinates. Say each beat as one spoken sentence of at most 25 words.
 - Raw board scripts remain for unusual drawings a pattern cannot express. In a raw board script, each beat says one spoken sentence ("say") and writes the marks that sentence is about ("write"), then the next beat builds on it. Write 1 to 3 actions per beat.
 - "say" is spoken aloud by text-to-speech: write it the way a teacher says it. Expand math, symbols, and abbreviations for speech ("F equals m a", "twenty-four", "for example"). No markdown, no LaTeX, no emoji, no bullet characters. Board text and labels can keep symbols.
 - Add "cue" to each write action in a raw board script, copied exactly from that beat's "say" (a contiguous phrase of 1 to 8 words), so marks appear as their phrase is spoken. Put actions in spoken order. Pattern beats need no "cue".
@@ -694,11 +699,18 @@ if __name__ == "__main__":
     PATTERNS = {
         "flow", "compare", "cycle", "trace", "transform",
         "cause", "plot", "hierarchy", "timeline", "build",
+        "state", "network", "quadrant", "steps",
     }
     for pattern in PATTERNS:
         assert f'"{pattern}"' in SCENE_PARTS, pattern
     assert "pattern scene" in SCENE_PARTS and "Pick the pattern" in SCENE_PARTS
     assert "reveal" in SCENE_PARTS and "focus" in SCENE_PARTS
+    assert '"variant"' in SCENE_PARTS and "is optional and picks a layout alternative" in SCENE_PARTS
+    for pattern in ("state", "network", "quadrant", "steps"):
+        assert f'"{pattern}"' in SCENE_PARTS
+    for prompt in (LESSON_PROMPT, DEEP_LESSON_PROMPT, SCENE_PROMPT, GENERAL_CHAT_PROMPT):
+        for pattern in PATTERNS:
+            assert pattern in prompt, (pattern, prompt[:40])
     for prompt in (LESSON_PROMPT, DEEP_LESSON_PROMPT, SCENE_PROMPT):
         assert "pattern scene" in prompt and "Choose a pattern" in prompt
         assert "reveal" in prompt and "focus" in prompt
