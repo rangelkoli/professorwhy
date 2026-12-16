@@ -494,3 +494,106 @@ test("network hub chords place labels apart", () => {
     }
   }
 });
+
+test("adjacent ring edge labels stay clear of node boxes", () => {
+  const cases = [
+    compilePattern({
+      title: "State5",
+      pattern: "state",
+      data: {
+        states: Array.from({ length: 5 }, (_, i) => ({ id: `s${i}`, label: `S${i}` })),
+        transitions: Array.from({ length: 5 }, (_, i) => ({
+          id: `t${i}`,
+          from: `s${i}`,
+          to: `s${(i + 1) % 5}`,
+          label: "requests",
+        })),
+      },
+      beats: [{ say: "All.", reveal: ["s0", "s1", "s2", "s3", "s4", "t0", "t1", "t2", "t3", "t4"] }],
+    }),
+    compilePattern({
+      title: "Net5",
+      pattern: "network",
+      data: {
+        nodes: Array.from({ length: 5 }, (_, i) => ({ id: `n${i}`, label: `N${i}` })),
+        edges: Array.from({ length: 5 }, (_, i) => ({
+          id: `e${i}`,
+          from: `n${i}`,
+          to: `n${(i + 1) % 5}`,
+          label: "requests",
+        })),
+      },
+      beats: [{ say: "All.", reveal: ["n0", "n1", "n2", "n3", "n4", "e0", "e1", "e2", "e3", "e4"] }],
+    }),
+    compilePattern({
+      title: "Net7",
+      pattern: "network",
+      data: {
+        nodes: Array.from({ length: 7 }, (_, i) => ({ id: `n${i}`, label: `N${i}` })),
+        edges: Array.from({ length: 7 }, (_, i) => ({
+          id: `e${i}`,
+          from: `n${i}`,
+          to: `n${(i + 1) % 7}`,
+          label: "go",
+        })),
+      },
+      beats: [{ say: "All.", reveal: ["n0", "n1", "n2", "n3", "n4", "n5", "n6", "e0", "e1", "e2", "e3", "e4", "e5", "e6"] }],
+    }),
+  ];
+  for (const compiled of cases) {
+    const actions = actionsOf(compiled);
+    const boxes = actions.filter((a) => a.op === "box");
+    const labels = actions.filter((a) => a.op === "arrow" && a.label && a.labelAt);
+    for (const label of labels) {
+      const w = label.label.length * 11 * 0.58;
+      const h = 11;
+      const rect = {
+        x: label.labelAt[0] - w / 2,
+        y: label.labelAt[1] - h / 2,
+        w,
+        h,
+      };
+      for (const box of boxes) {
+        assert.equal(boxesOverlap(rect, box), false, `${compiled.title}: label ${label.label} overlaps ${box.id}`);
+      }
+    }
+  }
+});
+
+test("quadrant items nudge apart and focus-only beats reveal their focus", () => {
+  const quadrant = compilePattern({
+    title: "Q",
+    pattern: "quadrant",
+    data: {
+      xLabel: "X",
+      yLabel: "Y",
+      items: [
+        { id: "a", label: "A", x: 20, y: 80 },
+        { id: "b", label: "B", x: 30, y: 70 },
+      ],
+    },
+    beats: [{ say: "Both.", reveal: ["a", "b"] }],
+  });
+  const boxes = actionsOf(quadrant).filter((a) => a.op === "box");
+  assert.equal(boxesOverlap(boxes[0], boxes[1]), false);
+
+  const focusOnly = compilePattern({
+    title: "Focus ahead",
+    pattern: "flow",
+    data: { items: [{ id: "a", label: "A" }, { id: "b", label: "B" }, { id: "c", label: "C" }] },
+    beats: [{ say: "Start with C.", focus: ["c"] }, { say: "Then the rest.", reveal: ["a", "b"] }],
+  });
+  const first = focusOnly.beats[0];
+  assert.ok(first.write.some((a) => a.op === "box" && a.id === "c"));
+  assert.deepEqual(first.focus, ["c"]);
+
+  const trace = compilePattern({
+    title: "Pointer first",
+    pattern: "trace",
+    data: { items: [{ id: "a", label: "1" }, { id: "b", label: "2" }] },
+    beats: [{ say: "Start here.", focus: ["pointer"] }, { say: "Next.", reveal: ["b"], focus: ["b"] }],
+  });
+  const traceFirst = trace.beats[0];
+  assert.ok(traceFirst.write.some((a) => a.op === "circle" && a.id === "pointer"));
+  assert.ok(traceFirst.write.some((a) => a.op === "box" && a.id === "a"));
+});

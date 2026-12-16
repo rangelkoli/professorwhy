@@ -34,6 +34,35 @@ const isShortId = (value: unknown): value is string =>
 const isCue = (value: unknown) =>
   value === undefined || (typeof value === "string" && value.trim().length > 0 && value.length <= 80);
 
+const clipLabel = (value: unknown) =>
+  typeof value === "string" ? value.trim().slice(0, 24) : value;
+const clipNote = (value: unknown) =>
+  typeof value === "string" ? value.trim().slice(0, 40) : value;
+const coerceNum = (value: unknown) => {
+  if (typeof value !== "string" || value.trim() === "") return value;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : value;
+};
+const cleanPatternData = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(cleanPatternData);
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (key === "label" || key === "title" || key === "pointerLabel" || key === "yLabel" || key === "thresholdLabel" || key === "xLabel") {
+      out[key] = clipLabel(item);
+    } else if (key === "note") {
+      out[key] = clipNote(item);
+    } else if (key === "quadrants" && Array.isArray(item)) {
+      out[key] = item.map(clipLabel);
+    } else if (key === "x" || key === "y" || key === "value" || key === "threshold") {
+      out[key] = coerceNum(item);
+    } else {
+      out[key] = cleanPatternData(item);
+    }
+  }
+  return out;
+};
+
 const stripAudio = (scene: Record<string, unknown>) => {
   if (!Array.isArray(scene.beats)) return scene;
   return {
@@ -158,7 +187,18 @@ export function parseSceneCode(code: string): Scene | null {
         const b = beat as { say?: unknown };
         return typeof b.say === "string" && b.say.trim().length > 0;
       });
-      const cleaned = stripAudio(parsed as Record<string, unknown>);
+      const stripped = stripAudio(parsed as Record<string, unknown>);
+      const cleaned = {
+        ...stripped,
+        data: cleanPatternData(stripped.data),
+        beats: Array.isArray(stripped.beats)
+          ? stripped.beats.map((beat) =>
+              beat && typeof beat === "object" && "hold" in beat
+                ? { ...(beat as Record<string, unknown>), hold: coerceNum((beat as Record<string, unknown>).hold) }
+                : beat,
+            )
+          : stripped.beats,
+      };
       if (!valid || validatePatternScene(cleaned) !== null) return null;
       try {
         compilePattern(cleaned as unknown as PatternScene);
@@ -192,6 +232,9 @@ export function parseSceneCode(code: string): Scene | null {
             } else if (target.op === "icon") {
               const half = (target.size ?? 28) / 2;
               ok = x - half >= 0 && x + half <= BOARD_W && y - half >= 0 && y + half <= BOARD_H;
+            } else if (target.op === "text") {
+              const width = target.text.length * 16 * 0.58;
+              ok = x >= 0 && x + width <= BOARD_W && y >= 0 && y + 16 <= BOARD_H;
             }
             if (!ok) return null;
             continue;

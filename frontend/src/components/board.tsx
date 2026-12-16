@@ -698,7 +698,7 @@ function Player({
       }
       return;
     }
-    if (frameRef.current === null) {
+    if (frameRef.current === null && beatStartRef.current !== null) {
       const writeDuration = audioDurationsRef.current[beatIndexRef.current] ?? beatWriteMs(beat);
       startLoop(writeDuration, beatHoldMs(beat), genRef.current);
     }

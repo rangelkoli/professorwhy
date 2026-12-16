@@ -174,3 +174,21 @@ test("parseSceneCode strips audio and rejects unsafe raw action fields", () => {
   };
   assert.equal(parseSceneCode(JSON.stringify(badBend)), null);
 });
+
+test("parseSceneCode clips long pattern labels and coerces numeric strings", () => {
+  const scene = {
+    title: "Clip",
+    pattern: "quadrant",
+    data: {
+      xLabel: "Speed",
+      yLabel: "Cost",
+      items: [{ id: "a", label: "Authoritative name server", x: "50", y: "50" }],
+    },
+    beats: [{ say: "One.", reveal: ["a"], hold: "1" }],
+  };
+  const parsed = parseSceneCode(JSON.stringify(scene));
+  assert.ok(parsed);
+  assert.equal(parsed.data.items[0].label.length, 24);
+  assert.equal(parsed.data.items[0].x, 50);
+  assert.equal(parsed.beats[0].hold, 1);
+});

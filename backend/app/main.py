@@ -1084,7 +1084,8 @@ class PatternScene(BaseModel):
     def shape_data(cls, value):
         if not isinstance(value, dict):
             return value
-        expected = PATTERN_DATA.get(value.get("pattern"))
+        pattern = value.get("pattern")
+        expected = PATTERN_DATA.get(pattern) if isinstance(pattern, str) else None
         data = value.get("data")
         if expected is not None and data is not None and not isinstance(data, expected):
             raw = data.model_dump() if isinstance(data, BaseModel) else data
@@ -1192,7 +1193,8 @@ class Scene(BaseModel):
                                 and y + half <= BOARD_H
                             )
                         else:
-                            ok = 0 <= x <= BOARD_W and 0 <= y <= BOARD_H
+                            width = len(target.text) * 16 * 0.58
+                            ok = x >= 0 and x + width <= BOARD_W and y >= 0 and y + 16 <= BOARD_H
                         if not ok:
                             raise ValueError(f"move target {action.target!r} runs off the board")
                         continue

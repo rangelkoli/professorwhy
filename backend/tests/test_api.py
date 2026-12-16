@@ -4716,15 +4716,15 @@ def test_pattern_labels_notes_and_icons_are_bounded():
         "flow",
         {"items": [{"id": "a", "label": "x" * 29}, {"id": "b", "label": "B"}]},
     )
-    with pytest.raises(ValueError):
-        main.usable_lesson(drawn(long_label), "standard")
+    stored = main.usable_lesson(drawn(long_label), "standard").stored()
+    assert len(stored["parts"][0]["scene"]["data"]["items"][0]["label"]) == 24
 
     long_note = pattern_scene(
         "flow",
         {"items": [{"id": "a", "label": "A", "note": "n" * 49}, {"id": "b", "label": "B"}]},
     )
-    with pytest.raises(ValueError):
-        main.usable_lesson(drawn(long_note), "standard")
+    stored = main.usable_lesson(drawn(long_note), "standard").stored()
+    assert len(stored["parts"][0]["scene"]["data"]["items"][0]["note"]) == 40
 
     edge_icon = beat({"say": "x", "write": [{"op": "icon", "name": "database", "at": [0, 0], "size": 64}]})
     with pytest.raises(ValueError):

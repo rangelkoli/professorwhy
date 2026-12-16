@@ -59,7 +59,7 @@ const curveLabelAt = (from: Point, to: Point, bend: number): Point => {
 };
 
 const straightLabelAt = (from: Point, to: Point, amount: number): Point => {
-  const t = 0.62;
+  const t = 0.5;
   const p: Point = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
   const dx = to[0] - from[0];
   const dy = to[1] - from[1];
@@ -869,6 +869,7 @@ const state: LayoutFn = (raw) => {
       );
       const curved = hasReverse || (n > 2 && n <= 4);
       const bend = hasReverse ? 24 : undefined;
+      const arrowLen = Math.hypot(ends.to[0] - ends.from[0], ends.to[1] - ends.from[1]);
       actions.push({
         op: "arrow",
         from: ends.from,
@@ -878,11 +879,11 @@ const state: LayoutFn = (raw) => {
         ...(bend !== undefined ? { bend } : {}),
         ...(transition.label
           ? {
-              label: fitLabel(transition.label, 110, 11),
+              label: fitLabel(transition.label, curved ? 110 : Math.max(14, arrowLen - 8), 11),
               ...(curved
                 ? { labelAt: curveLabelAt(ends.from, ends.to, bend ?? 32) }
                 : n >= 4
-                  ? { labelAt: straightLabelAt(ends.from, ends.to, 14) }
+                  ? { labelAt: straightLabelAt(ends.from, ends.to, 8) }
                   : {}),
             }
           : {}),
@@ -948,6 +949,7 @@ const network: LayoutFn = (raw) => {
       bend = toward >= 0 ? 32 : -32;
     }
     const curved = distance > 1 || reverse;
+    const arrowLen = Math.hypot(ends.to[0] - ends.from[0], ends.to[1] - ends.from[1]);
     entries.push({
       id: link.id,
       actions: [
@@ -960,11 +962,11 @@ const network: LayoutFn = (raw) => {
           ...(bend !== undefined ? { bend } : {}),
           ...(link.label
             ? {
-                label: fitLabel(link.label, 90, 11),
+                label: fitLabel(link.label, curved ? 90 : Math.max(14, arrowLen - 8), 11),
                 ...(curved
                   ? { labelAt: curveLabelAt(ends.from, ends.to, bend ?? 32) }
-                  : n >= 5
-                    ? { labelAt: straightLabelAt(ends.from, ends.to, 14) }
+                  : n >= 4
+                    ? { labelAt: straightLabelAt(ends.from, ends.to, 8) }
                     : {}),
               }
             : {}),
@@ -1003,12 +1005,35 @@ const quadrant: LayoutFn = (raw) => {
   }
   const entries: Entry[] = [{ id: "axes", actions: axes }];
   const order = ["axes"];
+  const boxW = items.length >= 4 ? 84 : 100;
+  const boxH = items.length >= 4 ? 30 : 36;
+  const placed: { x: number; y: number; w: number; h: number }[] = [];
+  const hits = (x: number, y: number) =>
+    placed.some((r) => x < r.x + r.w + 2 && x + boxW + 2 > r.x && y < r.y + r.h + 2 && y + boxH + 2 > r.y);
+  const clampX = (x: number) => Math.max(26, Math.min(494 - boxW, x));
+  const clampY = (y: number) => Math.max(26, Math.min(334 - boxH, y));
+  const nudges: [number, number][] = [[0, 0]];
+  for (let k = 1; k <= 6; k++) {
+    nudges.push([0, -k * (boxH + 4)], [0, k * (boxH + 4)], [-k * (boxW + 4), 0], [k * (boxW + 4), 0]);
+  }
   items.forEach((item, i) => {
     const px = 96 + (Math.max(0, Math.min(100, item.x)) / 100) * 328;
     const py = 291 - (Math.max(0, Math.min(100, item.y)) / 100) * 222;
+    const baseX = clampX(px - boxW / 2);
+    const baseY = clampY(py - boxH / 2);
+    let chosen: Point = [baseX, baseY];
+    for (const [dx, dy] of nudges) {
+      const cx = clampX(baseX + dx);
+      const cy = clampY(baseY + dy);
+      if (!hits(cx, cy)) {
+        chosen = [cx, cy];
+        break;
+      }
+    }
+    placed.push({ x: chosen[0], y: chosen[1], w: boxW, h: boxH });
     entries.push({
       id: item.id,
-      actions: itemMark(item, [px - 50, py - 18], 100, 36, ((i % 5) + 1) as Tone),
+      actions: itemMark(item, chosen, boxW, boxH, ((i % 5) + 1) as Tone),
     });
     order.push(item.id);
   });
@@ -1097,12 +1122,23 @@ export function compilePattern(scene: PatternScene): BoardScene {
     const requested = patternBeat.reveal ?? [];
     let reveal = [...new Set(requested)].filter((id) => byId.has(id) && !revealed.has(id));
     const focusRequested = patternBeat.focus ?? [];
-    const hasShownFocus = focusRequested.some((id) => revealed.has(id) || id === "pointer");
-    if (!requested.length && (!focusRequested.length || !hasShownFocus)) {
-      const next = layout.order.find(
-        (id) => !revealed.has(id) && !(scene.pattern === "trace" && id === "pointer"),
-      );
-      if (next) reveal = [next];
+    const hasShownFocus = focusRequested.some(
+      (id) => revealed.has(id) || (id === "pointer:label" && revealed.has("pointer")),
+    );
+    if (!requested.length) {
+      const hiddenFocus = focusRequested.filter((id) => byId.has(id) && !revealed.has(id));
+      if (hiddenFocus.length) {
+        reveal = hiddenFocus;
+        if (scene.pattern === "trace" && hiddenFocus.includes("pointer")) {
+          const firstCell = layout.order.find((id) => id !== "pointer" && !revealed.has(id));
+          if (firstCell) reveal = [firstCell, ...reveal];
+        }
+      } else if (!focusRequested.length || !hasShownFocus) {
+        const next = layout.order.find(
+          (id) => !revealed.has(id) && !(scene.pattern === "trace" && id === "pointer"),
+        );
+        if (next) reveal = [next];
+      }
     }
     for (const id of reveal) {
       write.push(...(byId.get(id) ?? []));
