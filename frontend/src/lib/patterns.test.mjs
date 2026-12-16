@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { BOARD_H, BOARD_W } from "./board.ts";
-import { PATTERN_SCENES } from "./pattern-fixtures.ts";
+import { PATTERN_SCENES, VARIANT_SCENES } from "./pattern-fixtures.ts";
 import { compilePattern } from "./patterns.ts";
 import { isPatternScene, PATTERN_NAMES } from "./scene.ts";
 
@@ -89,6 +89,21 @@ test("a beat with no reveal picks the next unrevealed entry and the last beat co
   const ids = compiled.beats[0].write.map((a) => a.id);
   assert.ok(ids.includes("a"));
   assert.ok(ids.includes("b"));
+});
+
+test("every variant compiles within board bounds and differs from its default layout", () => {
+  for (const scene of VARIANT_SCENES) {
+    const compiled = compilePattern(scene);
+    const base = compilePattern({ ...scene, variant: undefined });
+    assert.ok(compiled.beats.length >= 2, `${scene.pattern} ${scene.variant}`);
+    for (const b of compiled.beats) {
+      for (const action of b.write) {
+        assert.ok(inBounds(action), `${scene.pattern} ${scene.variant}: ${action.op} out of bounds: ${JSON.stringify(action)}`);
+      }
+    }
+    const signature = (s) => JSON.stringify(s.beats.map((b) => b.write));
+    assert.notEqual(signature(compiled), signature(base), `${scene.pattern} ${scene.variant} should change layout`);
+  }
 });
 
 test("isPatternScene separates pattern scenes from raw board scenes", () => {

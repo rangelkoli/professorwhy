@@ -2,7 +2,7 @@
 
 import { BoardPlayer } from "@/components/board";
 import { SceneView } from "@/components/scene";
-import { PATTERN_SCENES } from "@/lib/pattern-fixtures";
+import { PATTERN_SCENES, VARIANT_SCENES } from "@/lib/pattern-fixtures";
 import { PATTERN_NAMES, type BoardScene, type LayoutScene } from "@/lib/scene";
 
 const boardScene: BoardScene = {
@@ -296,6 +296,19 @@ export default function ScenesQa() {
                 {name} · {PATTERN_SCENES[name].title}
               </figcaption>
               <BoardPlayer scene={PATTERN_SCENES[name]} preview />
+            </figure>
+          ))}
+        </div>
+      </section>
+      <section>
+        <h2 className="mb-3 text-sm font-medium text-muted-foreground">Pattern variants</h2>
+        <div className="grid gap-6 sm:grid-cols-2">
+          {VARIANT_SCENES.map((scene) => (
+            <figure key={`${scene.pattern}-${scene.variant}`} className="rounded-2xl border border-border bg-card p-4">
+              <figcaption className="mb-2 text-xs text-muted-foreground">
+                {scene.pattern} · {scene.variant} · {scene.title}
+              </figcaption>
+              <BoardPlayer scene={scene} preview />
             </figure>
           ))}
         </div>

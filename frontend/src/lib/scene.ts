@@ -172,7 +172,11 @@ export type PatternName =
   | "plot"
   | "hierarchy"
   | "timeline"
-  | "build";
+  | "build"
+  | "state"
+  | "network"
+  | "quadrant"
+  | "steps";
 
 export const PATTERN_NAMES: PatternName[] = [
   "flow",
@@ -185,7 +189,33 @@ export const PATTERN_NAMES: PatternName[] = [
   "hierarchy",
   "timeline",
   "build",
+  "state",
+  "network",
+  "quadrant",
+  "steps",
 ];
+
+export type PatternVariant =
+  | "horizontal"
+  | "vertical"
+  | "snake"
+  | "split"
+  | "table"
+  | "ring"
+  | "loop"
+  | "array"
+  | "stack"
+  | "matrix"
+  | "side"
+  | "stacked"
+  | "chain"
+  | "fan"
+  | "bars"
+  | "line"
+  | "horizontalBars"
+  | "tree"
+  | "columns"
+  | "pyramid";
 
 export type PatternItem = {
   id: string;
@@ -198,6 +228,15 @@ export type PatternItem = {
 export type PatternTreeItem = PatternItem & { children?: PatternTreeItem[] };
 
 export type PatternSide = { title?: string; items: PatternItem[] };
+
+export type PatternTransition = {
+  id: string;
+  from: string;
+  to: string;
+  label?: string;
+};
+
+export type QuadrantItem = PatternItem & { x: number; y: number };
 
 export type PatternData =
   | { items: PatternItem[] }
@@ -214,7 +253,16 @@ export type PatternData =
     }
   | { root: PatternTreeItem }
   | { events: PatternItem[] }
-  | { layers: PatternItem[] };
+  | { layers: PatternItem[] }
+  | { states: PatternItem[]; transitions: PatternTransition[] }
+  | { nodes: PatternItem[]; edges: PatternTransition[] }
+  | {
+      xLabel: string;
+      yLabel: string;
+      items: QuadrantItem[];
+      quadrants?: [string, string, string, string];
+    }
+  | { steps: PatternItem[] };
 
 export type PatternBeat = {
   say: string;
@@ -227,6 +275,7 @@ export type PatternBeat = {
 export type PatternScene = {
   title: string;
   pattern: PatternName;
+  variant?: PatternVariant;
   data: PatternData;
   beats: PatternBeat[];
 };
