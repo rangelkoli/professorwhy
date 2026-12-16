@@ -3,12 +3,13 @@
 import { useAuth } from "@clerk/nextjs";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { LessonView, type Ask, type AskContext, type Selection } from "@/components/lesson";
+import { LessonView, type Ask, type AskContext, type AskTurn, type Selection } from "@/components/lesson";
 import { ProjectChat } from "@/components/project-chat";
 import { ReviewSession } from "@/components/review-session";
 import {
   askLessonStream,
   loadReviewQueue,
+  nextAskTarget,
   type Lesson,
   type LessonTopic,
   type ReviewTopic,
@@ -39,13 +40,14 @@ export function LessonStage({
   const { getToken } = useAuth();
   const [selection, setSelection] = useState<Selection | null>(null);
   const [asks, setAsks] = useState<Ask[]>([]);
+  const asksRef = useRef<Ask[]>([]);
+  const nextThread = useRef(0);
   // Latched at mount: a refresh mid-lesson must not swap the lesson for a warm-up.
   const [checkReviews] = useState(reviewDue);
   const [warmup, setWarmup] = useState<ReviewTopic | "checking" | null>(
     checkReviews ? "checking" : null,
   );
   const [warmupDone, setWarmupDone] = useState(false);
-  const next = useRef(0);
   const section = useRef(0);
   const context = useRef<AskContext>({ card: "instruction" });
   const running = useRef(new Set<AbortController>());
@@ -96,12 +98,33 @@ export function LessonStage({
     };
   }, []);
 
+  const applyAsks = useCallback((change: (prev: Ask[]) => Ask[]) => {
+    asksRef.current = change(asksRef.current);
+    setAsks(asksRef.current);
+  }, []);
+
+  const updateTurn = useCallback(
+    (threadId: number, index: number, change: (turn: AskTurn) => AskTurn) =>
+      applyAsks((prev) =>
+        prev.map((thread) =>
+          thread.id === threadId
+            ? { ...thread, turns: thread.turns.map((turn, i) => (i === index ? change(turn) : turn)) }
+            : thread,
+        ),
+      ),
+    [applyAsks],
+  );
+
   const stream = useCallback(
-    async (item: Ask) => {
+    async (threadId: number, index: number, item: AskTurn) => {
       const controller = new AbortController();
       running.current.add(controller);
-      const update = (change: (ask: Ask) => Ask) =>
-        setAsks((prev) => prev.map((ask) => (ask.id === item.id ? change(ask) : ask)));
+      const thread = asksRef.current.find((ask) => ask.id === threadId);
+      const history = (thread?.turns ?? [])
+        .slice(0, index)
+        .filter((turn) => turn.done && !turn.error && turn.answer)
+        .slice(-10)
+        .map(({ question, answer }) => ({ question, answer }));
 
       try {
         const token = await getToken();
@@ -114,19 +137,20 @@ export function LessonStage({
             question: item.question,
             card: item.card,
             explain: item.explain,
-            section: item.section,
+            section: thread?.section ?? section.current,
             prose: item.prose,
+            history,
           },
           {
-            onDelta: (text) => update((ask) => ({ ...ask, answer: ask.answer + text })),
-            onDone: () => update((ask) => ({ ...ask, done: true })),
-            onError: (message) => update((ask) => ({ ...ask, done: true, error: message })),
+            onDelta: (text) => updateTurn(threadId, index, (turn) => ({ ...turn, answer: turn.answer + text })),
+            onDone: () => updateTurn(threadId, index, (turn) => ({ ...turn, done: true })),
+            onError: (message) => updateTurn(threadId, index, (turn) => ({ ...turn, done: true, error: message })),
           },
           controller.signal,
         );
       } catch (error) {
-        update((ask) => ({
-          ...ask,
+        updateTurn(threadId, index, (turn) => ({
+          ...turn,
           done: true,
           error: error instanceof Error ? error.message : "Request failed",
         }));
@@ -134,35 +158,60 @@ export function LessonStage({
         running.current.delete(controller);
       }
     },
-    [getToken, projectId, topicId],
+    [getToken, projectId, topicId, updateTurn],
+  );
+
+  const newTurn = useCallback(
+    (question: string, prose?: string): AskTurn => ({
+      question,
+      answer: "",
+      done: false,
+      card: context.current.card,
+      explain: false,
+      prose: prose ?? context.current.prose,
+    }),
+    [],
   );
 
   const ask = useCallback(
     (question: string) => {
-      const id = ++next.current;
-      const item: Ask = {
-        id,
-        question,
-        answer: "",
-        done: false,
-        section: section.current,
-        card: context.current.card,
-        explain: false,
-        prose: context.current.prose,
-      };
-      setAsks((prev) => [...prev, item]);
-      void stream(item);
+      const activeSelection = selection;
+      const activeSection = section.current;
+      const turn = newTurn(question, activeSelection?.part ?? context.current.prose);
+      const target = nextAskTarget(asksRef.current, activeSection, Boolean(activeSelection));
+      const threadId = target?.threadId ?? ++nextThread.current;
+      const index = target?.index ?? 0;
+      applyAsks((prev) =>
+        target
+          ? prev.map((thread) =>
+              thread.id === target.threadId ? { ...thread, turns: [...thread.turns, turn] } : thread,
+            )
+          : [...prev, { id: threadId, section: activeSection, turns: [turn] }],
+      );
+      void stream(threadId, index, turn);
     },
-    [stream],
+    [selection, newTurn, applyAsks, stream],
   );
 
   const explain = useCallback(
     (target: Ask) => {
-      const item: Ask = { ...target, answer: "", done: false, error: undefined, explain: true };
-      setAsks((prev) => prev.map((ask) => (ask.id === target.id ? item : ask)));
-      void stream(item);
+      const last = target.turns[target.turns.length - 1];
+      if (!last?.done || last.error) return;
+      const turn: AskTurn = {
+        question: last.question,
+        answer: "",
+        done: false,
+        card: last.card,
+        explain: true,
+        prose: last.prose,
+      };
+      const index = target.turns.length;
+      applyAsks((prev) =>
+        prev.map((thread) => (thread.id === target.id ? { ...thread, turns: [...thread.turns, turn] } : thread)),
+      );
+      void stream(target.id, index, turn);
     },
-    [stream],
+    [applyAsks, stream],
   );
 
   if (!warmupDone && warmup === "checking") {
@@ -208,7 +257,11 @@ export function LessonStage({
         onContextChange={onContextChange}
         asks={asks}
       />
-      <ProjectChat onAsk={ask} askingAbout={selection?.part ?? null} />
+      <ProjectChat
+        onAsk={ask}
+        askingAbout={selection?.part ?? null}
+        busy={asks.some((thread) => thread.turns.some((turn) => !turn.done))}
+      />
     </>
   );
 }

@@ -73,17 +73,22 @@ type State =
 /** What the learner picked to ask about: the words, and the line they came from. */
 export type Selection = { key: string; part: string; context?: string };
 
-/** One question asked on the board, and the answer as it arrives. */
-export type Ask = {
-  id: number;
+/** One question in a doubt thread, and the answer as it arrives. */
+export type AskTurn = {
   question: string;
   answer: string;
   done: boolean;
   error?: string;
-  section?: number;
   card?: AskCard;
   explain?: boolean;
   prose?: string;
+};
+
+/** One doubt thread on the board: a question and its follow-ups. */
+export type Ask = {
+  id: number;
+  section: number;
+  turns: AskTurn[];
 };
 
 /** What the ask endpoint needs to know about the card the learner is on. */
@@ -487,17 +492,27 @@ function PartBody({ part, index, current }: { part: LessonPart; index: number; c
 
 function AskCard({ ask }: { ask: Ask }) {
   const { onExplain } = useContext(StageContext);
+  const last = ask.turns[ask.turns.length - 1];
   const canExplain =
-    Boolean(onExplain) && ask.card !== undefined && ask.card !== "instruction" && ask.done && !ask.error && !ask.explain;
+    Boolean(onExplain) &&
+    last?.card !== undefined &&
+    last.card !== "instruction" &&
+    last.done &&
+    !last.error &&
+    !last.explain;
   return (
-    <article aria-busy={!ask.done}>
-      <h2 className="board-question marker-blue">{ask.question}</h2>
-      {ask.answer ? (
-        <p className="whitespace-pre-wrap text-pretty">{ask.answer}</p>
-      ) : ask.error ? null : (
-        <p className="board-waiting">Thinking…</p>
-      )}
-      {ask.error && <p className="board-note marker-red">{ask.error}</p>}
+    <article aria-busy={ask.turns.some((turn) => !turn.done)}>
+      {ask.turns.map((turn, index) => (
+        <div key={index} className={index > 0 ? "mt-6" : undefined}>
+          <h2 className="board-question marker-blue">{turn.question}</h2>
+          {turn.answer ? (
+            <p className="whitespace-pre-wrap text-pretty">{turn.answer}</p>
+          ) : turn.error ? null : (
+            <p className="board-waiting">Thinking…</p>
+          )}
+          {turn.error && <p className="board-note marker-red">{turn.error}</p>}
+        </div>
+      ))}
       {canExplain && (
         <Button variant="outline" size="sm" className="mt-4" onClick={() => onExplain?.(ask)}>
           Just explain it
@@ -1160,7 +1175,8 @@ export function LessonView({
     () => asks.filter((ask) => (ask.section ?? 0) === sectionIndex),
     [asks, sectionIndex],
   );
-  const asking = sectionAsks.length > 0 && !sectionAsks[sectionAsks.length - 1].done;
+  const lastSectionAsk = sectionAsks[sectionAsks.length - 1];
+  const asking = Boolean(lastSectionAsk?.turns.some((turn) => !turn.done));
   const section = sections[sectionIndex];
   const lastSection = sectionIndex === sections.length - 1;
   const nextSection = useMemo(() => {

@@ -546,6 +546,17 @@ export async function gradeTeachBack(
 
 export type AskCard = "instruction" | "check" | "teachBack";
 
+/** Where a new question lands: a picked part starts a new thread, otherwise this section's latest doubt. */
+export function nextAskTarget(
+  asks: { id: number; section: number; turns: unknown[] }[],
+  section: number,
+  picked: boolean,
+): { threadId: number; index: number } | null {
+  if (picked) return null;
+  const latest = [...asks].reverse().find((thread) => thread.section === section);
+  return latest ? { threadId: latest.id, index: latest.turns.length } : null;
+}
+
 export type AskBody = {
   project_id: string;
   topic_id: string;
@@ -554,6 +565,7 @@ export type AskBody = {
   explain?: boolean;
   section?: number;
   prose?: string;
+  history?: { question: string; answer: string }[];
 };
 
 /** Asks one question about a part of the lesson, reporting the answer as it is written. */

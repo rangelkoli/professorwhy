@@ -271,12 +271,12 @@ Reply shape. JSON only, no other text.
 {"scenes": [{"index": 0, "scene": {"title": "A cached answer", "pattern": "flow", "data": {"items": [{"id": "resolver", "label": "Resolver", "tone": 1}, {"id": "ttl", "label": "TTL", "tone": 3}, {"id": "expired", "label": "Expired", "tone": 5}]}, "beats": [{"say": "A resolver asks upstream.", "reveal": ["resolver"], "focus": ["resolver"]}, {"say": "The answer carries a lifetime.", "reveal": ["ttl"], "focus": ["ttl"], "hold": 0.4}, {"say": "When it ends, the answer is dropped.", "reveal": ["expired"], "focus": ["expired"]}]}}, {"index": 1, "scene": {"title": "...", "beats": [{"say": "First point.", "write": [{"op": "text", "text": "First", "at": [40, 60], "cue": "First point"}]}, {"say": "Second point.", "write": [{"op": "box", "at": [40, 120], "w": 120, "h": 48, "label": "Second", "cue": "Second point"}]}, {"say": "Third point.", "write": [{"op": "arrow", "from": [160, 144], "to": [260, 144], "cue": "Third"}, {"op": "text", "text": "Third", "at": [270, 132], "cue": "point"}]}]}}]}
 """ + "\n\n" + SCENE_PARTS
 
-ASK_PROMPT = """You are tutoring one learner who is reading a lesson. You are given the lesson's topic, its objective, the wrong picture it replaces, the part they are reading, the card they are on, and their question.
+ASK_PROMPT = """You are tutoring one learner who is reading a lesson. You are given the whole lesson text, the section they are on, the wrong picture it replaces, the part or card they are focused on, earlier turns of this doubt thread, and their new question.
 
 - Plain prose, two to four sentences. No headings, no lists, no markdown, no code fences unless the question is about code.
-- Stay with the part they are reading. Say when the lesson has not covered something rather than inventing detail.
-- Be concrete: an example or a reason, not a restatement of the lesson.
-- If the question is not about the lesson, answer it briefly and bring it back to the topic.
+- Answer from the lesson text. Be concrete: an example or a reason, not a restatement of the lesson.
+- If the lesson does not cover what they ask, begin with "Not covered in this lesson —" and then answer briefly in one or two sentences.
+- Earlier turns are context for follow-ups; do not repeat an answer already given.
 {card_rules}"""
 
 ASK_INSTRUCTION_RULE = "- Answer the question directly. End with one short question that checks whether the learner understood the answer."
@@ -594,7 +594,12 @@ def _ask_messages(
     question: str,
     card: str = "instruction",
     explain: bool = False,
+    lesson: str = "",
+    history: list[dict] | None = None,
 ) -> list[tuple[str, str]]:
+    system = _ask_prompt(card, explain)
+    if lesson:
+        system += "\n\nThe lesson:\n" + lesson
     lines = [f"Lesson: {topic_title}"]
     if objective:
         lines.append(f"Lesson objective: {objective}")
@@ -603,7 +608,12 @@ def _ask_messages(
     if part:
         lines.append(f"The part they are reading: {part}")
     lines.append(f"Their question: {question}")
-    return [("system", _ask_prompt(card, explain)), ("user", "\n".join(lines))]
+    messages = [("system", system)]
+    for turn in history or []:
+        messages.append(("user", turn["question"]))
+        messages.append(("assistant", turn["answer"]))
+    messages.append(("user", "\n".join(lines)))
+    return messages
 
 
 def _graph_messages(title: str, lesson: dict) -> list[tuple[str, str]]:
@@ -723,9 +733,13 @@ async def ask_turn_stream(
     question: str,
     card: str = "instruction",
     explain: bool = False,
+    lesson: str = "",
+    history: list[dict] | None = None,
 ):
-    """Answer a learner's question about one part of the lesson, one text piece at a time."""
-    messages = _ask_messages(topic_title, objective, misconception, part, question, card, explain)
+    """Answer a learner's doubt about a lesson, one text piece at a time."""
+    messages = _ask_messages(
+        topic_title, objective, misconception, part, question, card, explain, lesson, history
+    )
     async for chunk in _llm(SMALL_REPLY_TOKENS).astream(messages):
         yield _text(chunk.content)
 
@@ -941,6 +955,14 @@ if __name__ == "__main__":
     assert "teach-back card" in teach[0][1]
     explained = _ask_messages("Caching", "Explain a TTL.", "Trap.", "A TTL is a lifetime.", "Is A right?", card="check", explain=True)
     assert "Explain the idea directly" in explained[0][1]
+    assert "Not covered in this lesson" in asked[0][1]
+    with_lesson = _ask_messages(
+        "Caching", "", "", None, "And why?",
+        lesson="- A TTL is a lifetime.", history=[{"question": "Why?", "answer": "Because it expires."}],
+    )
+    assert "The lesson:\n- A TTL is a lifetime." in with_lesson[0][1]
+    assert with_lesson[1] == ("user", "Why?") and with_lesson[2] == ("assistant", "Because it expires.")
+    assert with_lesson[-1][0] == "user" and "And why?" in with_lesson[-1][1]
     sample = {
         "objective": "Explain a TTL.",
         "misconception": "A resolver keeps answers forever.",
