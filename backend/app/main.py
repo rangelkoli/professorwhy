@@ -145,6 +145,20 @@ class ProjectList(BaseModel):
     projects: list[Project]
 
 
+class NoteBody(BaseModel):
+    blocks: Annotated[list[dict], Field(max_length=2000)]
+
+    @model_validator(mode="after")
+    def within_size(self) -> Self:
+        if len(json.dumps(self.blocks)) > 1_000_000:
+            raise ValueError("note is too large")
+        return self
+
+
+class NoteOut(BaseModel):
+    blocks: list[dict]
+
+
 QUIZ_CAP, QUIZ_FLOOR = 8, 3
 
 
@@ -1113,6 +1127,35 @@ async def get_graph(
         raise HTTPException(status_code=404, detail="No lesson for this topic")
     response.headers["Cache-Control"] = "no-store"
     return graph
+
+
+@app.get("/api/projects/{project_id}/notes/{topic_id}")
+async def get_note(
+    project_id: int, topic_id: str, response: Response, user_id: str = Depends(chat_owner)
+) -> NoteOut:
+    topics = await db.topic_ids(user_id, project_id)
+    if topics is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    if topic_id not in topics:
+        raise HTTPException(status_code=404, detail="No such topic")
+    blocks = await db.read_note(user_id, project_id, topic_id)
+    response.headers["Cache-Control"] = "no-store"
+    return NoteOut(blocks=blocks or [])
+
+
+@app.put("/api/projects/{project_id}/notes/{topic_id}")
+async def put_note(
+    project_id: int, topic_id: str, req: NoteBody, user_id: str = Depends(chat_owner)
+) -> NoteOut:
+    topics = await db.topic_ids(user_id, project_id)
+    if topics is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    if topic_id not in topics:
+        raise HTTPException(status_code=404, detail="No such topic")
+    stored = await db.write_note(user_id, project_id, topic_id, req.blocks)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    return NoteOut(blocks=stored)
 
 
 PREFETCH_AHEAD = 2
