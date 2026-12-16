@@ -34,6 +34,8 @@ from pydantic import (
     AfterValidator,
     AwareDatetime,
     BaseModel,
+    BeforeValidator,
+    ConfigDict,
     Field,
     StringConstraints,
     TypeAdapter,
@@ -458,6 +460,12 @@ MAX_LEAVES, MAX_EDGES = 12, 16
 Num = Annotated[float, Field(allow_inf_nan=False)]
 Point = tuple[Num, Num]
 Tone = Literal[1, 2, 3, 4, 5, "muted"]
+IconName = Literal[
+    "database", "browser", "server", "clock", "lock", "key",
+    "cache", "cloud", "user", "file", "network", "gear",
+]
+ShortId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,32}$")]
+Cue = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 
 
 Time = Annotated[Num, Field(ge=0, le=30)]
@@ -662,26 +670,49 @@ BoardPoint = tuple[BoardX, BoardY]
 
 
 class BoardActionBase(BaseModel):
+    id: ShortId | None = None
     tone: Tone | None = None
-    cue: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None
+    cue: Cue | None = None
 
 
 class BoardText(BoardActionBase):
     op: Literal["text"]
     text: Title
     at: BoardPoint
+    small: bool | None = None
 
 
 class BoardStroke(BoardActionBase):
     op: Literal["stroke"]
     points: Annotated[list[BoardPoint], Field(min_length=2, max_length=24)]
     arrow: bool | None = None
+    label: Title | None = None
 
 
 class BoardArrow(BoardActionBase):
     op: Literal["arrow"]
     from_: Annotated[BoardPoint, Field(alias="from")]
     to: BoardPoint
+    curve: bool | None = None
+    bend: Annotated[Num, Field(ge=-64, le=64)] | None = None
+    label: Title | None = None
+    labelAt: BoardPoint | None = None
+
+
+def _clip_label(value):
+    return value.strip()[:24] if isinstance(value, str) else value
+
+
+def _clip_note(value):
+    return value.strip()[:40] if isinstance(value, str) else value
+
+
+ItemLabel = Annotated[
+    str, BeforeValidator(_clip_label), StringConstraints(strip_whitespace=True, min_length=1, max_length=24)
+]
+ItemNote = Annotated[
+    str, BeforeValidator(_clip_note), StringConstraints(strip_whitespace=True, min_length=1, max_length=40)
+]
 
 
 class BoardBox(BoardActionBase):
@@ -690,6 +721,8 @@ class BoardBox(BoardActionBase):
     w: Annotated[Num, Field(gt=0, le=BOARD_W)]
     h: Annotated[Num, Field(gt=0, le=BOARD_H)]
     label: Title | None = None
+    note: ItemNote | None = None
+    icon: IconName | None = None
 
     @model_validator(mode="after")
     def inside_board(self) -> Self:
@@ -716,12 +749,41 @@ class BoardCircle(BoardActionBase):
         return self
 
 
+class BoardIcon(BoardActionBase):
+    op: Literal["icon"]
+    name: IconName
+    at: BoardPoint
+    size: Annotated[Num, Field(ge=12, le=64)] | None = None
+    label: Title | None = None
+    note: ItemNote | None = None
+
+    @model_validator(mode="after")
+    def inside_board(self) -> Self:
+        half = (self.size or 28) / 2
+        if (
+            self.at[0] - half < 0
+            or self.at[0] + half > BOARD_W
+            or self.at[1] - half < 0
+            or self.at[1] + half > BOARD_H
+        ):
+            raise ValueError("icon runs off the board")
+        return self
+
+
+class BoardMove(BaseModel):
+    op: Literal["move"]
+    id: ShortId | None = None
+    cue: Cue | None = None
+    target: ShortId
+    to: BoardPoint
+
+
 class BoardClear(BaseModel):
     op: Literal["clear"]
 
 
 BoardAction = Annotated[
-    BoardText | BoardStroke | BoardArrow | BoardBox | BoardCircle | BoardClear,
+    BoardText | BoardStroke | BoardArrow | BoardBox | BoardCircle | BoardIcon | BoardMove | BoardClear,
     Field(discriminator="op"),
 ]
 
@@ -729,19 +791,422 @@ BoardAction = Annotated[
 class Beat(BaseModel):
     say: Sentence
     write: Annotated[list[BoardAction], Field(min_length=1, max_length=MAX_ACTIONS_PER_BEAT)]
+    focus: Annotated[list[ShortId], Field(max_length=8)] | None = None
+    hold: Annotated[Num, Field(ge=0, le=5)] | None = None
+
+
+PatternName = Literal[
+    "flow", "compare", "cycle", "trace", "transform",
+    "cause", "plot", "hierarchy", "timeline", "build",
+    "state", "network", "quadrant", "steps",
+]
+
+PatternVariant = Literal[
+    "horizontal", "vertical", "snake", "split", "table", "ring", "loop",
+    "array", "stack", "matrix", "side", "stacked", "chain", "fan",
+    "bars", "line", "horizontalBars", "tree", "columns", "pyramid",
+]
+
+PATTERN_VARIANTS: dict[str, set[str]] = {
+    "flow": {"horizontal", "vertical", "snake"},
+    "compare": {"split", "table"},
+    "cycle": {"ring", "loop"},
+    "trace": {"array", "stack", "matrix"},
+    "transform": {"side", "stacked"},
+    "cause": {"chain", "fan"},
+    "plot": {"bars", "line", "horizontalBars"},
+    "hierarchy": {"tree", "columns"},
+    "timeline": {"horizontal", "vertical"},
+    "build": {"stack", "pyramid"},
+}
+
+
+class PatternItem(BaseModel):
+    id: ShortId
+    label: ItemLabel
+    tone: Tone | None = None
+    note: ItemNote | None = None
+    icon: IconName | None = None
+
+
+MAX_TREE_DEPTH = 3
+MAX_TREE_NODES = 10
+
+
+class PatternTreeItem(PatternItem):
+    children: Annotated[list["PatternTreeItem"], Field(max_length=4)] | None = None
+
+
+PatternTreeItem.model_rebuild()
+
+
+class CompareSide(BaseModel):
+    title: ItemLabel
+    items: Annotated[list[PatternItem], Field(min_length=1, max_length=4)]
+
+
+class TransformSide(BaseModel):
+    title: ItemLabel | None = None
+    items: Annotated[list[PatternItem], Field(min_length=1, max_length=4)]
+
+
+class PlotValue(BaseModel):
+    label: ItemLabel
+    value: Annotated[Num, Field(ge=0)]
+
+
+class FlowData(BaseModel):
+    items: Annotated[list[PatternItem], Field(min_length=2, max_length=6)]
+
+
+class CompareData(BaseModel):
+    left: CompareSide
+    right: CompareSide
+
+
+class CycleData(BaseModel):
+    items: Annotated[list[PatternItem], Field(min_length=3, max_length=6)]
+
+
+class TraceData(BaseModel):
+    items: Annotated[list[PatternItem], Field(min_length=2, max_length=8)]
+    pointerLabel: ItemLabel | None = None
+
+
+class TransformData(BaseModel):
+    before: TransformSide
+    after: TransformSide
+    label: ItemLabel | None = None
+
+
+class CauseData(BaseModel):
+    trigger: PatternItem
+    mechanism: Annotated[list[PatternItem], Field(max_length=3)]
+    effect: PatternItem
+
+
+class PlotData(BaseModel):
+    kind: Literal["bars", "line"] | None = None
+    values: Annotated[list[PlotValue], Field(min_length=2, max_length=8)]
+    yLabel: ItemLabel | None = None
+    threshold: Annotated[Num, Field(ge=0)] | None = None
+    thresholdLabel: ItemLabel | None = None
+
+
+class HierarchyData(BaseModel):
+    root: PatternTreeItem
+
+
+class TimelineData(BaseModel):
+    events: Annotated[list[PatternItem], Field(min_length=2, max_length=6)]
+
+
+class BuildData(BaseModel):
+    layers: Annotated[list[PatternItem], Field(min_length=2, max_length=5)]
+
+
+class PatternTransition(BaseModel):
+    id: ShortId
+    from_: ShortId = Field(alias="from")
+    to: ShortId
+    label: ItemLabel | None = None
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class StateData(BaseModel):
+    states: Annotated[list[PatternItem], Field(min_length=2, max_length=5)]
+    transitions: Annotated[list[PatternTransition], Field(min_length=1, max_length=8)]
+
+
+class NetworkData(BaseModel):
+    nodes: Annotated[list[PatternItem], Field(min_length=2, max_length=7)]
+    edges: Annotated[list[PatternTransition], Field(min_length=1, max_length=10)]
+
+
+class QuadrantItem(BaseModel):
+    id: ShortId
+    label: ItemLabel
+    tone: Tone | None = None
+    note: ItemNote | None = None
+    icon: IconName | None = None
+    x: Annotated[float, Field(ge=0, le=100)]
+    y: Annotated[float, Field(ge=0, le=100)]
+
+
+class QuadrantData(BaseModel):
+    xLabel: ItemLabel
+    yLabel: ItemLabel
+    items: Annotated[list[QuadrantItem], Field(min_length=1, max_length=6)]
+    quadrants: list[ItemLabel] | None = None
+
+    @model_validator(mode="after")
+    def four_quadrants(self) -> Self:
+        if self.quadrants is not None and len(self.quadrants) != 4:
+            raise ValueError("quadrants needs exactly 4 entries")
+        return self
+
+
+class StepsData(BaseModel):
+    steps: Annotated[list[PatternItem], Field(min_length=2, max_length=5)]
+
+
+PatternData = (
+    FlowData | CompareData | CycleData | TraceData | TransformData
+    | CauseData | PlotData | HierarchyData | TimelineData | BuildData
+    | StateData | NetworkData | QuadrantData | StepsData
+)
+PATTERN_DATA: dict[str, type[BaseModel]] = {
+    "flow": FlowData,
+    "compare": CompareData,
+    "cycle": CycleData,
+    "trace": TraceData,
+    "transform": TransformData,
+    "cause": CauseData,
+    "plot": PlotData,
+    "hierarchy": HierarchyData,
+    "timeline": TimelineData,
+    "build": BuildData,
+    "state": StateData,
+    "network": NetworkData,
+    "quadrant": QuadrantData,
+    "steps": StepsData,
+}
+
+
+PatternRef = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^(?:[A-Za-z0-9_-]{1,32}|(?:left|right|before|after):title|transform:arrow|timeline:line)$"
+    ),
+]
+
+
+class PatternBeat(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    say: Sentence
+    reveal: Annotated[list[PatternRef], Field(max_length=12)] | None = None
+    focus: Annotated[list[PatternRef], Field(max_length=12)] | None = None
+    hold: Annotated[Num, Field(ge=0, le=5)] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def no_raw_write(cls, value):
+        if isinstance(value, dict) and "write" in value:
+            raise ValueError("a pattern beat takes reveal and focus, not write")
+        return value
+
+
+def _tree_ids(item: PatternTreeItem, depth: int, ids: list[str]) -> None:
+    if depth > MAX_TREE_DEPTH:
+        raise ValueError(f"a tree is at most {MAX_TREE_DEPTH} levels deep")
+    if len(ids) >= MAX_TREE_NODES:
+        raise ValueError(f"a tree has at most {MAX_TREE_NODES} nodes")
+    ids.append(item.id)
+    for child in item.children or []:
+        _tree_ids(child, depth + 1, ids)
+
+
+def _pattern_ids(pattern: str, data) -> set[str]:
+    """Item ids plus the virtual handles a beat may reveal or focus, e.g. plot "axes"."""
+    special: set[str] = set()
+    if pattern in ("flow", "cycle"):
+        ids = [item.id for item in data.items]
+    elif pattern == "compare":
+        ids = [item.id for item in data.left.items] + [item.id for item in data.right.items]
+        special = {"left:title", "right:title"}
+    elif pattern == "trace":
+        ids = [item.id for item in data.items]
+        special = {"pointer"}
+    elif pattern == "transform":
+        ids = [item.id for item in data.before.items] + [item.id for item in data.after.items]
+        special = {"before:title", "after:title", "transform:arrow"}
+    elif pattern == "cause":
+        ids = [data.trigger.id] + [item.id for item in data.mechanism] + [data.effect.id]
+    elif pattern == "plot":
+        ids = [f"v{i}" for i in range(len(data.values))]
+        special = {"axes"}
+    elif pattern == "hierarchy":
+        ids = []
+        _tree_ids(data.root, 1, ids)
+    elif pattern == "timeline":
+        ids = [item.id for item in data.events]
+        special = {"timeline:line"}
+    elif pattern == "build":
+        ids = [item.id for item in data.layers]
+    elif pattern == "state":
+        state_ids = {item.id for item in data.states}
+        pairs: set[tuple[str, str]] = set()
+        for tr in data.transitions:
+            if tr.from_ not in state_ids or tr.to not in state_ids:
+                raise ValueError(f"transition {tr.id!r} names an unknown state")
+            if (tr.from_, tr.to) in pairs:
+                raise ValueError(f"duplicate transition from {tr.from_!r} to {tr.to!r}")
+            pairs.add((tr.from_, tr.to))
+        ids = [item.id for item in data.states] + [tr.id for tr in data.transitions]
+    elif pattern == "network":
+        node_ids = {item.id for item in data.nodes}
+        pairs = set()
+        for edge in data.edges:
+            if edge.from_ not in node_ids or edge.to not in node_ids:
+                raise ValueError(f"edge {edge.id!r} names an unknown node")
+            if edge.from_ == edge.to:
+                raise ValueError(f"network edge {edge.id!r} cannot loop to its own node")
+            if (edge.from_, edge.to) in pairs:
+                raise ValueError(f"duplicate edge from {edge.from_!r} to {edge.to!r}")
+            pairs.add((edge.from_, edge.to))
+        ids = [item.id for item in data.nodes] + [edge.id for edge in data.edges]
+    elif pattern == "quadrant":
+        ids = [item.id for item in data.items]
+        special = {"axes"}
+    else:
+        ids = [item.id for item in data.steps]
+    seen: set[str] = set()
+    for item_id in ids:
+        if item_id in seen:
+            raise ValueError(f"duplicate id {item_id!r}")
+        if item_id in special:
+            raise ValueError(f"id {item_id!r} is reserved")
+        seen.add(item_id)
+    return seen | special
+
+
+class PatternScene(BaseModel):
+    title: Title
+    pattern: PatternName
+    variant: PatternVariant | None = None
+    data: PatternData | None = None
+    beats: Annotated[list[PatternBeat], Field(min_length=1, max_length=MAX_BEATS)]
+
+    @model_validator(mode="before")
+    @classmethod
+    def shape_data(cls, value):
+        if not isinstance(value, dict):
+            return value
+        pattern = value.get("pattern")
+        expected = PATTERN_DATA.get(pattern) if isinstance(pattern, str) else None
+        data = value.get("data")
+        if expected is not None and data is not None and not isinstance(data, expected):
+            raw = data.model_dump() if isinstance(data, BaseModel) else data
+            return {**value, "data": expected.model_validate(raw)}
+        return value
+
+    @model_validator(mode="after")
+    def pattern_fits(self) -> Self:
+        expected = PATTERN_DATA[self.pattern]
+        if self.data is None:
+            raise ValueError("a pattern scene needs data")
+        if not isinstance(self.data, expected):
+            raise ValueError(f"{self.pattern} needs {expected.__name__} data")
+        if self.variant is not None and self.variant not in PATTERN_VARIANTS.get(self.pattern, set()):
+            raise ValueError(f"variant {self.variant!r} is not allowed for {self.pattern}")
+        known = _pattern_ids(self.pattern, self.data)
+        for beat in self.beats:
+            for field_name in ("reveal", "focus"):
+                for ref in getattr(beat, field_name) or []:
+                    if ref not in known:
+                        raise ValueError(f"unknown id {ref!r} in {field_name}")
+        return self
 
 
 class Scene(BaseModel):
     title: Title | None = None
     root: SceneContainer | None = None
     edges: Annotated[list[SceneEdge], Field(max_length=MAX_EDGES)] | None = None
-    beats: Annotated[list[Beat], Field(min_length=1, max_length=MAX_BEATS)] | None = None
+    pattern: PatternName | None = None
+    variant: PatternVariant | None = None
+    data: PatternData | None = None
+    beats: list[Beat] | list[PatternBeat] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def route(cls, value):
+        if not isinstance(value, dict):
+            return value
+        if value.get("variant") is not None and value.get("pattern") is None:
+            raise ValueError("variant needs a pattern")
+        if value.get("pattern") is not None:
+            if value.get("root") is not None or value.get("edges") is not None:
+                raise ValueError("a pattern scene has no root or edges")
+            scene = PatternScene.model_validate(value)
+            return {
+                "title": scene.title,
+                "pattern": scene.pattern,
+                "variant": scene.variant,
+                "data": scene.data,
+                "beats": scene.beats,
+            }
+        if value.get("data") is not None:
+            raise ValueError("data needs a pattern")
+        return value
 
     @model_validator(mode="after")
     def small_enough_to_read(self) -> Self:
+        if self.pattern is not None:
+            if not all(isinstance(beat, PatternBeat) for beat in self.beats or []):
+                raise ValueError("a pattern scene only takes pattern beats")
+            return self
+        if self.data is not None:
+            raise ValueError("data needs a pattern")
         if self.beats is not None:
+            if not all(isinstance(beat, Beat) for beat in self.beats):
+                raise ValueError("a board scene takes beats with write actions")
+            if not (1 <= len(self.beats) <= MAX_BEATS):
+                raise ValueError(f"a board scene has 1 to {MAX_BEATS} beats")
             if sum(len(beat.write) for beat in self.beats) > MAX_ACTIONS:
                 raise ValueError(f"at most {MAX_ACTIONS} actions")
+            action_ids: set[str] = set()
+            live: dict[str, BoardAction] = {}
+            for beat in self.beats:
+                for action in beat.write:
+                    if action.op == "clear":
+                        live.clear()
+                        continue
+                    if action.op == "move":
+                        target = live.get(action.target)
+                        if target is None:
+                            raise ValueError(f"move target {action.target!r} is not a live action id")
+                        if target.op not in ("box", "circle", "icon", "text"):
+                            raise ValueError(f"move target {action.target!r} is not movable")
+                        x, y = action.to
+                        if target.op == "box":
+                            ok = (
+                                x - target.w / 2 >= 0
+                                and x + target.w / 2 <= BOARD_W
+                                and y - target.h / 2 >= 0
+                                and y + target.h / 2 <= BOARD_H
+                            )
+                        elif target.op == "circle":
+                            ok = (
+                                x - target.r >= 0
+                                and x + target.r <= BOARD_W
+                                and y - target.r >= 0
+                                and y + target.r <= BOARD_H
+                            )
+                        elif target.op == "icon":
+                            half = (target.size or 28) / 2
+                            ok = (
+                                x - half >= 0
+                                and x + half <= BOARD_W
+                                and y - half >= 0
+                                and y + half <= BOARD_H
+                            )
+                        else:
+                            width = len(target.text) * 16 * 0.58
+                            ok = x >= 0 and x + width <= BOARD_W and y >= 0 and y + 16 <= BOARD_H
+                        if not ok:
+                            raise ValueError(f"move target {action.target!r} runs off the board")
+                        continue
+                    if action.id is None:
+                        continue
+                    if action.id in action_ids:
+                        raise ValueError(f"duplicate action id {action.id!r}")
+                    action_ids.add(action.id)
+                    live[action.id] = action
+                for ref in beat.focus or []:
+                    if ref not in action_ids:
+                        raise ValueError(f"unknown focus id {ref!r}")
         if self.root is None:
             if self.beats is None:
                 raise ValueError("a scene needs beats or a root")

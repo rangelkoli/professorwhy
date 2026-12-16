@@ -9,7 +9,14 @@ export type TokenGetter = () => Promise<string | null>;
 
 /** Cached blob URL for a beat's narration, or null to fall back to browser speech. */
 export async function beatAudioUrl(beat: Beat, getToken: TokenGetter): Promise<string | null> {
-  if (beat.audio) return beat.audio;
+  if (beat.audio && typeof beat.audio === "string" && beat.audio.startsWith("/")) {
+    try {
+      const base = typeof location !== "undefined" ? location.origin : "http://localhost";
+      if (new URL(beat.audio, base).origin === base) return beat.audio;
+    } catch {
+      return null;
+    }
+  }
   const hit = cache.get(beat.say);
   if (hit) return hit;
   const inflight = pending.get(beat.say);

@@ -6,13 +6,19 @@ import {
   actionProgress,
   actionSpans,
   beatDurationMs,
+  beatHoldMs,
+  beatWriteMs,
   BOARD_H,
   BOARD_W,
   complexityMs,
+  easeInOutCubic,
+  easeOutCubic,
   MAX_BEAT_MS,
   MIN_BEAT_MS,
   speechMs,
   SPEAKING_RATE_WPS,
+  visibleMarks,
+  visibleMoves,
   wordCount,
 } from "./board.ts";
 import { cancelSpeech, speak, speechAvailable } from "./speech.ts";
@@ -22,6 +28,30 @@ const beat = (say, write) => ({ say, write });
 test("board bounds match the backend coordinate space", () => {
   assert.equal(BOARD_W, 520);
   assert.equal(BOARD_H, 360);
+});
+
+test("beat hold extends total duration without stretching the writing window", () => {
+  const b = beat("One two three.", [{ op: "clear" }]);
+  assert.equal(beatWriteMs(b), speechMs(b.say));
+  assert.equal(beatHoldMs(b), 0);
+  const held = { ...b, hold: 0.8 };
+  assert.equal(beatHoldMs(held), 800);
+  assert.equal(beatDurationMs(held), beatWriteMs(held) + 800);
+  assert.equal(beatHoldMs({ ...b, hold: 99 }), 5000);
+});
+
+test("new action kinds have drawing costs", () => {
+  assert.ok(actionCost({ op: "icon", name: "cache", at: [0, 0] }) > 0);
+  assert.ok(actionCost({ op: "move", target: "a", to: [0, 0] }) > 0);
+});
+
+test("easing curves stay monotonic and hit their endpoints", () => {
+  assert.equal(easeOutCubic(0), 0);
+  assert.equal(easeOutCubic(1), 1);
+  assert.equal(easeInOutCubic(0), 0);
+  assert.equal(easeInOutCubic(1), 1);
+  assert.ok(easeOutCubic(0.5) > 0.5);
+  assert.ok(easeInOutCubic(0.25) < 0.25);
 });
 
 test("word count ignores extra whitespace", () => {
@@ -224,4 +254,58 @@ test("speech wrapper ignores stale callbacks and falls back on blocked speech", 
     globalThis.window = prevWindow;
     globalThis.SpeechSynthesisUtterance = prevUtter;
   }
+});
+
+test("visible marks follow beat progress directly when a beat has a hold", () => {
+  const b = { say: "One two three.", write: [{ op: "box", id: "a", at: [10, 10], w: 40, h: 30 }], hold: 2 };
+  const marks = visibleMarks([b], 0, 0.5, false, [1200]);
+  assert.equal(marks.length, 1);
+  assert.ok(Math.abs(marks[0].progress - 0.5) < 1e-9);
+  const held = visibleMarks([b], 0, 1, false, [1200]);
+  assert.equal(held[0].progress, 1);
+});
+
+test("focus dims only when at least one visible mark matches", () => {
+  const beat = (id, focus) => ({
+    say: "x",
+    write: [{ op: "box", id, at: [10, 10], w: 40, h: 30 }],
+    focus,
+  });
+  const miss = visibleMarks([beat("a", ["ghost"])], 0, 1, false, []);
+  assert.equal(miss[0].dimmed, false);
+  const two = visibleMarks(
+    [
+      { say: "one", write: [{ op: "box", id: "a", at: [10, 10], w: 40, h: 30 }] },
+      { say: "two", write: [{ op: "box", id: "b", at: [80, 10], w: 40, h: 30 }], focus: ["b"] },
+    ],
+    1,
+    1,
+    false,
+    [],
+  );
+  assert.equal(two.find((m) => m.action.id === "a").dimmed, true);
+  assert.equal(two.find((m) => m.action.id === "b").dimmed, false);
+});
+
+test("moves animate from the previous position without snapping back", () => {
+  const beats = [
+    { say: "one", write: [{ op: "circle", id: "p", at: [40, 40], r: 5 }] },
+    { say: "two", write: [{ op: "move", target: "p", to: [100, 40] }] },
+    { say: "three", write: [{ op: "move", target: "p", to: [160, 40] }] },
+  ];
+  const atStart = visibleMoves(beats, 2, 0, false, []);
+  assert.equal(atStart[0].dx, 60, "stays at the previous move destination");
+  const mid = visibleMoves(beats, 2, 0.5, false, []);
+  assert.ok(mid[0].dx > 60 && mid[0].dx < 120);
+  const done = visibleMoves(beats, 2, 1, false, []);
+  assert.equal(done[0].dx, 120);
+});
+
+test("clear resets move offsets and anchors for reused ids", () => {
+  const beats = [
+    { say: "one", write: [{ op: "circle", id: "p", at: [40, 40], r: 5 }, { op: "move", target: "p", to: [200, 200] }] },
+    { say: "two", write: [{ op: "clear" }, { op: "circle", id: "p", at: [300, 100], r: 5 }] },
+  ];
+  const moves = visibleMoves(beats, 1, 1, false, []);
+  assert.deepEqual(moves, []);
 });

@@ -1,4 +1,4 @@
-import type { Beat, BoardAction } from "./scene";
+import type { Beat, BoardAction, Point } from "./scene.ts";
 
 /** Board coordinate space. Matches the backend bounds. */
 export const BOARD_W = 520;
@@ -29,6 +29,10 @@ export const actionCost = (action: BoardAction): number => {
       return 600;
     case "circle":
       return 550;
+    case "icon":
+      return 450;
+    case "move":
+      return 350;
     case "clear":
       return 250;
   }
@@ -38,8 +42,22 @@ export const complexityMs = (beat: Beat): number =>
   beat.write.reduce((sum, action) => sum + actionCost(action), 0);
 
 /** The beat's writing window: its spoken length, bounded below by how much it draws. */
-export const beatDurationMs = (beat: Beat): number =>
+export const beatWriteMs = (beat: Beat): number =>
   clamp(Math.max(speechMs(beat.say), complexityMs(beat)), MIN_BEAT_MS, MAX_BEAT_MS);
+
+export const MAX_HOLD_MS = 5000;
+
+export const beatHoldMs = (beat: Beat): number =>
+  clamp(Math.round((beat.hold ?? 0) * 1000), 0, MAX_HOLD_MS);
+
+/** Total time a beat owns the board, including its end hold. */
+export const beatDurationMs = (beat: Beat): number => beatWriteMs(beat) + beatHoldMs(beat);
+
+export const easeOutCubic = (t: number): number => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+export const easeInOutCubic = (t: number): number => {
+  const x = clamp(t, 0, 1);
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+};
 
 export type ActionSpan = { start: number; end: number };
 
@@ -108,3 +126,129 @@ export const actionProgress = (span: ActionSpan, beatProgress: number): number =
   if (beatProgress >= span.end) return 1;
   return (beatProgress - span.start) / Math.max(1e-6, span.end - span.start);
 };
+
+export type Shown = {
+  action: Exclude<BoardAction, { op: "clear" | "move" }>;
+  progress: number;
+  key: string;
+  dimmed: boolean;
+  focused: boolean;
+};
+
+export type MoveShown = { key: string; target: string; dx: number; dy: number };
+
+const anchorOf = (action: Exclude<BoardAction, { op: "clear" | "move" }>): Point | null => {
+  switch (action.op) {
+    case "box":
+      return [action.at[0] + action.w / 2, action.at[1] + action.h / 2];
+    case "circle":
+    case "icon":
+      return action.at;
+    case "text":
+      return action.at;
+    default:
+      return null;
+  }
+};
+
+export function visibleMarks(
+  beats: Beat[],
+  beatIndex: number,
+  beatProgress: number,
+  reduced: boolean,
+  durations: (number | null)[],
+): Shown[] {
+  const raw: {
+    action: Exclude<BoardAction, { op: "clear" | "move" }>;
+    progress: number;
+    key: string;
+    id?: string;
+    focused: boolean;
+  }[] = [];
+  const current = beatIndex < beats.length ? beats[beatIndex] : undefined;
+  const focus = new Set(current?.focus ?? []);
+
+  for (let b = 0; b < beats.length && b <= beatIndex; b++) {
+    const beat = beats[b];
+    const done = b < beatIndex || beatIndex >= beats.length;
+    const writeMs = durations[b] ?? beatWriteMs(beat);
+    const spans = actionSpans(beat, writeMs);
+    beat.write.forEach((action, i) => {
+      const progress = done || reduced ? 1 : actionProgress(spans[i], beatProgress);
+      if (action.op === "clear") {
+        if (progress >= 1) raw.length = 0;
+        return;
+      }
+      if (action.op === "move") return;
+      if (progress > 0) {
+        const id = action.id;
+        raw.push({
+          action,
+          progress,
+          key: `${b}-${i}`,
+          id,
+          focused: focus.size > 0 && id !== undefined && focus.has(id),
+        });
+      }
+    });
+  }
+
+  const hasMatch = focus.size > 0 && raw.some((mark) => mark.focused);
+  return raw.map((mark) => ({
+    ...mark,
+    dimmed: focus.size > 0 && hasMatch && !mark.focused,
+  }));
+}
+
+export function visibleMoves(
+  beats: Beat[],
+  beatIndex: number,
+  beatProgress: number,
+  reduced: boolean,
+  durations: (number | null)[],
+): MoveShown[] {
+  const anchors = new Map<string, Point>();
+  const positions = new Map<string, Point>();
+  const offsets = new Map<string, { dx: number; dy: number }>();
+
+  for (let b = 0; b < beats.length && b <= beatIndex; b++) {
+    const beat = beats[b];
+    const done = b < beatIndex || beatIndex >= beats.length;
+    const writeMs = durations[b] ?? beatWriteMs(beat);
+    const spans = actionSpans(beat, writeMs);
+    beat.write.forEach((action, i) => {
+      const progress = done || reduced ? 1 : actionProgress(spans[i], beatProgress);
+      if (action.op === "clear") {
+        if (progress >= 1) {
+          anchors.clear();
+          positions.clear();
+          offsets.clear();
+        }
+        return;
+      }
+      if (action.op === "move") {
+        const anchor = anchors.get(action.target);
+        if (!anchor) return;
+        const start = positions.get(action.target) ?? anchor;
+        positions.set(action.target, start);
+        if (progress <= 0) return;
+        const eased = easeInOutCubic(progress);
+        const next: Point = [
+          start[0] + (action.to[0] - start[0]) * eased,
+          start[1] + (action.to[1] - start[1]) * eased,
+        ];
+        if (progress >= 1) positions.set(action.target, action.to);
+        offsets.set(action.target, { dx: next[0] - anchor[0], dy: next[1] - anchor[1] });
+        return;
+      }
+      if (!action.id) return;
+      const anchor = anchorOf(action);
+      if (anchor && !anchors.has(action.id)) anchors.set(action.id, anchor);
+    });
+  }
+  return [...offsets.entries()].map(([target, offset]) => ({
+    key: `move-${target}`,
+    target,
+    ...offset,
+  }));
+}
