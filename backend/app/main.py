@@ -28,6 +28,7 @@ from agent import (
 from langchain_core.tools import tool
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg import Error as PostgresError
 from pydantic import (
@@ -54,6 +55,9 @@ logger = logging.getLogger(__name__)
 async def lifespan(_: FastAPI):
     await db.migrate()
     yield
+    # Give in-flight work a moment to land; prefetch and graphs are redone on the next open anyway.
+    if _spawned:
+        await asyncio.wait(_spawned, timeout=5)
 
 
 app = FastAPI(title="professorwhy API", lifespan=lifespan)
@@ -64,6 +68,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# The Starlette pinned in uv.lock leaves text/event-stream uncompressed, so lesson streams still flush per
+# event; test_gzip_compresses_large_json_but_leaves_streams_unbuffered fails if an upgrade changes that.
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
 
 class Attachment(BaseModel):
@@ -1501,11 +1508,11 @@ class TopicGraph(BaseModel):
 PRIOR_GRAPHS = 6
 
 
-def prior_knowledge(course: dict, topic_id: str, now: datetime | None = None) -> list[dict]:
-    topics = chained([Topic.model_validate(topic) for topic in course["topics"]])
+def required_ids(topics: list[Topic], topic_id: str) -> set[str]:
+    """Every topic id topic_id requires, directly or through another required topic."""
     by_id = {topic.id: topic for topic in topics}
     if topic_id not in by_id:
-        return []
+        return set()
     seen = set()
     pending = list(by_id[topic_id].requires or [])
     while pending:
@@ -1514,6 +1521,12 @@ def prior_knowledge(course: dict, topic_id: str, now: datetime | None = None) ->
             continue
         seen.add(ref)
         pending.extend(by_id[ref].requires or [])
+    return seen
+
+
+def prior_knowledge(course: dict, topic_id: str, now: datetime | None = None) -> list[dict]:
+    topics = chained([Topic.model_validate(topic) for topic in course["topics"]])
+    seen = required_ids(topics, topic_id)
     closure = [topic for topic in topics if topic.id in seen]
     # ponytail: only the last PRIOR_GRAPHS topics carry a graph; raise the cap when token budgets allow
     first_graph = len(closure) - PRIOR_GRAPHS
@@ -1731,14 +1744,11 @@ async def delete_project(project_id: int, user_id: str = Depends(chat_owner)) ->
 
 @app.post("/api/projects/{project_id}/topics/{topic_id}/complete")
 async def complete_topic(project_id: int, topic_id: str, user_id: str = Depends(chat_owner)) -> Project:
-    roadmap = await db.complete_topic(user_id, project_id, topic_id)
-    if roadmap is None:
+    project = await db.complete_topic(user_id, project_id, topic_id)
+    if project is None:
         if await db.topic_ids(user_id, project_id) is None:
             raise HTTPException(status_code=404, detail="No such project")
         raise HTTPException(status_code=404, detail="No such topic")
-    project = await db.project(user_id, project_id)
-    if project is None:
-        raise HTTPException(status_code=404, detail="No such project")
     return Project.model_validate(project)
 
 
@@ -1924,10 +1934,12 @@ async def get_lesson(
     background_tasks: BackgroundTasks,
     user_id: str = Depends(chat_owner),
 ) -> Lesson:
-    lesson = await db.read_lesson(user_id, project_id, topic_id)
+    lesson, course = await asyncio.gather(
+        db.read_lesson(user_id, project_id, topic_id), db.course(user_id, project_id)
+    )
     if lesson is None:
         raise HTTPException(status_code=404, detail="No lesson for this topic")
-    index = topic_index(await db.course(user_id, project_id), topic_id)
+    index = topic_index(course, topic_id)
     response.headers["Cache-Control"] = "no-store"
     background_tasks.add_task(quiet_graph, user_id, project_id, topic_id)
     if index is not None:
@@ -2219,31 +2231,36 @@ async def post_review(
 
 PREFETCH_AHEAD = 2
 _prefetch_pending: dict[tuple[str, int], set[int]] = {}
-_inflight: dict[tuple[str, int, str], tuple[asyncio.AbstractEventLoop, asyncio.Future]] = {}
 
 
-def _active_inflight(key: tuple[str, int, str]) -> asyncio.Future | None:
+class Draft:
+    """What an in-flight lesson draft has streamed so far. None marks a restarted attempt."""
+
+    def __init__(self) -> None:
+        self.pieces: list[str | None] = []
+        self.grew = asyncio.Event()
+
+    def add(self, piece: str | None) -> None:
+        self.pieces.append(piece)
+        self.grew.set()
+        self.grew = asyncio.Event()
+
+
+_inflight: dict[tuple[str, int, str], tuple[asyncio.AbstractEventLoop, asyncio.Future, Draft]] = {}
+
+
+def _claim_inflight(key: tuple[str, int, str]) -> tuple[asyncio.Future, Draft, bool]:
     entry = _inflight.get(key)
-    if entry is None:
-        return None
-    loop, future = entry
-    if loop is not asyncio.get_running_loop():
-        _inflight.pop(key, None)
-        return None
-    if future.done():
-        _inflight.pop(key, None)
-        return None
-    return future
-
-
-def _claim_inflight(key: tuple[str, int, str]) -> tuple[asyncio.Future, bool]:
-    future = _active_inflight(key)
-    if future is not None:
-        return future, False
+    if entry is not None:
+        loop, future, draft = entry
+        if loop is asyncio.get_running_loop() and not future.done():
+            return future, draft, False
     loop = asyncio.get_running_loop()
     future = loop.create_future()
-    _inflight[key] = (loop, future)
-    return future, True
+    draft = Draft()
+    future.add_done_callback(lambda _: draft.grew.set())
+    _inflight[key] = (loop, future, draft)
+    return future, draft, True
 
 
 def _settle_inflight(key: tuple[str, int, str], future: asyncio.Future, result=None) -> None:
@@ -2266,21 +2283,44 @@ SPEED_EVERY = 0.25
 _clock = time.monotonic
 
 
-async def _await_inflight_keepalive(future: asyncio.Future):
-    while not future.done():
-        _, pending = await asyncio.wait({future}, timeout=STREAM_KEEPALIVE)
-        if pending:
+async def _follow_inflight(future: asyncio.Future, draft: Draft):
+    """Replay the owner's draft so far, then follow it as it streams, until it settles."""
+    seen = 0
+    while True:
+        grew = draft.grew
+        while seen < len(draft.pieces):
+            piece = draft.pieces[seen]
+            seen += 1
+            yield sse("reset", {}) if piece is None else sse("delta", {"text": piece})
+        if future.done():
+            return
+        try:
+            await asyncio.wait_for(grew.wait(), STREAM_KEEPALIVE)
+        except TimeoutError:
             yield ": keepalive\n\n"
-    try:
-        future.result()
-    except (Exception, asyncio.CancelledError):
-        pass
 
 
 def schedule_prefetch(
     tasks: BackgroundTasks, user_id: str, project_id: int, start: int, count: int = PREFETCH_AHEAD + 1
 ) -> None:
     tasks.add_task(prefetch, user_id, project_id, start, count)
+
+
+_spawned: set[asyncio.Task] = set()
+
+
+def spawn(coro) -> asyncio.Task:
+    """Run coro now, outliving the request. The set keeps the task from being garbage collected."""
+    task = asyncio.create_task(coro)
+    _spawned.add(task)
+    task.add_done_callback(_spawned.discard)
+    return task
+
+
+async def after_open(user_id: str, project_id: int, topic_id: str, index: int | None) -> None:
+    await quiet_graph(user_id, project_id, topic_id)
+    if index is not None:
+        await prefetch(user_id, project_id, index + 1, PREFETCH_AHEAD)
 
 
 def lesson_topic(topic: dict) -> dict:
@@ -2298,50 +2338,50 @@ def topic_index(course: dict | None, topic_id: str) -> int | None:
     return ids.index(topic_id) if topic_id in ids else None
 
 
-async def prefetch_topic(user_id: str, project_id: int, index: int) -> None:
-    course = await db.course(user_id, project_id)
+async def prefetch_topic(user_id: str, project_id: int, index: int, course: dict | None) -> str | None:
+    """Draft the lesson at index unless one is stored. The topic id once its lesson exists."""
     if course is None or index >= len(course["topics"]):
-        return
+        return None
     topic = course["topics"][index]
     topic_id = topic["id"]
     if await db.read_lesson(user_id, project_id, topic_id) is not None:
-        await quiet_graph(user_id, project_id, topic_id)
-        return
+        return topic_id
     key = (user_id, project_id, topic_id)
-    future, owner = _claim_inflight(key)
+    future, draft, owner = _claim_inflight(key)
     if not owner:
         await _await_inflight(future)
         if await db.read_lesson(user_id, project_id, topic_id) is not None:
-            await quiet_graph(user_id, project_id, topic_id)
-        return
+            return topic_id
+        return None
     try:
         project = await db.project(user_id, project_id)
         if project is None:
-            return
+            return None
         prior = prior_knowledge(course, topic_id)
         depth = course.get("depth", "standard")
-        for _ in range(2):
+        for attempt in range(2):
+            if attempt:
+                draft.add(None)
+            pieces = []
             try:
-                drafted = usable_lesson(
-                    await lesson_turn(
-                        project["goal"] or project["title"],
-                        lesson_topic(topic),
-                        prior,
-                        depth,
-                    ),
-                    depth,
-                )
+                async for piece in lesson_turn_stream(
+                    project["goal"] or project["title"], lesson_topic(topic), prior, depth
+                ):
+                    if piece.get("kind") == "delta" and piece.get("text"):
+                        pieces.append(piece["text"])
+                        draft.add(piece["text"])
+                drafted = usable_lesson(json.loads("".join(pieces)), depth)
             except Exception as exc:
                 log_unusable("Lesson", exc)
                 continue
             break
         else:
-            return
+            return None
         stored = await db.write_lesson(user_id, project_id, topic_id, drafted.shuffled().stored())
         if stored is None:
-            return
+            return None
         _settle_inflight(key, future, stored)
-        await quiet_graph(user_id, project_id, topic_id)
+        return topic_id
     finally:
         _settle_inflight(key, future)
 
@@ -2356,12 +2396,30 @@ async def prefetch(
         pending.update(indices)
         return
     pending = _prefetch_pending[key] = indices
+    course = None
+    graphs: dict[str, asyncio.Task] = {}
     try:
-        while pending:
+        while pending or graphs:
+            if not pending:
+                await asyncio.gather(*graphs.values())
+                graphs.clear()
+                course = None
+                continue
             index = min(pending)
             pending.discard(index)
             try:
-                await prefetch_topic(user_id, project_id, index)
+                if course is not None and index < len(course["topics"]):
+                    topics = chained([Topic.model_validate(topic) for topic in course["topics"]])
+                    # A required topic drafted in this run feeds its graph into this prompt.
+                    needed = required_ids(topics, topics[index].id) & graphs.keys()
+                    if needed:
+                        await asyncio.gather(*(graphs.pop(topic_id) for topic_id in needed))
+                        course = None
+                if course is None:
+                    course = await db.course(user_id, project_id)
+                topic_id = await prefetch_topic(user_id, project_id, index, course)
+                if topic_id is not None and topic_id not in graphs:
+                    graphs[topic_id] = spawn(quiet_graph(user_id, project_id, topic_id))
             except Exception as exc:
                 logger.warning("Prefetch failed: %s", type(exc).__name__)
     finally:
@@ -2376,14 +2434,15 @@ async def prefetch(
 async def draft_lesson(
     req: LessonRequest, background_tasks: BackgroundTasks, user_id: str = Depends(chat_owner)
 ) -> Lesson:
-    lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
+    lesson, course = await asyncio.gather(
+        db.read_lesson(user_id, req.project_id, req.topic_id), db.course(user_id, req.project_id)
+    )
     if lesson is not None:
         background_tasks.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
-        index = topic_index(await db.course(user_id, req.project_id), req.topic_id)
+        index = topic_index(course, req.topic_id)
         if index is not None:
             schedule_prefetch(background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD)
         return Lesson.model_validate(lesson)
-    course = await db.course(user_id, req.project_id)
     if course is None:
         raise HTTPException(status_code=404, detail="No such project")
     index = topic_index(course, req.topic_id)
@@ -2393,7 +2452,7 @@ async def draft_lesson(
     depth = course.get("depth", "standard")
     key = (user_id, req.project_id, req.topic_id)
     while True:
-        future, owner = _claim_inflight(key)
+        future, _, owner = _claim_inflight(key)
         if owner:
             break
         await _await_inflight(future)
@@ -2449,8 +2508,9 @@ def stream_tokens(delta_count: int, chars: int) -> int:
 @app.post("/api/lessons/stream")
 async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) -> StreamingResponse:
     """The same lesson draft as `/api/lessons`, written out as it arrives."""
-    lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
-    course = await db.course(user_id, req.project_id)
+    lesson, course = await asyncio.gather(
+        db.read_lesson(user_id, req.project_id, req.topic_id), db.course(user_id, req.project_id)
+    )
     prior = []
     depth = "standard"
     if lesson is None:
@@ -2469,19 +2529,27 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
                 yield sse("done", Lesson.model_validate(lesson).public())
                 return
             key = (user_id, req.project_id, req.topic_id)
+            followed = False
             while True:
-                future, owner = _claim_inflight(key)
+                future, draft, owner = _claim_inflight(key)
                 if owner:
                     break
-                async for beat in _await_inflight_keepalive(future):
-                    yield beat
+                if followed:
+                    # Another draft takes over from the one this client was following.
+                    yield sse("reset", {})
+                async for event in _follow_inflight(future, draft):
+                    yield event
+                followed = followed or bool(draft.pieces)
                 lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
                 if lesson is not None:
+                    spawn(after_open(user_id, req.project_id, req.topic_id, index))
                     yield sse("done", Lesson.model_validate(lesson).public())
                     return
             try:
                 for attempt in range(2):
                     if attempt:
+                        draft.add(None)
+                    if attempt or followed:
                         # The client drops the cards it drew from the unusable draft.
                         yield sse("reset", {})
                     pieces = []
@@ -2514,6 +2582,7 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
                             chars += len(text)
                             last_at = now
                             pieces.append(text)
+                            draft.add(text)
                             yield sse("delta", {"text": text})
                             if last_speed_at is None or now - last_speed_at >= SPEED_EVERY:
                                 last_speed_at = now
@@ -2535,6 +2604,7 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
                         yield sse("error", {"message": "No such project"})
                         return
                     _settle_inflight(key, future, stored)
+                    spawn(after_open(user_id, req.project_id, req.topic_id, index))
                     if first_at is not None and last_at is not None:
                         tokens = (
                             usage_tokens
@@ -2551,43 +2621,43 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
             logger.error("Lesson stream failed: %s", type(exc).__name__)
             yield sse("error", {"message": "Could not draft this lesson"})
 
-    background = BackgroundTasks()
-    background.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
-    if index is not None:
-        schedule_prefetch(background, user_id, req.project_id, index + 1, PREFETCH_AHEAD)
+    if lesson is not None:
+        spawn(after_open(user_id, req.project_id, req.topic_id, index))
     return StreamingResponse(
         events(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
-        background=background,
     )
+
+
+async def log_ask(*event) -> None:
+    try:
+        await db.add_ask_event(*event)
+    except Exception as exc:
+        logger.warning("Ask log failed: %s", type(exc).__name__)
 
 
 @app.post("/api/lessons/ask")
 async def ask_lesson(req: AskRequest, user_id: str = Depends(chat_owner)) -> StreamingResponse:
     """One question about one part of a lesson, answered as it is written."""
-    topics = await db.topic_ids(user_id, req.project_id)
-    if topics is None:
-        raise HTTPException(status_code=404, detail="No such project")
-    if req.topic_id not in topics:
-        raise HTTPException(status_code=404, detail="No such topic")
-    project = await db.project(user_id, req.project_id)
+    project, stored = await asyncio.gather(
+        db.project(user_id, req.project_id),
+        db.read_lesson(user_id, req.project_id, req.topic_id),
+    )
     if project is None:
         raise HTTPException(status_code=404, detail="No such project")
-    topic = next((t for t in project["topics"] if t.get("id") == req.topic_id), {})
-    stored = await db.read_lesson(user_id, req.project_id, req.topic_id)
+    topic = next((t for t in project["topics"] if t.get("id") == req.topic_id), None)
+    if topic is None:
+        raise HTTPException(status_code=404, detail="No such topic")
     objective, misconception = "", ""
     if stored is not None:
         try:
             objective, misconception = lesson_scope(Lesson.model_validate(stored), req.section)
         except ValidationError:
             pass
-    try:
-        await db.add_ask_event(
-            user_id, req.project_id, req.topic_id, req.section, req.card, req.prose, req.question
-        )
-    except Exception as exc:
-        logger.warning("Ask log failed: %s", type(exc).__name__)
+    spawn(
+        log_ask(user_id, req.project_id, req.topic_id, req.section, req.card, req.prose, req.question)
+    )
 
     async def events():
         try:
@@ -2721,9 +2791,10 @@ async def general_chat(req: ChatRequest, user_id: str = Depends(chat_owner)) -> 
     if not prompt and not req.attachments:
         raise HTTPException(status_code=422, detail="Add a message or a file")
     attachments = [a.model_dump() for a in req.attachments]
-    memories = await db.memories(user_id)
-    projects = await db.projects(user_id)
-    nodes = await db.mastery_nodes(user_id)
+    # The turn is saved only once its context loaded, so a failed read leaves no orphan prompt.
+    memories, projects, nodes = await asyncio.gather(
+        db.memories(user_id), db.projects(user_id), db.mastery_nodes(user_id)
+    )
     turn_id, messages = await db.start_general_turn(user_id, prompt, attachments)
     system_prompt = GENERAL_CHAT_PROMPT + general_chat_context(memories, projects, nodes)
     tools = general_chat_tools(user_id, nodes, projects)

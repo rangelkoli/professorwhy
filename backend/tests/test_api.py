@@ -1227,7 +1227,19 @@ def serve_lessons(monkeypatch, *replies):
         return result
 
     monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "lesson_turn_stream", streamed(lesson_turn))
     return calls
+
+
+def streamed(lesson_turn):
+    """The streamed model call that hands out lesson_turn's reply in small pieces."""
+
+    async def lesson_turn_stream(goal, topic, prior=None, depth="standard"):
+        text = json.dumps(await lesson_turn(goal, topic, prior, depth))
+        for start in range(0, len(text), 7):
+            yield {"kind": "delta", "text": text[start : start + 7]}
+
+    return lesson_turn_stream
 
 
 def post_lesson(**body):
@@ -2786,6 +2798,9 @@ def chat_users(monkeypatch):
     if not url:
         pytest.skip("Set TEST_DATABASE_URL to run the Postgres integration test")
     monkeypatch.setenv("DATABASE_URL", url)
+    pool = db.AsyncConnectionPool
+    # Each TestClient request runs on a new loop with its own pool; keep each one small.
+    monkeypatch.setattr(db, "AsyncConnectionPool", lambda *a, **k: pool(*a, **{**k, "min_size": 1}))
     users = [f"professorwhy_test_{uuid4()}" for _ in range(2)]
     asyncio.run(db.migrate())
     yield users
@@ -3150,19 +3165,19 @@ def test_complete_topic_route(signed_in, monkeypatch):
 
     async def complete_topic(user_id, project_id, topic_id):
         calls.append((user_id, project_id, topic_id))
-        return updated if (user_id, project_id, topic_id) == ("user", 1, "step-1") else None
+        return project if (user_id, project_id, topic_id) == ("user", 1, "step-1") else None
 
     async def topic_ids(user_id, project_id):
         if (user_id, project_id) != ("user", 1):
             return None
         return ["step-1", "step-2"]
 
-    async def project_(user_id, project_id):
-        return project if (user_id, project_id) == ("user", 1) else None
+    async def no_reread(user_id, project_id):
+        raise AssertionError("complete_topic returns the project it wrote")
 
     monkeypatch.setattr(db, "complete_topic", complete_topic)
     monkeypatch.setattr(db, "topic_ids", topic_ids)
-    monkeypatch.setattr(db, "project", project_)
+    monkeypatch.setattr(db, "project", no_reread)
 
     res = client.post("/api/projects/1/topics/step-1/complete")
     assert res.status_code == 200
@@ -3256,7 +3271,7 @@ def test_complete_topic_persists_promotes_next_and_is_idempotent(chat_users, mon
     assert again.status_code == 200
     assert again.json() == first
 
-    assert asyncio.run(db.complete_topic(user_id, int(project_id), "step-1")) == first["topics"]
+    assert asyncio.run(db.complete_topic(user_id, int(project_id), "step-1"))["topics"] == first["topics"]
     assert asyncio.run(db.complete_topic(user_id, int(project_id), "step-9")) is None
     assert asyncio.run(db.complete_topic(other_user, int(project_id), "step-1")) is None
 
@@ -4008,6 +4023,7 @@ def test_prefetch_runs_sequentially_with_graphs_between_lessons(prefetch_stores,
         return graph()
 
     monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "lesson_turn_stream", streamed(lesson_turn))
     monkeypatch.setattr(main, "graph_turn", graph_turn)
     asyncio.run(main.prefetch("user", 1, 0))
     assert events == [
@@ -4105,13 +4121,11 @@ def test_opening_a_stored_topic_prefetches_ahead_without_drafting(lessons, monke
 
 def test_streaming_a_topic_prefetches_the_next_two(prefetch_stores, monkeypatch):
     prefetch_stores["topics"] = prefetch_stores["topics"][:3]
-    stream_calls = serve_streams(monkeypatch, lesson())
-    prefetch_calls = serve_lessons(monkeypatch, lesson())
+    calls = serve_lessons(monkeypatch, lesson())
     serve_graphs(monkeypatch, graph())
     events = read_events(post_lesson_stream(topic_id="step-1").text)
     assert events[-1][0] == "done"
-    assert [call[1]["title"] for call in stream_calls] == ["Caching and TTLs"]
-    assert [call[1]["title"] for call in prefetch_calls] == ["Topic 2", "Topic 3"]
+    assert [call[1]["title"] for call in calls] == ["Caching and TTLs", "Topic 2", "Topic 3"]
     assert set(prefetch_stores["lessons"]) == {("user", 1, f"step-{i}") for i in (1, 2, 3)}
 
 
@@ -4138,6 +4152,7 @@ def test_prefetch_registry_coalesces_concurrent_requests(prefetch_stores, monkey
         return graph()
 
     monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "lesson_turn_stream", streamed(lesson_turn))
     monkeypatch.setattr(main, "graph_turn", graph_turn)
 
     async def both():
@@ -4407,6 +4422,7 @@ def test_stream_open_waits_for_prefetch_in_flight(prefetch_stores, monkeypatch):
         return graph()
 
     monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "lesson_turn_stream", streamed(lesson_turn))
     monkeypatch.setattr(main, "graph_turn", graph_turn)
 
     async def run():
@@ -4429,7 +4445,8 @@ def test_stream_open_waits_for_prefetch_in_flight(prefetch_stores, monkeypatch):
     res = asyncio.run(run())
     events = read_events(res.text)
     stored = prefetch_stores["lessons"][("user", 1, "step-1")]
-    assert events == [("done", main.Lesson.model_validate(stored).public())]
+    assert events[-1] == ("done", main.Lesson.model_validate(stored).public())
+    assert json.loads("".join(data["text"] for _, data in events[:-1])) == lesson()
     assert calls == ["Topic 1"]
 
 
@@ -4451,6 +4468,7 @@ def test_stream_open_sends_keepalive_while_waiting_for_prefetch(prefetch_stores,
         return graph()
 
     monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "lesson_turn_stream", streamed(lesson_turn))
     monkeypatch.setattr(main, "graph_turn", graph_turn)
 
     async def run():
@@ -4474,7 +4492,8 @@ def test_stream_open_sends_keepalive_while_waiting_for_prefetch(prefetch_stores,
     assert ": keepalive\n\n" in res.text
     events = read_events(res.text)
     stored = prefetch_stores["lessons"][("user", 1, "step-1")]
-    assert events == [("done", main.Lesson.model_validate(stored).public())]
+    assert events[-1] == ("done", main.Lesson.model_validate(stored).public())
+    assert {event for event, _ in events[:-1]} == {"delta"}
     assert calls == ["Topic 1"]
     assert stream_calls == []
 
@@ -4495,6 +4514,7 @@ def test_open_draft_waits_for_prefetch_in_flight(prefetch_stores, monkeypatch):
         return graph()
 
     monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "lesson_turn_stream", streamed(lesson_turn))
     monkeypatch.setattr(main, "graph_turn", graph_turn)
 
     async def run():
@@ -4537,6 +4557,7 @@ def test_prefetch_waits_for_user_open_generation(prefetch_stores, monkeypatch):
         return graph()
 
     monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "lesson_turn_stream", streamed(lesson_turn))
     monkeypatch.setattr(main, "graph_turn", graph_turn)
 
     async def run():
@@ -4580,6 +4601,7 @@ def test_failed_prefetch_lets_open_draft(prefetch_stores, monkeypatch):
         return graph()
 
     monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "lesson_turn_stream", streamed(lesson_turn))
     monkeypatch.setattr(main, "graph_turn", graph_turn)
 
     async def run():
@@ -4855,3 +4877,374 @@ def test_arrow_bend_round_trips():
         "write": [{"op": "arrow", "from": [10, 10], "to": [100, 10], "curve": True, "bend": -24}],
     }]))
     assert main.usable_lesson(reply, "standard").stored() == reply
+
+
+
+def reads_in_flight_together(monkeypatch, reads):
+    """Make each read wait until all of them have started, so reads run one after another time out."""
+    started = []
+    for name, base in reads.items():
+
+        async def read(*args, base=base):
+            started.append(name)
+            for _ in range(100):
+                if len(started) == len(reads):
+                    return await base(*args)
+                await asyncio.sleep(0.001)
+            raise AssertionError("reads ran one after another")
+
+        monkeypatch.setattr(db, name, read)
+
+
+def test_stored_lesson_reads_lesson_and_course_concurrently(lessons, monkeypatch):
+    lessons[("user", 1, "step-1")] = main.Lesson.model_validate(lesson()).stored()
+    async def noop(*args):
+        pass
+
+    monkeypatch.setattr(main, "schedule_prefetch", lambda *args, **kwargs: None)
+    monkeypatch.setattr(main, "quiet_graph", noop)
+    monkeypatch.setattr(main, "prefetch", noop)
+    reads = {"read_lesson": db.read_lesson, "course": db.course}
+    reads_in_flight_together(monkeypatch, reads)
+    assert client.get("/api/projects/1/lessons/step-1").status_code == 200
+    reads_in_flight_together(monkeypatch, reads)
+    assert post_lesson(topic_id="step-1").status_code == 200
+    reads_in_flight_together(monkeypatch, reads)
+    assert read_events(post_lesson_stream(topic_id="step-1").text)[-1][0] == "done"
+
+
+def test_stream_of_a_stored_lesson_prefetches_before_the_body_is_read(lessons, monkeypatch):
+    lessons[("user", 1, "step-1")] = main.Lesson.model_validate(lesson()).stored()
+    started = []
+
+    async def prefetch(user_id, project_id, start, count):
+        started.append((project_id, start, count))
+
+    monkeypatch.setattr(main, "prefetch", prefetch)
+    serve_graphs(monkeypatch, graph())
+    req = main.LessonRequest.model_validate(
+        {"project_id": 1, "topic_id": "step-1", "goal": GOAL, "topic": TOPIC}
+    )
+
+    async def run():
+        await main.stream_lesson(req, user_id="user")
+        while main._spawned:
+            await asyncio.gather(*main._spawned)
+
+    asyncio.run(run())
+    assert started == [(1, 1, main.PREFETCH_AHEAD)]
+
+
+def test_prefetch_maps_a_graph_while_drafting_an_unrelated_next_topic(prefetch_stores, monkeypatch):
+    for topic in prefetch_stores["topics"]:
+        topic["requires"] = []
+    courses = []
+    base = db.course
+
+    async def course(user_id, project_id):
+        courses.append(project_id)
+        return await base(user_id, project_id)
+
+    drafting = asyncio.Event()
+    titles = []
+
+    async def lesson_turn(goal, topic, prior=None, depth="standard"):
+        titles.append(topic["title"])
+        if len(titles) == 2:
+            drafting.set()
+        return lesson()
+
+    async def graph_turn(title, lesson_data):
+        if title == "Topic 1":
+            await asyncio.wait_for(drafting.wait(), 1)
+        return graph()
+
+    monkeypatch.setattr(db, "course", course)
+    monkeypatch.setattr(main, "lesson_turn", lesson_turn)
+    monkeypatch.setattr(main, "lesson_turn_stream", streamed(lesson_turn))
+    monkeypatch.setattr(main, "graph_turn", graph_turn)
+    asyncio.run(main.prefetch("user", 1, 0))
+    assert titles == ["Topic 1", "Topic 2", "Topic 3"]
+    assert {key[2] for key in prefetch_stores["graphs"]} == {"step-1", "step-2", "step-3"}
+    assert courses == [1]
+
+
+def test_stream_follower_sees_prefetch_deltas_live_and_a_reset_on_retry(prefetch_stores, monkeypatch):
+    prefetch_stores["topics"] = prefetch_stores["topics"][:1]
+    seen_first = asyncio.Event()
+    text = json.dumps(lesson())
+
+    async def lesson_turn_stream(goal, topic, prior=None, depth="standard"):
+        if not seen_first.is_set():
+            yield {"kind": "delta", "text": "{broken"}
+            await asyncio.wait_for(seen_first.wait(), 1)
+            return
+        for start in range(0, len(text), 7):
+            yield {"kind": "delta", "text": text[start : start + 7]}
+
+    monkeypatch.setattr(main, "lesson_turn_stream", lesson_turn_stream)
+    serve_graphs(monkeypatch, graph())
+    req = main.LessonRequest.model_validate(
+        {"project_id": 1, "topic_id": "step-1", "goal": GOAL, "topic": TOPIC}
+    )
+
+    async def run():
+        prefetch_task = asyncio.create_task(main.prefetch("user", 1, 0, count=1))
+        while ("user", 1, "step-1") not in main._inflight:
+            await asyncio.sleep(0)
+        res = await main.stream_lesson(req, user_id="user")
+        blocks = []
+        async for block in res.body_iterator:
+            blocks.append(block)
+            if "{broken" in block:
+                seen_first.set()
+        await prefetch_task
+        while main._spawned:
+            await asyncio.gather(*main._spawned)
+        return read_events("".join(blocks))
+
+    events = asyncio.run(run())
+    assert events[0] == ("delta", {"text": "{broken"})
+    assert events[1] == ("reset", {})
+    assert {event for event, _ in events[2:-1]} == {"delta"}
+    assert "".join(data["text"] for _, data in events[2:-1]) == text
+    stored = prefetch_stores["lessons"][("user", 1, "step-1")]
+    assert events[-1] == ("done", main.Lesson.model_validate(stored).public())
+    assert main._inflight == {}
+
+
+def test_ask_reads_together_and_logs_off_the_answer_path(lessons, lesson_stores, monkeypatch):
+    answering = asyncio.Event()
+
+    async def ask_turn_stream(**kwargs):
+        answering.set()
+        yield "A hint."
+
+    async def add_ask_event(*args):
+        await asyncio.wait_for(answering.wait(), 1)
+        lesson_stores["asks"].append(args)
+
+    monkeypatch.setattr(main, "ask_turn_stream", ask_turn_stream)
+    monkeypatch.setattr(db, "add_ask_event", add_ask_event)
+    reads_in_flight_together(monkeypatch, {"project": db.project, "read_lesson": db.read_lesson})
+
+    async def run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as async_client:
+            res = await async_client.post(
+                "/api/lessons/ask",
+                json={"project_id": 1, "topic_id": "step-2", "question": "Why?"},
+            )
+        while main._spawned:
+            await asyncio.gather(*main._spawned)
+        return res
+
+    res = asyncio.run(run())
+    assert read_events(res.text)[-1] == ("done", {})
+    assert [args[2] for args in lesson_stores["asks"]] == ["step-2"]
+
+
+def test_general_chat_loads_its_context_together_then_saves_the_turn(signed_in, monkeypatch):
+    async def memories(user_id):
+        return []
+
+    async def projects(user_id):
+        return []
+
+    async def mastery_nodes(user_id):
+        return []
+
+    async def start_general_turn(user_id, prompt, attachments):
+        return 7, [{"role": "user", "content": prompt}]
+
+    async def finish_general_turn(user_id, turn_id, reply):
+        assert (turn_id, reply) == (7, "Hi.")
+
+    async def general_chat_stream(messages, system_prompt, tools):
+        yield "Hi."
+
+    reads_in_flight_together(
+        monkeypatch, {"memories": memories, "projects": projects, "mastery_nodes": mastery_nodes}
+    )
+    monkeypatch.setattr(db, "start_general_turn", start_general_turn)
+    monkeypatch.setattr(db, "finish_general_turn", finish_general_turn)
+    monkeypatch.setattr(main, "general_chat_stream", general_chat_stream)
+    res = client.post("/api/general-chat", json={"content": "hello"})
+    assert read_events(res.text) == [("delta", {"text": "Hi."}), ("done", {})]
+
+
+def test_gzip_compresses_large_json_but_leaves_streams_unbuffered(lessons, monkeypatch):
+    lessons[("user", 1, "step-1")] = main.Lesson.model_validate(lesson()).stored()
+    serve_graphs(monkeypatch, graph())
+
+    async def prefetch(*args):
+        pass
+
+    monkeypatch.setattr(main, "prefetch", prefetch)
+    gzip = {"Accept-Encoding": "gzip"}
+    res = client.get("/api/projects/1/lessons/step-1", headers=gzip)
+    assert res.headers["content-encoding"] == "gzip"
+    assert res.json() == main.Lesson.model_validate(lessons[("user", 1, "step-1")]).public()
+
+    release = asyncio.Event()
+    padded = " " * 2000 + json.dumps(lesson())
+
+    async def lesson_turn_stream(goal, topic, prior=None, depth="standard"):
+        yield {"kind": "delta", "text": padded[:2010]}
+        await asyncio.wait_for(release.wait(), 1)
+        yield {"kind": "delta", "text": padded[2010:]}
+
+    monkeypatch.setattr(main, "lesson_turn_stream", lesson_turn_stream)
+
+    body = json.dumps({"project_id": 1, "topic_id": "step-2", "goal": GOAL, "topic": TOPIC}).encode()
+    sent = []
+
+    async def run():
+        received = asyncio.Event()
+
+        async def receive():
+            if not received.is_set():
+                received.set()
+                return {"type": "http.request", "body": body, "more_body": False}
+            await asyncio.Event().wait()
+
+        async def send(message):
+            sent.append(message)
+            if b"event: delta" in message.get("body", b""):
+                release.set()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/lessons/stream",
+            "raw_path": b"/api/lessons/stream",
+            "query_string": b"",
+            "root_path": "",
+            "headers": [(b"accept-encoding", b"gzip"), (b"content-type", b"application/json")],
+            "client": ("test", 1),
+            "server": ("test", 80),
+        }
+        await app(scope, receive, send)
+        while main._spawned:
+            await asyncio.gather(*main._spawned)
+
+    asyncio.run(run())
+    assert b"content-encoding" not in dict(sent[0]["headers"])
+    text = b"".join(message.get("body", b"") for message in sent[1:]).decode()
+    assert read_events(text)[0] == ("delta", {"text": padded[:2010]})
+    assert read_events(text)[-1][0] == "done"
+
+
+def test_migrate_sends_the_schema_in_one_round_trip(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    sent = []
+
+    class Conn:
+        async def execute(self, query, params=None):
+            sent.append(query)
+
+        @asynccontextmanager
+        async def transaction(self):
+            yield
+
+    @asynccontextmanager
+    async def database():
+        yield Conn()
+
+    monkeypatch.setattr(db, "database", database)
+    asyncio.run(db.migrate())
+    assert len(sent) == 1
+    assert sent[0].startswith("SELECT pg_advisory_xact_lock")
+    assert sent[0].count("CREATE TABLE IF NOT EXISTS") == 8
+
+
+def test_general_chat_saves_no_turn_when_its_context_fails_to_load(signed_in, monkeypatch):
+    saved = []
+
+    async def empty(user_id):
+        return []
+
+    async def broken(user_id):
+        raise db.DatabaseNotConfigured("down")
+
+    async def start_general_turn(user_id, prompt, attachments):
+        saved.append(prompt)
+        return 7, []
+
+    monkeypatch.setattr(db, "memories", broken)
+    monkeypatch.setattr(db, "projects", empty)
+    monkeypatch.setattr(db, "mastery_nodes", empty)
+    monkeypatch.setattr(db, "start_general_turn", start_general_turn)
+    res = client.post("/api/general-chat", json={"content": "hello"})
+    assert res.status_code == 503
+    assert saved == []
+
+
+def test_two_followers_each_restart_cleanly_when_the_prefetch_draft_fails(prefetch_stores, monkeypatch):
+    prefetch_stores["topics"] = prefetch_stores["topics"][:1]
+    text = json.dumps(lesson())
+    calls = [0]
+    both_following = asyncio.Event()
+
+    async def lesson_turn_stream(goal, topic, prior=None, depth="standard"):
+        calls[0] += 1
+        if calls[0] <= 2:
+            yield {"kind": "delta", "text": "{broken"}
+            if calls[0] == 1:
+                await asyncio.wait_for(both_following.wait(), 1)
+            return
+        for start in range(0, len(text), 7):
+            yield {"kind": "delta", "text": text[start : start + 7]}
+            if start == 0:
+                # The other client attaches to this draft while it is still being written.
+                await asyncio.wait_for(second_attached.wait(), 1)
+
+    monkeypatch.setattr(main, "lesson_turn_stream", lesson_turn_stream)
+    serve_graphs(monkeypatch, graph())
+    req = main.LessonRequest.model_validate(
+        {"project_id": 1, "topic_id": "step-1", "goal": GOAL, "topic": TOPIC}
+    )
+    second_attached = asyncio.Event()
+    good_seen = [0]
+    broken_seen = [0]
+
+    async def follow():
+        res = await main.stream_lesson(req, user_id="user")
+        blocks = []
+        async for block in res.body_iterator:
+            blocks.append(block)
+            if "{broken" in block:
+                broken_seen[0] += 1
+                if broken_seen[0] == 2:
+                    both_following.set()
+            if '{\\"objec' in block:
+                good_seen[0] += 1
+                if good_seen[0] == 2:
+                    second_attached.set()
+        return read_events("".join(blocks))
+
+    async def run():
+        prefetch_task = asyncio.create_task(main.prefetch("user", 1, 0, count=1))
+        while ("user", 1, "step-1") not in main._inflight:
+            await asyncio.sleep(0)
+        results = await asyncio.gather(follow(), follow())
+        await prefetch_task
+        while main._spawned:
+            await asyncio.gather(*main._spawned)
+        return results
+
+    for events in asyncio.run(run()):
+        segments = [""]
+        for event, data in events:
+            if event == "reset":
+                segments.append("")
+            elif event == "delta":
+                segments[-1] += data["text"]
+        # Each draft a client draws starts after a reset; text from two drafts is never joined.
+        assert all(segment in ("", "{broken") or text.startswith(segment) for segment in segments)
+        assert events[-1][0] == "done"
+    assert main._inflight == {}

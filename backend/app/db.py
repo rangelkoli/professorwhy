@@ -67,12 +67,14 @@ async def connection_pool(url: str) -> AsyncConnectionPool:
             return pool
         pool = AsyncConnectionPool(
             _connection_url(url),
-            min_size=1,
+            min_size=4,
             max_size=8,
+            timeout=10,
             open=False,
             kwargs={"autocommit": True, "connect_timeout": 10},
         )
-        await pool.open(wait=True, timeout=10)
+        # ponytail: the first checkout waits for a connection; the rest of the warm set fills in behind it
+        await pool.open(wait=False)
         _pools[loop] = pool
         return pool
 
@@ -88,8 +90,8 @@ async def database():
 
 async def migrate():
     async with database() as conn, conn.transaction():
-        await conn.execute("SELECT pg_advisory_xact_lock(hashtext('professorwhy-schema'))")
-        await conn.execute("""
+        schema = ["SELECT pg_advisory_xact_lock(hashtext('professorwhy-schema'))"]
+        schema.append("""
             CREATE TABLE IF NOT EXISTS chat_turns (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 user_id text NOT NULL,
@@ -98,15 +100,15 @@ async def migrate():
                 created_at timestamptz NOT NULL DEFAULT now()
             )
             """)
-        await conn.execute("""
+        schema.append("""
             ALTER TABLE chat_turns
             ADD COLUMN IF NOT EXISTS attachments jsonb NOT NULL DEFAULT '[]'::jsonb
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE INDEX IF NOT EXISTS chat_turns_user_id_id_idx
             ON chat_turns (user_id, id)
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE TABLE IF NOT EXISTS projects (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 user_id text NOT NULL,
@@ -116,43 +118,43 @@ async def migrate():
                 created_at timestamptz NOT NULL DEFAULT now()
             )
             """)
-        await conn.execute("""
+        schema.append("""
             ALTER TABLE projects
             ADD COLUMN IF NOT EXISTS diagnostic jsonb NOT NULL DEFAULT '{}'::jsonb
             """)
-        await conn.execute("""
+        schema.append("""
             ALTER TABLE projects
             ADD COLUMN IF NOT EXISTS lessons jsonb NOT NULL DEFAULT '{}'::jsonb
             """)
-        await conn.execute("""
+        schema.append("""
             ALTER TABLE projects
             ADD COLUMN IF NOT EXISTS graphs jsonb NOT NULL DEFAULT '{}'::jsonb
             """)
-        await conn.execute("""
+        schema.append("""
             ALTER TABLE projects
             ADD COLUMN IF NOT EXISTS notes jsonb NOT NULL DEFAULT '{}'::jsonb
             """)
-        await conn.execute("""
+        schema.append("""
             ALTER TABLE projects
             ADD COLUMN IF NOT EXISTS note jsonb NOT NULL DEFAULT '[]'::jsonb
             """)
-        await conn.execute("""
+        schema.append("""
             ALTER TABLE projects
             ADD COLUMN IF NOT EXISTS logo text
             """)
-        await conn.execute("""
+        schema.append("""
             ALTER TABLE projects
             ADD COLUMN IF NOT EXISTS depth text NOT NULL DEFAULT 'standard'
             """)
-        await conn.execute("""
+        schema.append("""
             ALTER TABLE projects
             ADD COLUMN IF NOT EXISTS reviews jsonb NOT NULL DEFAULT '{}'::jsonb
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE INDEX IF NOT EXISTS projects_user_id_id_idx
             ON projects (user_id, id)
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE TABLE IF NOT EXISTS general_chat_turns (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 user_id text NOT NULL,
@@ -162,11 +164,11 @@ async def migrate():
                 created_at timestamptz NOT NULL DEFAULT now()
             )
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE INDEX IF NOT EXISTS general_chat_turns_user_id_id_idx
             ON general_chat_turns (user_id, id)
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE TABLE IF NOT EXISTS memories (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 user_id text NOT NULL,
@@ -174,11 +176,11 @@ async def migrate():
                 created_at timestamptz NOT NULL DEFAULT now()
             )
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE INDEX IF NOT EXISTS memories_user_id_idx
             ON memories (user_id)
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE TABLE IF NOT EXISTS mastery_nodes (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 user_id text NOT NULL,
@@ -188,23 +190,23 @@ async def migrate():
                 created_at timestamptz NOT NULL DEFAULT now()
             )
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE INDEX IF NOT EXISTS mastery_nodes_user_id_idx
             ON mastery_nodes (user_id)
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE INDEX IF NOT EXISTS memories_user_id_id_idx
             ON memories (user_id, id)
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE INDEX IF NOT EXISTS mastery_nodes_user_id_id_idx
             ON mastery_nodes (user_id, id)
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE UNIQUE INDEX IF NOT EXISTS mastery_nodes_user_title_idx
             ON mastery_nodes (user_id, lower(title))
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE TABLE IF NOT EXISTS check_attempts (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 user_id text NOT NULL,
@@ -219,11 +221,11 @@ async def migrate():
                 created_at timestamptz NOT NULL DEFAULT now()
             )
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE INDEX IF NOT EXISTS check_attempts_user_project_topic_idx
             ON check_attempts (user_id, project_id, topic_id, id)
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE TABLE IF NOT EXISTS ask_events (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 user_id text NOT NULL,
@@ -236,11 +238,11 @@ async def migrate():
                 created_at timestamptz NOT NULL DEFAULT now()
             )
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE INDEX IF NOT EXISTS ask_events_user_project_topic_idx
             ON ask_events (user_id, project_id, topic_id, id)
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE TABLE IF NOT EXISTS teach_back_attempts (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 user_id text NOT NULL,
@@ -255,16 +257,18 @@ async def migrate():
                 created_at timestamptz NOT NULL DEFAULT now()
             )
             """)
-        await conn.execute("""
+        schema.append("""
             CREATE INDEX IF NOT EXISTS teach_back_attempts_user_project_topic_idx
             ON teach_back_attempts (user_id, project_id, topic_id, id)
             """)
         for table in ("check_attempts", "teach_back_attempts"):
-            await conn.execute(f"""
+            schema.append(f"""
                 ALTER TABLE {table}
                 ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'lesson'
                 CHECK (source IN ('lesson', 'review'))
                 """)
+        # No parameters, so psycopg sends the schema as one multi-statement query: one round trip.
+        await conn.execute(";".join(schema))
 
 
 async def read_history(conn: AsyncConnection, user_id: str) -> list[dict]:
@@ -381,8 +385,8 @@ async def topic_ids(user_id: str, project_id: int) -> list[str] | None:
         return row and [topic.get("id") for topic in row[0]]
 
 
-async def complete_topic(user_id: str, project_id: int, topic_id: str) -> list[dict] | None:
-    """The roadmap after marking the topic done, or None when the project or topic is missing.
+async def complete_topic(user_id: str, project_id: int, topic_id: str) -> dict | None:
+    """The project after marking the topic done, or None when the project or topic is missing.
 
     A topic that becomes done with no memory card gets one, due for its first revision.
     """
@@ -406,11 +410,14 @@ async def complete_topic(user_id: str, project_id: int, topic_id: str) -> list[d
             upcoming = next((topic for topic in roadmap if topic.get("status") != "done"), None)
             if upcoming is not None:
                 upcoming["status"] = "current"
-        await conn.execute(
-            "UPDATE projects SET roadmap = %s, reviews = %s WHERE user_id = %s AND id = %s",
+        rows = await conn.execute(
+            f"""
+            UPDATE projects SET roadmap = %s, reviews = %s WHERE user_id = %s AND id = %s
+            RETURNING {PROJECT_COLUMNS}
+            """,
             (Jsonb(roadmap), Jsonb(reviews), user_id, project_id),
         )
-        return roadmap
+        return project_row(await rows.fetchone())
 
 
 async def course(user_id: str, project_id: int) -> dict | None:
