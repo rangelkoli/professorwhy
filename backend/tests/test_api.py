@@ -1979,9 +1979,18 @@ def serve_asks(monkeypatch, *answers):
     calls = []
 
     async def ask_turn_stream(
-        *, topic_title, objective, misconception, part, question, card="instruction", explain=False
+        *,
+        topic_title,
+        objective,
+        misconception,
+        part,
+        question,
+        card="instruction",
+        explain=False,
+        lesson="",
+        history=None,
     ):
-        calls.append((topic_title, objective, misconception, part, question, card, explain))
+        calls.append((topic_title, objective, misconception, part, question, card, explain, lesson, history))
         result = answers[min(len(calls), len(answers)) - 1]
         if isinstance(result, Exception):
             raise result
@@ -2019,8 +2028,11 @@ def test_ask_streams_the_answer(lessons, monkeypatch):
             "Why does a TTL expire?",
             "instruction",
             False,
+            calls[0][7],
+            [],
         )
     ]
+    assert "Section 0" in calls[0][7] and "An answer arrives with a lifetime attached." in calls[0][7]
     assert {event for event, _ in events} == {"delta", "done"}
     assert "".join(data["text"] for event, data in events if event == "delta") == answer
     assert events[-1] == ("done", {})
@@ -2032,8 +2044,25 @@ def test_ask_on_a_check_card_asks_for_a_hint_then_an_explanation(lessons, monkey
 
     assert post_ask(card="check", prose="A TTL caps staleness.").status_code == 200
     assert post_ask(card="check", explain=True, prose="A TTL caps staleness.").status_code == 200
-    assert calls[0][5:] == ("check", False)
-    assert calls[1][5:] == ("check", True)
+    assert calls[0][5:7] == ("check", False)
+    assert calls[1][5:7] == ("check", True)
+
+
+def test_ask_carries_the_whole_lesson_and_thread_history(lessons, monkeypatch):
+    lessons[("user", 1, "step-2")] = lesson()
+    calls = serve_asks(monkeypatch, "Because the lifetime ran out.")
+    history = [{"question": "Why?", "answer": "A TTL caps staleness."}]
+
+    assert post_ask(history=history).status_code == 200
+    assert calls[0][8] == history
+    assert "Section 0" in calls[0][7] and "Quiz:" in calls[0][7]
+
+
+def test_ask_rejects_too_much_history(lessons, monkeypatch):
+    calls = serve_asks(monkeypatch, "Because.")
+    too_many = [{"question": "q", "answer": "a"}] * 11
+    assert post_ask(history=too_many).status_code == 422
+    assert calls == []
 
 
 def test_ask_on_a_deep_lesson_uses_the_active_sublesson(lessons, monkeypatch):

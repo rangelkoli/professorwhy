@@ -6,6 +6,7 @@ import {
   draftLessonStream,
   draftSectionIndex,
   gradeTeachBack,
+  nextAskTarget,
   readDraft,
   sectionsOf,
   suggestions,
@@ -448,6 +449,17 @@ test("gradeTeachBack posts the attempt and maps the follow-up", async (t) => {
 
   const second = await gradeTeachBack("token", body);
   assert.equal(second.followUp, null);
+});
+
+test("a picked part starts a new thread, otherwise the section's latest doubt takes the turn", () => {
+  const asks = [
+    { id: 1, section: 0, turns: [{}, {}] },
+    { id: 2, section: 1, turns: [{}] },
+  ];
+  assert.equal(nextAskTarget(asks, 0, true), null);
+  assert.deepEqual(nextAskTarget(asks, 0, false), { threadId: 1, index: 2 });
+  assert.deepEqual(nextAskTarget(asks, 1, false), { threadId: 2, index: 1 });
+  assert.equal(nextAskTarget(asks, 2, false), null);
 });
 
 test("suggestions come from the lesson, or from its title when it has none", () => {

@@ -1406,6 +1406,27 @@ def lesson_scope(lesson: Lesson, section: int) -> tuple[str, str]:
     return (lesson.objective, lesson.misconception) if section == 0 else ("", "")
 
 
+def lesson_digest(lesson: Lesson) -> str:
+    """The whole lesson as text, so a doubt can reach any part of it."""
+    lines = [f"Objective: {lesson.objective}", f"Wrong picture it replaces: {lesson.misconception}"]
+    sections = (
+        [(sub.title, sub.objective, sub.misconception, sub.parts, sub.check) for sub in lesson.sublessons]
+        if lesson.sublessons is not None
+        else [("", lesson.objective, lesson.misconception, lesson.parts or [], lesson.check or [])]
+    )
+    for index, (title, objective, misconception, parts, checks) in enumerate(sections):
+        lines.append(f"Section {index}" + (f": {title}" if title else ""))
+        lines.append(f"Section objective: {objective}")
+        lines.append(f"Section wrong picture: {misconception}")
+        for part in parts:
+            lines.append(f"- {part.prose}")
+            if part.teachBack:
+                lines.append(f"  Teach-back prompt: {part.teachBack}")
+        for check in checks:
+            lines.append(f"Quiz: {check.question} Options: {'; '.join(check.options)}")
+    return "\n".join(lines)
+
+
 def teachback_scope(lesson: Lesson, section: int) -> tuple[str, list[str]] | None:
     """The objective and rubric the teach-back grades, or None when the section has none."""
     if lesson.sublessons is not None:
@@ -1720,6 +1741,11 @@ class LessonRequest(BaseModel):
     topic: DraftTopic
 
 
+class AskHistory(BaseModel):
+    question: Question
+    answer: Passage
+
+
 class AskRequest(BaseModel):
     project_id: int
     topic_id: Title
@@ -1728,6 +1754,7 @@ class AskRequest(BaseModel):
     explain: bool = False
     section: Annotated[int, Field(ge=0)] = 0
     prose: Passage | None = None
+    history: Annotated[list[AskHistory], Field(max_length=10)] = []
 
 
 async def chat_owner(user: dict = Depends(require_auth)) -> str:
@@ -2858,10 +2885,12 @@ async def ask_lesson(req: AskRequest, user_id: str = Depends(chat_owner)) -> Str
     topic = next((t for t in project["topics"] if t.get("id") == req.topic_id), None)
     if topic is None:
         raise HTTPException(status_code=404, detail="No such topic")
-    objective, misconception = "", ""
+    objective, misconception, digest = "", "", ""
     if stored is not None:
         try:
-            objective, misconception = lesson_scope(Lesson.model_validate(stored), req.section)
+            parsed = Lesson.model_validate(stored)
+            objective, misconception = lesson_scope(parsed, req.section)
+            digest = lesson_digest(parsed)
         except ValidationError:
             pass
     spawn(
@@ -2878,6 +2907,8 @@ async def ask_lesson(req: AskRequest, user_id: str = Depends(chat_owner)) -> Str
                 question=req.question,
                 card=req.card,
                 explain=req.explain,
+                lesson=digest,
+                history=[turn.model_dump() for turn in req.history],
             ):
                 yield sse("delta", {"text": piece})
             yield sse("done", {})
