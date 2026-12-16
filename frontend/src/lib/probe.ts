@@ -8,11 +8,13 @@ export type Quiz = {
   answer: number;
 };
 export type Depth = "standard" | "in_depth";
+export type Source = { title: string; url: string };
 export type RoadmapTopic = {
   title: string;
   objective: string;
   known: boolean;
   requires: number[];
+  sources?: Source[];
 };
 export type Conclusion = {
   kind: "conclusion";
@@ -27,13 +29,21 @@ export type Answer =
   | { chosen: number; confidence: Confidence; reasoning: string }
   | { chosen: null; confidence: null; reasoning: "" };
 export type Turn = (Clarify & { reply: string }) | (Quiz & Answer);
-export type Row = { id: string; title: string; body: string; known: boolean; requires: string[] };
+export type Row = {
+  id: string;
+  title: string;
+  body: string;
+  known: boolean;
+  requires: string[];
+  sources: Source[];
+};
 export type Topic = {
   id: string;
   title: string;
   body: string;
   status: "done" | "current" | "todo";
   requires: string[];
+  sources: Source[];
 };
 
 export function rowsFrom(roadmap: RoadmapTopic[]): Row[] {
@@ -43,6 +53,7 @@ export function rowsFrom(roadmap: RoadmapTopic[]): Row[] {
     body: topic.objective,
     known: topic.known,
     requires: topic.requires.map((ref) => `step-${ref + 1}`),
+    sources: topic.sources ?? [],
   }));
 }
 
@@ -59,8 +70,32 @@ export function topicsFrom(rows: Row[]): Topic[] {
       body: row.body,
       status: row.known ? "done" : index === current ? "current" : "todo",
       requires,
+      sources: row.sources ?? [],
     };
   });
+}
+
+export function host(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+}
+
+export function sourcesOf(
+  topics: { title: string; sources?: Source[] }[],
+): { title: string; url: string; topic: string }[] {
+  const seen = new Set<string>();
+  const out: { title: string; url: string; topic: string }[] = [];
+  for (const topic of topics) {
+    for (const source of topic.sources ?? []) {
+      if (seen.has(source.url)) continue;
+      seen.add(source.url);
+      out.push({ title: source.title, url: source.url, topic: topic.title });
+    }
+  }
+  return out;
 }
 
 export type Segment =

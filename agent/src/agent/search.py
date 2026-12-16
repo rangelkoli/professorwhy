@@ -1,3 +1,4 @@
+import asyncio
 import os
 from dataclasses import dataclass
 
@@ -118,6 +119,29 @@ async def web_search(query: str) -> str:
     return format_results(results)
 
 
+MAX_TOPIC_SOURCES = 3
+SOURCE_TIMEOUT = 8
+
+
+async def topic_sources(subject: str, titles: list[str]) -> list[list[dict]]:
+    """Up to MAX_TOPIC_SOURCES {title, url} results per topic title, searched in parallel.
+    Unvalidated: the backend checks the shape. A failed search yields an empty list."""
+    async def one(title: str) -> list[dict]:
+        try:
+            results = await asyncio.wait_for(
+                perplexity_search(f"{title} {subject}", limit=MAX_TOPIC_SOURCES),
+                SOURCE_TIMEOUT,
+            )
+        except (httpx.HTTPError, ValueError, TimeoutError):
+            return []
+        return [
+            {"title": (result.title.strip() or result.url)[:200], "url": result.url}
+            for result in results[:MAX_TOPIC_SOURCES]
+        ]
+
+    return list(await asyncio.gather(*(one(title) for title in titles)))
+
+
 if __name__ == "__main__":
     payload = {
         "results": [
@@ -146,4 +170,38 @@ if __name__ == "__main__":
     long_page = {"results": [{"status": {"type": "ok"}, "markdown": "a" * (MAX_CONTEXT_CHARS + 50)}]}
     assert len(parse_context(long_page)) == MAX_CONTEXT_CHARS
     assert parse_context({"results": [{"status": {"type": "ok"}, "markdown": "   "}]}) == ""
+
+    calls = []
+    original = perplexity_search
+
+    async def fake_search(query, limit=SEARCH_LIMIT):
+        calls.append((query, limit))
+        if query.startswith("Blank"):
+            return [SearchResult(title="", url="https://blank.test", snippet="")]
+        if query.startswith("Long"):
+            return [SearchResult(title="x" * 250, url="https://long.test", snippet="")]
+        if query.startswith("Value"):
+            raise ValueError("PERPLEXITY_API_KEY is not set")
+        if query.startswith("Connect"):
+            raise httpx.ConnectError("no route")
+        return [
+            SearchResult(title=f"{query} {i}", url=f"https://e.test/{i}", snippet="")
+            for i in range(5)
+        ]
+
+    perplexity_search = fake_search
+    try:
+        titles = ["Good", "Long", "Blank", "Value", "Connect"]
+        found = asyncio.run(topic_sources("Subject", titles))
+        assert len(found) == len(titles)
+        assert len(found[0]) == MAX_TOPIC_SOURCES
+        assert found[0][0] == {"title": "Good Subject 0", "url": "https://e.test/0"}
+        assert len(found[1]) == 1 and len(found[1][0]["title"]) == 200
+        assert found[2] == [{"title": "https://blank.test", "url": "https://blank.test"}]
+        assert found[3] == []
+        assert found[4] == []
+        assert calls[0] == ("Good Subject", MAX_TOPIC_SOURCES)
+        assert calls[1] == ("Long Subject", MAX_TOPIC_SOURCES)
+    finally:
+        perplexity_search = original
     print("ok")

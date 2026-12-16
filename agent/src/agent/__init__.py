@@ -1,8 +1,11 @@
+from .search import topic_sources
 from .graph import (
     GENERAL_CHAT_PROMPT,
     ask_turn_stream,
     build_graph,
+    chat_title,
     expand_roadmap,
+    extract_knowledge,
     general_chat_stream,
     grade_teachback,
     graph_turn,
@@ -18,7 +21,9 @@ __all__ = [
     "GENERAL_CHAT_PROMPT",
     "ask_turn_stream",
     "build_graph",
+    "chat_title",
     "expand_roadmap",
+    "extract_knowledge",
     "general_chat_stream",
     "grade_teachback",
     "graph_turn",
@@ -28,4 +33,5 @@ __all__ = [
     "probe_turn",
     "run_agent",
     "scenes_turn",
+    "topic_sources",
 ]

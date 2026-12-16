@@ -88,6 +88,202 @@ async def database():
         yield conn
 
 
+def _collapse(text) -> str:
+    return " ".join((text or "").split())
+
+
+def _clip(text, limit: int) -> str:
+    return (text or "")[:limit]
+
+
+def _merge_requires(existing, extra, self_ref=None) -> list:
+    out = []
+    for ref in list(existing or []) + list(extra or []):
+        if ref == self_ref or ref in out:
+            continue
+        out.append(ref)
+    return out
+
+
+async def _dedupe_mastery_nodes(conn: AsyncConnection) -> None:
+    rows = await conn.execute(
+        "SELECT id, user_id, requires, lower(btrim(title)) FROM mastery_nodes ORDER BY id"
+    )
+    groups: dict[tuple, list] = {}
+    for node_id, user_id, requires, key in await rows.fetchall():
+        groups.setdefault((user_id, key), []).append((node_id, list(requires or [])))
+    for entries in groups.values():
+        if len(entries) < 2:
+            continue
+        keeper_id, keeper_requires = entries[0]
+        merged = list(keeper_requires)
+        for node_id, requires in entries[1:]:
+            merged = _merge_requires(merged, requires, f"chat:{keeper_id}")
+            await conn.execute("DELETE FROM mastery_nodes WHERE id = %s", (node_id,))
+        if merged != keeper_requires:
+            await conn.execute(
+                "UPDATE mastery_nodes SET requires = %s WHERE id = %s",
+                (Jsonb(merged), keeper_id),
+            )
+
+
+async def _backfill_threads(conn: AsyncConnection) -> None:
+    rows = await conn.execute(
+        "SELECT DISTINCT user_id FROM general_chat_turns WHERE thread_id IS NULL"
+    )
+    for (user_id,) in await rows.fetchall():
+        first = await conn.execute(
+            """
+            SELECT prompt FROM general_chat_turns
+            WHERE user_id = %s AND thread_id IS NULL ORDER BY id LIMIT 1
+            """,
+            (user_id,),
+        )
+        (prompt,) = await first.fetchone()
+        bounds = await conn.execute(
+            """
+            SELECT min(created_at), max(created_at) FROM general_chat_turns
+            WHERE user_id = %s AND thread_id IS NULL
+            """,
+            (user_id,),
+        )
+        min_at, max_at = await bounds.fetchone()
+        title = _collapse(prompt)[:60] or "Previous chat"
+        inserted = await conn.execute(
+            """
+            INSERT INTO chat_threads (user_id, title, created_at, updated_at)
+            VALUES (%s, %s, %s, %s) RETURNING id
+            """,
+            (user_id, title, min_at, max_at),
+        )
+        thread_id, = await inserted.fetchone()
+        await conn.execute(
+            """
+            UPDATE general_chat_turns SET thread_id = %s
+            WHERE user_id = %s AND thread_id IS NULL
+            """,
+            (thread_id, user_id),
+        )
+
+
+async def _require_thread_id(conn: AsyncConnection) -> None:
+    rows = await conn.execute(
+        """
+        SELECT attnotnull FROM pg_attribute
+        WHERE attrelid = 'general_chat_turns'::regclass AND attname = 'thread_id'
+        """
+    )
+    row = await rows.fetchone()
+    if row is not None and not row[0]:
+        await conn.execute("ALTER TABLE general_chat_turns ALTER COLUMN thread_id SET NOT NULL")
+
+
+async def _applied(conn: AsyncConnection, name: str) -> bool:
+    rows = await conn.execute("SELECT 1 FROM app_migrations WHERE name = %s", (name,))
+    return await rows.fetchone() is not None
+
+
+async def _unify_graph(conn: AsyncConnection) -> None:
+    original: dict[int, list] = {}
+    rows = await conn.execute("SELECT id, requires FROM mastery_nodes ORDER BY id")
+    for node_id, requires in await rows.fetchall():
+        original[node_id] = list(requires or [])
+    nodes = {node_id: list(requires) for node_id, requires in original.items()}
+    projects = await conn.execute("SELECT id, user_id, title, roadmap FROM projects ORDER BY id")
+    ref_map: dict[str, str] = {}
+    migrated: list[tuple] = []
+    for project_id, user_id, project_title, roadmap in await projects.fetchall():
+        for topic in roadmap or []:
+            if topic.get("status") != "done":
+                continue
+            title = _collapse(topic.get("title"))
+            topic_id = topic.get("id")
+            if not title or topic_id is None:
+                continue
+            found = await conn.execute(
+                """
+                SELECT id FROM mastery_nodes
+                WHERE user_id = %s AND lower(btrim(title)) = lower(btrim(%s))
+                ORDER BY id LIMIT 1
+                """,
+                (user_id, title),
+            )
+            row = await found.fetchone()
+            if row is not None:
+                node_id = row[0]
+            else:
+                inserted = await conn.execute(
+                    """
+                    INSERT INTO mastery_nodes
+                        (user_id, title, summary, requires, source_type, source_id, source_label, kind)
+                    VALUES (%s, %s, %s, %s, 'project', %s, %s, 'topic')
+                    RETURNING id
+                    """,
+                    (
+                        user_id,
+                        title,
+                        _clip(topic.get("body"), 300),
+                        Jsonb([]),
+                        f"{project_id}:{topic_id}",
+                        project_title,
+                    ),
+                )
+                node_id, = await inserted.fetchone()
+                nodes[node_id] = []
+            ref_map[f"{project_id}:{topic_id}"] = f"chat:{node_id}"
+            migrated.append((project_id, node_id, topic.get("requires") or []))
+    for project_id, node_id, requires in migrated:
+        extras = [
+            ref_map[f"{project_id}:{req}"]
+            for req in requires
+            if f"{project_id}:{req}" in ref_map
+        ]
+        nodes[node_id] = _merge_requires(nodes[node_id], extras, f"chat:{node_id}")
+    for node_id, requires in nodes.items():
+        self_ref = f"chat:{node_id}"
+        remapped = []
+        for ref in requires:
+            if ref == self_ref:
+                continue
+            if ref in ref_map:
+                ref = ref_map[ref]
+            elif not str(ref).startswith("chat:"):
+                continue
+            if ref != self_ref and ref not in remapped:
+                remapped.append(ref)
+        nodes[node_id] = remapped
+    for node_id, requires in nodes.items():
+        if requires != original.get(node_id):
+            await conn.execute(
+                "UPDATE mastery_nodes SET requires = %s WHERE id = %s",
+                (Jsonb(requires), node_id),
+            )
+    await conn.execute(
+        "UPDATE mastery_nodes SET source_label = 'Legacy mastery node' WHERE source_label = ''"
+    )
+
+
+async def _run_data_migrations(conn: AsyncConnection) -> None:
+    if not await _applied(conn, "legacy-memories-v1"):
+        await conn.execute(
+            """
+            INSERT INTO knowledge_entries
+                (user_id, kind, text, summary, source_type, source_id, source_label, created_at, updated_at)
+            SELECT user_id, 'fact', fact, '', 'legacy', '', 'Legacy memory', created_at, created_at
+            FROM memories ORDER BY id
+            ON CONFLICT DO NOTHING
+            """
+        )
+        await conn.execute(
+            "INSERT INTO app_migrations (name) VALUES (%s)", ("legacy-memories-v1",)
+        )
+    if not await _applied(conn, "unify-graph-v1"):
+        await _unify_graph(conn)
+        await conn.execute(
+            "INSERT INTO app_migrations (name) VALUES (%s)", ("unify-graph-v1",)
+        )
+
+
 async def migrate():
     async with database() as conn, conn.transaction():
         schema = ["SELECT pg_advisory_xact_lock(hashtext('professorwhy-schema'))"]
@@ -181,6 +377,60 @@ async def migrate():
             ON memories (user_id)
             """)
         schema.append("""
+            CREATE TABLE IF NOT EXISTS chat_threads (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id text NOT NULL,
+                title text NOT NULL DEFAULT 'New chat',
+                created_at timestamptz NOT NULL DEFAULT now(),
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )
+            """)
+        schema.append("""
+            CREATE INDEX IF NOT EXISTS chat_threads_user_updated_idx
+            ON chat_threads (user_id, updated_at DESC, id DESC)
+            """)
+        schema.append("""
+            ALTER TABLE general_chat_turns
+            ADD COLUMN IF NOT EXISTS thread_id bigint REFERENCES chat_threads(id) ON DELETE CASCADE
+            """)
+        schema.append("""
+            CREATE INDEX IF NOT EXISTS general_chat_turns_user_thread_id_idx
+            ON general_chat_turns (user_id, thread_id, id)
+            """)
+        schema.append("""
+            CREATE TABLE IF NOT EXISTS knowledge_entries (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id text NOT NULL,
+                kind text NOT NULL CHECK (kind IN ('fact', 'concept', 'note', 'topic')),
+                text text NOT NULL,
+                summary text NOT NULL DEFAULT '',
+                source_type text NOT NULL DEFAULT 'legacy',
+                source_id text NOT NULL DEFAULT '',
+                source_label text NOT NULL DEFAULT '',
+                created_at timestamptz NOT NULL DEFAULT now(),
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )
+            """)
+        schema.append("""
+            CREATE INDEX IF NOT EXISTS knowledge_entries_user_id_idx
+            ON knowledge_entries (user_id)
+            """)
+        schema.append("""
+            CREATE UNIQUE INDEX IF NOT EXISTS knowledge_entries_user_text_idx
+            ON knowledge_entries (user_id, lower(btrim(text)))
+            """)
+        schema.append("""
+            CREATE INDEX IF NOT EXISTS knowledge_entries_search_idx
+            ON knowledge_entries
+            USING GIN (to_tsvector('english', text || ' ' || summary))
+            """)
+        schema.append("""
+            CREATE TABLE IF NOT EXISTS app_migrations (
+                name text PRIMARY KEY,
+                applied_at timestamptz NOT NULL DEFAULT now()
+            )
+            """)
+        schema.append("""
             CREATE TABLE IF NOT EXISTS mastery_nodes (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 user_id text NOT NULL,
@@ -190,6 +440,14 @@ async def migrate():
                 created_at timestamptz NOT NULL DEFAULT now()
             )
             """)
+        for column in (
+            "source_type text NOT NULL DEFAULT 'legacy'",
+            "source_id text NOT NULL DEFAULT ''",
+            "source_label text NOT NULL DEFAULT ''",
+            "kind text NOT NULL DEFAULT 'topic'",
+            "updated_at timestamptz NOT NULL DEFAULT now()",
+        ):
+            schema.append(f"ALTER TABLE mastery_nodes ADD COLUMN IF NOT EXISTS {column}")
         schema.append("""
             CREATE INDEX IF NOT EXISTS mastery_nodes_user_id_idx
             ON mastery_nodes (user_id)
@@ -202,10 +460,7 @@ async def migrate():
             CREATE INDEX IF NOT EXISTS mastery_nodes_user_id_id_idx
             ON mastery_nodes (user_id, id)
             """)
-        schema.append("""
-            CREATE UNIQUE INDEX IF NOT EXISTS mastery_nodes_user_title_idx
-            ON mastery_nodes (user_id, lower(title))
-            """)
+        schema.append("DROP INDEX IF EXISTS mastery_nodes_user_title_idx")
         schema.append("""
             CREATE TABLE IF NOT EXISTS check_attempts (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -269,6 +524,16 @@ async def migrate():
                 """)
         # No parameters, so psycopg sends the schema as one multi-statement query: one round trip.
         await conn.execute(";".join(schema))
+        await _dedupe_mastery_nodes(conn)
+        await conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS mastery_nodes_user_title_norm_idx
+            ON mastery_nodes (user_id, lower(btrim(title)))
+            """
+        )
+        await _backfill_threads(conn)
+        await _require_thread_id(conn)
+        await _run_data_migrations(conn)
 
 
 async def read_history(conn: AsyncConnection, user_id: str) -> list[dict]:
@@ -815,15 +1080,59 @@ async def finish_turn(user_id: str, turn_id: int, reply: str) -> list[dict]:
 
 
 
-MEMORY_LIMIT = 100
-MASTERY_LIMIT = 200
 GENERAL_HISTORY_LIMIT = 100
 GENERAL_CONTEXT_TURNS = 20
+KB_LIMIT = 1000
+GRAPH_LIMIT = 500
+KNOWLEDGE_KINDS = ("fact", "concept", "note", "topic")
 
 
-async def general_history(user_id: str) -> list[dict]:
+def _thread(row) -> dict:
+    return {
+        "id": row[0],
+        "title": row[1],
+        "created_at": row[2].isoformat(),
+        "updated_at": row[3].isoformat(),
+    }
+
+
+async def list_chats(user_id: str) -> list[dict]:
     async with database() as conn:
         rows = await conn.execute(
+            """
+            SELECT id, title, created_at, updated_at FROM chat_threads
+            WHERE user_id = %s ORDER BY updated_at DESC, id DESC
+            """,
+            (user_id,),
+        )
+        return [_thread(row) for row in await rows.fetchall()]
+
+
+async def create_chat(user_id: str) -> dict:
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            INSERT INTO chat_threads (user_id) VALUES (%s)
+            RETURNING id, title, created_at, updated_at
+            """,
+            (user_id,),
+        )
+        return _thread(await rows.fetchone())
+
+
+async def chat_thread(user_id: str, chat_id: int) -> dict | None:
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            SELECT id, title, created_at, updated_at FROM chat_threads
+            WHERE user_id = %s AND id = %s
+            """,
+            (user_id, chat_id),
+        )
+        row = await rows.fetchone()
+        if row is None:
+            return None
+        messages = await conn.execute(
             """
             SELECT prompt, reply,
               COALESCE((
@@ -833,100 +1142,225 @@ async def general_history(user_id: str) -> list[dict]:
             FROM (
                 SELECT id, prompt, reply, attachments
                 FROM general_chat_turns
-                WHERE user_id = %s
+                WHERE user_id = %s AND thread_id = %s
                 ORDER BY id DESC
                 LIMIT %s
             ) AS recent
             ORDER BY id
             """,
-            (user_id, GENERAL_HISTORY_LIMIT),
+            (user_id, chat_id, GENERAL_HISTORY_LIMIT),
         )
-        return messages_from_turns(await rows.fetchall())
+        thread = _thread(row)
+        thread["messages"] = messages_from_turns(await messages.fetchall())
+        return thread
 
 
-async def start_general_turn(
-    user_id: str, prompt: str, attachments: list[dict]
-) -> tuple[int, list[dict]]:
+async def rename_chat(
+    user_id: str, chat_id: int, title: str, only_if_default: bool = False
+) -> dict | None:
     async with database() as conn:
+        rows = await conn.execute(
+            """
+            UPDATE chat_threads SET title = %s, updated_at = now()
+            WHERE user_id = %s AND id = %s AND (NOT %s OR title = 'New chat')
+            RETURNING id, title, created_at, updated_at
+            """,
+            (title, user_id, chat_id, only_if_default),
+        )
+        row = await rows.fetchone()
+        return row and _thread(row)
+
+
+async def delete_chat(user_id: str, chat_id: int) -> bool:
+    async with database() as conn:
+        rows = await conn.execute(
+            "DELETE FROM chat_threads WHERE user_id = %s AND id = %s RETURNING id",
+            (user_id, chat_id),
+        )
+        return await rows.fetchone() is not None
+
+
+async def start_chat_turn(
+    user_id: str, chat_id: int, prompt: str, attachments: list[dict]
+) -> tuple[int, list[dict]] | None:
+    async with database() as conn, conn.transaction():
+        owned = await conn.execute(
+            "SELECT 1 FROM chat_threads WHERE user_id = %s AND id = %s FOR UPDATE",
+            (user_id, chat_id),
+        )
+        if await owned.fetchone() is None:
+            return None
         inserted = await conn.execute(
             """
-            INSERT INTO general_chat_turns (user_id, prompt, attachments)
-            VALUES (%s, %s, %s) RETURNING id
+            INSERT INTO general_chat_turns (user_id, thread_id, prompt, attachments)
+            VALUES (%s, %s, %s, %s) RETURNING id
             """,
-            (user_id, prompt, Jsonb(attachments)),
+            (user_id, chat_id, prompt, Jsonb(attachments)),
         )
         turn_id, = await inserted.fetchone()
+        await conn.execute(
+            "UPDATE chat_threads SET updated_at = now() WHERE user_id = %s AND id = %s",
+            (user_id, chat_id),
+        )
         rows = await conn.execute(
             """
             SELECT prompt, reply, '[]'::jsonb FROM (
                 SELECT id, prompt, reply
                 FROM general_chat_turns
-                WHERE user_id = %s AND id < %s AND reply IS NOT NULL
+                WHERE user_id = %s AND thread_id = %s AND id < %s AND reply IS NOT NULL
                 ORDER BY id DESC
                 LIMIT %s
             ) AS recent
             ORDER BY id
             """,
-            (user_id, turn_id, GENERAL_CONTEXT_TURNS),
+            (user_id, chat_id, turn_id, GENERAL_CONTEXT_TURNS),
         )
         messages = messages_from_turns(await rows.fetchall())
     messages.append({"role": "user", "content": prompt, "attachments": attachments})
     return turn_id, messages
 
 
-async def finish_general_turn(user_id: str, turn_id: int, reply: str) -> None:
-    async with database() as conn:
-        await conn.execute(
-            "UPDATE general_chat_turns SET reply = %s WHERE user_id = %s AND id = %s",
-            (reply, user_id, turn_id),
-        )
-
-
-async def memories(user_id: str) -> list[dict]:
-    async with database() as conn:
-        rows = await conn.execute(
-            "SELECT id, fact FROM memories WHERE user_id = %s ORDER BY id",
-            (user_id,),
-        )
-        return [{"id": row[0], "fact": row[1]} for row in await rows.fetchall()]
-
-
-async def remember(user_id: str, fact: str) -> dict | None:
-    """The stored memory, or None when the user already holds the limit."""
+async def finish_chat_turn(user_id: str, chat_id: int, turn_id: int, reply: str) -> None:
     async with database() as conn, conn.transaction():
         await conn.execute(
-            "SELECT pg_advisory_xact_lock(hashtext('memories:' || %s))", (user_id,)
+            """
+            UPDATE general_chat_turns SET reply = %s
+            WHERE user_id = %s AND thread_id = %s AND id = %s
+            """,
+            (reply, user_id, chat_id, turn_id),
         )
-        rows = await conn.execute(
-            "SELECT count(*) FROM memories WHERE user_id = %s", (user_id,)
+        await conn.execute(
+            "UPDATE chat_threads SET updated_at = now() WHERE user_id = %s AND id = %s",
+            (user_id, chat_id),
         )
-        (count,) = await rows.fetchone()
-        if count >= MEMORY_LIMIT:
-            return None
-        inserted = await conn.execute(
-            "INSERT INTO memories (user_id, fact) VALUES (%s, %s) RETURNING id",
-            (user_id, fact),
-        )
-        memory_id, = await inserted.fetchone()
-        return {"id": memory_id, "fact": fact}
 
 
-async def forget(user_id: str, memory_id: int) -> bool:
+ENTRY_COLUMNS = "id, kind, text, summary, source_type, source_id, source_label, created_at"
+
+
+def _entry(row) -> dict:
+    return {
+        "id": row[0],
+        "kind": row[1],
+        "text": row[2],
+        "summary": row[3],
+        "source_type": row[4],
+        "source_id": row[5],
+        "source_label": row[6],
+        "created_at": row[7].isoformat(),
+    }
+
+
+async def knowledge_entries(user_id: str, limit: int = 200) -> list[dict]:
     async with database() as conn:
         rows = await conn.execute(
-            "DELETE FROM memories WHERE user_id = %s AND id = %s RETURNING id",
-            (user_id, memory_id),
+            f"""
+            SELECT {ENTRY_COLUMNS} FROM knowledge_entries
+            WHERE user_id = %s ORDER BY created_at DESC, id DESC LIMIT %s
+            """,
+            (user_id, limit),
+        )
+        return [_entry(row) for row in await rows.fetchall()]
+
+
+async def search_knowledge(user_id: str, query: str, limit: int = 8) -> list[dict]:
+    query = _collapse(query)
+    if not query:
+        return []
+    async with database() as conn:
+        rows = await conn.execute(
+            f"""
+            SELECT {ENTRY_COLUMNS} FROM knowledge_entries
+            WHERE user_id = %s
+              AND to_tsvector('english', text || ' ' || summary) @@ plainto_tsquery('english', %s)
+            ORDER BY ts_rank(
+                to_tsvector('english', text || ' ' || summary),
+                plainto_tsquery('english', %s)
+            ) DESC, id DESC
+            LIMIT %s
+            """,
+            (user_id, query, query, limit),
+        )
+        return [_entry(row) for row in await rows.fetchall()]
+
+
+async def save_knowledge(
+    user_id: str,
+    kind: str,
+    text: str,
+    summary: str = "",
+    source_type: str = "chat",
+    source_id: str = "",
+    source_label: str = "",
+) -> dict | None:
+    if kind not in KNOWLEDGE_KINDS:
+        raise ValueError(f"Unknown knowledge kind: {kind}")
+    text = _collapse(text)
+    summary = _collapse(summary)
+    async with database() as conn, conn.transaction():
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtext('knowledge:' || %s))", (user_id,)
+        )
+        existing = await conn.execute(
+            f"""
+            SELECT {ENTRY_COLUMNS} FROM knowledge_entries
+            WHERE user_id = %s AND lower(btrim(text)) = lower(btrim(%s))
+            LIMIT 1
+            """,
+            (user_id, text),
+        )
+        row = await existing.fetchone()
+        if row is not None:
+            updated_summary = summary if not row[3] and summary else row[3]
+            legacy = row[4] == "legacy"
+            updated = await conn.execute(
+                f"""
+                UPDATE knowledge_entries
+                SET summary = %s, source_type = %s, source_id = %s, source_label = %s,
+                    updated_at = now()
+                WHERE id = %s RETURNING {ENTRY_COLUMNS}
+                """,
+                (
+                    updated_summary,
+                    source_type if legacy else row[4],
+                    source_id if legacy else row[5],
+                    source_label if legacy else row[6],
+                    row[0],
+                ),
+            )
+            entry = _entry(await updated.fetchone())
+            entry["created"] = False
+            return entry
+        count_rows = await conn.execute(
+            "SELECT count(*) FROM knowledge_entries WHERE user_id = %s", (user_id,)
+        )
+        (count,) = await count_rows.fetchone()
+        if count >= KB_LIMIT:
+            return None
+        inserted = await conn.execute(
+            f"""
+            INSERT INTO knowledge_entries
+                (user_id, kind, text, summary, source_type, source_id, source_label)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            RETURNING {ENTRY_COLUMNS}
+            """,
+            (user_id, kind, text, summary, source_type, source_id, source_label),
+        )
+        entry = _entry(await inserted.fetchone())
+        entry["created"] = True
+        return entry
+
+
+async def forget_knowledge(user_id: str, entry_id: int) -> bool:
+    async with database() as conn:
+        rows = await conn.execute(
+            "DELETE FROM knowledge_entries WHERE user_id = %s AND id = %s RETURNING id",
+            (user_id, entry_id),
         )
         return await rows.fetchone() is not None
 
 
-async def mastery_nodes(user_id: str) -> list[dict]:
-    async with database() as conn:
-        rows = await conn.execute(
-            "SELECT id, title, summary, requires FROM mastery_nodes WHERE user_id = %s ORDER BY id",
-            (user_id,),
-        )
-        return [_node(row) for row in await rows.fetchall()]
+NODE_COLUMNS = "id, title, summary, requires, kind, source_type, source_id, source_label"
 
 
 def _node(row) -> dict:
@@ -935,41 +1369,84 @@ def _node(row) -> dict:
         "title": row[1],
         "summary": row[2],
         "requires": row[3],
+        "kind": row[4],
+        "source_type": row[5],
+        "source_id": row[6],
+        "source_label": row[7],
     }
 
 
-async def add_mastery_node(
-    user_id: str, title: str, summary: str, requires: list[str]
+async def graph_nodes(user_id: str) -> list[dict]:
+    async with database() as conn:
+        rows = await conn.execute(
+            f"SELECT {NODE_COLUMNS} FROM mastery_nodes WHERE user_id = %s ORDER BY id",
+            (user_id,),
+        )
+        return [_node(row) for row in await rows.fetchall()]
+
+
+async def add_graph_node(
+    user_id: str,
+    title: str,
+    summary: str = "",
+    requires: list[str] | None = None,
+    kind: str = "topic",
+    source_type: str = "chat",
+    source_id: str = "",
+    source_label: str = "",
 ) -> dict | None:
-    """The new or existing node with that title, or None when the user holds the limit."""
+    title = _collapse(title)[:120]
+    summary = (summary or "")[:300]
     async with database() as conn, conn.transaction():
         await conn.execute(
-            "SELECT pg_advisory_xact_lock(hashtext('mastery:' || %s))", (user_id,)
+            "SELECT pg_advisory_xact_lock(hashtext('graph:' || %s))", (user_id,)
         )
         existing = await conn.execute(
-            "SELECT id, title, summary, requires FROM mastery_nodes WHERE user_id = %s AND lower(title) = lower(%s)",
+            f"""
+            SELECT {NODE_COLUMNS} FROM mastery_nodes
+            WHERE user_id = %s AND lower(btrim(title)) = lower(btrim(%s))
+            """,
             (user_id, title),
         )
         row = await existing.fetchone()
         if row is not None:
-            return _node(row)
-        rows = await conn.execute(
+            merged = _merge_requires(row[3], requires or [], f"chat:{row[0]}")
+            updated = await conn.execute(
+                f"""
+                UPDATE mastery_nodes SET requires = %s, summary = %s, updated_at = now()
+                WHERE id = %s RETURNING {NODE_COLUMNS}
+                """,
+                (Jsonb(merged), row[2] or summary, row[0]),
+            )
+            return _node(await updated.fetchone())
+        count_rows = await conn.execute(
             "SELECT count(*) FROM mastery_nodes WHERE user_id = %s", (user_id,)
         )
-        (count,) = await rows.fetchone()
-        if count >= MASTERY_LIMIT:
+        (count,) = await count_rows.fetchone()
+        if count >= GRAPH_LIMIT:
             return None
         inserted = await conn.execute(
-            """
-            INSERT INTO mastery_nodes (user_id, title, summary, requires)
-            VALUES (%s, %s, %s, %s) RETURNING id, title, summary, requires
+            f"""
+            INSERT INTO mastery_nodes
+                (user_id, title, summary, requires, kind, source_type, source_id, source_label)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING {NODE_COLUMNS}
             """,
-            (user_id, title, summary, Jsonb(requires)),
+            (
+                user_id,
+                title,
+                summary,
+                Jsonb(_merge_requires([], requires or [])),
+                kind,
+                source_type,
+                source_id,
+                source_label,
+            ),
         )
         return _node(await inserted.fetchone())
 
 
-async def delete_mastery_node(user_id: str, node_id: int) -> bool:
+async def delete_graph_node(user_id: str, node_id: int) -> bool:
     ref = f"chat:{node_id}"
     async with database() as conn, conn.transaction():
         rows = await conn.execute(
@@ -983,6 +1460,133 @@ async def delete_mastery_node(user_id: str, node_id: int) -> bool:
             (ref, user_id, ref),
         )
         return True
+
+
+async def on_project_created(
+    user_id: str,
+    project_id: int,
+    title: str,
+    goal: str,
+    roadmap: list[dict],
+    diagnostic: dict,
+) -> None:
+    if _collapse(goal):
+        await save_knowledge(
+            user_id,
+            "topic",
+            goal,
+            source_type="project",
+            source_id=str(project_id),
+            source_label=title,
+        )
+    for strand in (diagnostic or {}).get("strands", []) or []:
+        name = strand.get("strand")
+        if not name:
+            continue
+        await save_knowledge(
+            user_id,
+            "concept",
+            name,
+            strand.get("assessment", ""),
+            source_type="project",
+            source_id=str(project_id),
+            source_label=title,
+        )
+    nodes = await graph_nodes(user_id)
+    node_ids = {
+        node["source_id"]: node["id"]
+        for node in nodes
+        if node["source_type"] == "project"
+    }
+    topics_by_id = {topic.get("id"): topic for topic in roadmap or []}
+    visiting: set = set()
+
+    async def ensure(topic):
+        topic_id = topic.get("id")
+        topic_title = _collapse(topic.get("title"))
+        if topic_id is None or not topic_title:
+            return None
+        source_id = f"{project_id}:{topic_id}"
+        if topic_id in visiting:
+            return None
+        visiting.add(topic_id)
+        requires = []
+        for req_id in topic.get("requires") or []:
+            req_topic = topics_by_id.get(req_id)
+            if req_topic is None or req_topic.get("status") != "done":
+                continue
+            req_node = await ensure(req_topic)
+            if req_node is not None:
+                requires.append(req_node)
+        node = await add_graph_node(
+            user_id,
+            title=topic_title,
+            summary=_clip(topic.get("body"), 300),
+            requires=requires,
+            kind="topic",
+            source_type="project",
+            source_id=source_id,
+            source_label=title,
+        )
+        visiting.discard(topic_id)
+        if node is None:
+            return None
+        node_ids[source_id] = node["id"]
+        return node["id"]
+
+    for topic in roadmap or []:
+        if topic.get("status") == "done":
+            await ensure(topic)
+
+
+async def on_topic_completed(user_id: str, project_id: int, topic_id: str) -> None:
+    async with database() as conn:
+        rows = await conn.execute(
+            "SELECT title, roadmap FROM projects WHERE user_id = %s AND id = %s",
+            (user_id, project_id),
+        )
+        row = await rows.fetchone()
+    if row is None:
+        return
+    project_title, roadmap = row
+    topic = next((item for item in roadmap or [] if item.get("id") == topic_id), None)
+    if topic is None:
+        return
+    title = _collapse(topic.get("title"))
+    if not title:
+        return
+    summary = _clip(topic.get("body"), 300)
+    nodes = await graph_nodes(user_id)
+    node_ids = {
+        node["source_id"]: node["id"]
+        for node in nodes
+        if node["source_type"] == "project"
+    }
+    requires = [
+        node_ids[f"{project_id}:{req}"]
+        for req in topic.get("requires") or []
+        if f"{project_id}:{req}" in node_ids
+    ]
+    await add_graph_node(
+        user_id,
+        title=title,
+        summary=summary,
+        requires=requires,
+        kind="topic",
+        source_type="project",
+        source_id=f"{project_id}:{topic_id}",
+        source_label=project_title,
+    )
+    await save_knowledge(
+        user_id,
+        "topic",
+        title,
+        summary,
+        source_type="project",
+        source_id=f"{project_id}:{topic_id}",
+        source_label=project_title,
+    )
+
 
 if __name__ == "__main__":
     asyncio.run(migrate())

@@ -10,10 +10,40 @@ import { KnowledgeGraph, LessonStage, RoadmapMap, WarmLessonView } from "@/compo
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { loadLesson, loadProjects, type Project } from "@/lib/projects";
+import { host, sourcesOf } from "@/lib/probe";
 import { dueCount, isDue, nextDue } from "@/lib/review";
 
 // ponytail: auth() needs the request, so this route can't prerender
 export const instant = false;
+
+function RoadmapSources({ topics }: { topics: Project["topics"] }) {
+  const sources = sourcesOf(topics);
+  if (sources.length === 0) return null;
+  return (
+    <details className="mt-4 rounded-xl border border-border bg-card px-4 py-3 text-sm">
+      <summary className="cursor-pointer font-medium focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
+        Sources <span className="text-muted-foreground tabular-nums">· {sources.length}</span>
+      </summary>
+      <ul className="mt-3 space-y-2">
+        {sources.map((source) => (
+          <li key={source.url} className="min-w-0">
+            <a
+              href={source.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium break-words underline-offset-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+            >
+              {source.title}
+            </a>
+            <span className="ml-2 text-xs text-muted-foreground">
+              {host(source.url)} · {source.topic}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
 
 function ProjectDashboard({ project, concepts }: { project: Project; concepts: string | null }) {
   const total = project.topics.length;
@@ -195,6 +225,7 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
           ) : (
             <CardContent className="min-w-0">
               <RoadmapMap project={project} />
+              <RoadmapSources topics={project.topics} />
             </CardContent>
           )}
         </Card>

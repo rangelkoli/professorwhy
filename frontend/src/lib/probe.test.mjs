@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { blockedReason, rowsFrom, runs, segments, topicsFrom } from "./probe.ts";
+import { blockedReason, host, rowsFrom, runs, segments, sourcesOf, topicsFrom } from "./probe.ts";
 
 const row = (id, known, title = `Topic ${id}`, requires = []) => ({
   id,
@@ -9,6 +9,7 @@ const row = (id, known, title = `Topic ${id}`, requires = []) => ({
   body: `Objective ${id}`,
   known,
   requires,
+  sources: [],
 });
 const statuses = (rows) => topicsFrom(rows).map((topic) => topic.status);
 
@@ -18,9 +19,60 @@ test("roadmap topics become rows with step ids and requires", () => {
     { title: "Caching", objective: "Explain a TTL.", known: false, requires: [0] },
   ]);
   assert.deepEqual(rows, [
-    { id: "step-1", title: "DNS", body: "Trace a lookup.", known: true, requires: [] },
-    { id: "step-2", title: "Caching", body: "Explain a TTL.", known: false, requires: ["step-1"] },
+    { id: "step-1", title: "DNS", body: "Trace a lookup.", known: true, requires: [], sources: [] },
+    {
+      id: "step-2",
+      title: "Caching",
+      body: "Explain a TTL.",
+      known: false,
+      requires: ["step-1"],
+      sources: [],
+    },
   ]);
+});
+
+test("rowsFrom defaults missing sources to an empty list", () => {
+  const rows = rowsFrom([{ title: "DNS", objective: "Trace a lookup.", known: false, requires: [] }]);
+  assert.deepEqual(rows[0].sources, []);
+});
+
+test("rowsFrom carries sources through", () => {
+  const sources = [{ title: "Guide", url: "https://guide.test" }];
+  const rows = rowsFrom([
+    { title: "DNS", objective: "Trace a lookup.", known: false, requires: [], sources },
+  ]);
+  assert.deepEqual(rows[0].sources, sources);
+});
+
+test("sourcesOf dedupes by url across topics keeping the first topic and order", () => {
+  const topics = [
+    {
+      title: "DNS",
+      sources: [
+        { title: "A", url: "https://a.test" },
+        { title: "B", url: "https://b.test" },
+      ],
+    },
+    {
+      title: "Caching",
+      sources: [
+        { title: "B again", url: "https://b.test" },
+        { title: "C", url: "https://c.test" },
+      ],
+    },
+    { title: "Legacy" },
+  ];
+  assert.deepEqual(sourcesOf(topics), [
+    { title: "A", url: "https://a.test", topic: "DNS" },
+    { title: "B", url: "https://b.test", topic: "DNS" },
+    { title: "C", url: "https://c.test", topic: "Caching" },
+  ]);
+});
+
+test("host strips www and falls back to the input on an invalid url", () => {
+  assert.equal(host("https://www.example.com/a/b"), "example.com");
+  assert.equal(host("https://docs.example.org/x"), "docs.example.org");
+  assert.equal(host("not a url"), "not a url");
 });
 
 test("a mixed list marks known rows done and the first gap current", () => {
@@ -57,6 +109,7 @@ test("titles are trimmed and the rest is carried over", () => {
       body: "Objective step-1",
       status: "current",
       requires: [],
+      sources: [],
     },
   ]);
 });
