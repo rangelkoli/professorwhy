@@ -38,6 +38,7 @@ def test_synthesize_caches_by_text(monkeypatch, tmp_path):
             return np.array([0.1, -0.1], dtype=np.float32), 24000
 
     monkeypatch.delenv("CARTESIA_API_KEY", raising=False)
+    monkeypatch.setenv("TTS_PROVIDER", "kokoro")
     monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(tts, "get_kokoro", lambda: FakeKokoro())
     first = tts.synthesize("hello")
@@ -93,6 +94,7 @@ def test_synthesize_double_checks_cache_under_lock(monkeypatch, tmp_path):
             return np.array([0.1, -0.1], dtype=np.float32), 24000
 
     monkeypatch.delenv("CARTESIA_API_KEY", raising=False)
+    monkeypatch.setenv("TTS_PROVIDER", "kokoro")
     monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(tts, "get_kokoro", lambda: SlowKokoro())
     results = []
@@ -132,6 +134,7 @@ def test_cartesia_synthesize_uses_skylar_and_caches(monkeypatch, tmp_path):
         return FakeResponse()
 
     monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
+    monkeypatch.delenv("TTS_PROVIDER", raising=False)
     monkeypatch.setenv("CARTESIA_API_KEY", "test-key")
     monkeypatch.delenv("CARTESIA_MODEL_ID", raising=False)
     monkeypatch.delenv("CARTESIA_VOICE_ID", raising=False)
@@ -153,6 +156,51 @@ def test_cartesia_synthesize_uses_skylar_and_caches(monkeypatch, tmp_path):
     assert body["voice"] == {"mode": "id", "id": "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"}
     assert body["output_format"] == {"container": "wav", "encoding": "pcm_s16le", "sample_rate": 24000}
     assert len(list(tmp_path.glob("*.wav"))) == 1
+
+
+def test_cartesia_default_without_key_raises_and_never_uses_kokoro(monkeypatch):
+    kokoro_calls = []
+    monkeypatch.delenv("TTS_PROVIDER", raising=False)
+    monkeypatch.delenv("CARTESIA_API_KEY", raising=False)
+    monkeypatch.setattr(tts, "get_kokoro", lambda: kokoro_calls.append(1))
+
+    with pytest.raises(RuntimeError) as exc:
+        tts.synthesize("hello")
+    assert "CARTESIA_API_KEY" in str(exc.value)
+    assert "TTS_PROVIDER=kokoro" in str(exc.value)
+    assert kokoro_calls == []
+
+
+def test_kokoro_wins_over_cartesia_key(monkeypatch, tmp_path):
+    calls = []
+    urlopen_calls = []
+
+    class FakeKokoro:
+        def create(self, text, voice, speed, lang):
+            calls.append(text)
+            return np.array([0.1, -0.1], dtype=np.float32), 24000
+
+    def fake_urlopen(*args, **kwargs):
+        urlopen_calls.append(args)
+        raise AssertionError("urlopen should not be called when TTS_PROVIDER=kokoro")
+
+    monkeypatch.setenv("TTS_PROVIDER", "kokoro")
+    monkeypatch.setenv("CARTESIA_API_KEY", "test-key")
+    monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(tts, "get_kokoro", lambda: FakeKokoro())
+    monkeypatch.setattr(tts.urllib.request, "urlopen", fake_urlopen)
+
+    tts.synthesize("hello")
+    assert calls == ["hello"]
+    assert urlopen_calls == []
+
+
+def test_unknown_tts_provider_raises_value_error(monkeypatch):
+    monkeypatch.setenv("TTS_PROVIDER", "bogus")
+
+    with pytest.raises(ValueError) as exc:
+        tts.synthesize("hello")
+    assert "TTS_PROVIDER" in str(exc.value)
 
 
 def test_fix_wav_sizes_repairs_streaming_header():
