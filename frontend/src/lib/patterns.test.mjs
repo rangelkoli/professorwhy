@@ -389,7 +389,7 @@ test("bidirectional state and network edges keep labels and curves separate", ()
   const stateArrows = actionsOf(state).filter((a) => a.op === "arrow" && (a.id === "go" || a.id === "back"));
   assert.equal(stateArrows.length, 2);
   assert.ok(stateArrows.every((a) => a.curve === true));
-  assert.ok(stateArrows.every((a) => a.labelAt === undefined));
+  assert.notDeepEqual(stateArrows[0].labelAt, stateArrows[1].labelAt);
 
   const network = compilePattern({
     title: "Net",
@@ -406,7 +406,7 @@ test("bidirectional state and network edges keep labels and curves separate", ()
   const netArrows = actionsOf(network).filter((a) => a.op === "arrow" && (a.id === "out" || a.id === "in"));
   assert.equal(netArrows.length, 2);
   assert.ok(netArrows.every((a) => a.curve === true));
-  assert.ok(netArrows.every((a) => a.bend === undefined && a.labelAt === undefined));
+  assert.notDeepEqual(netArrows[0].labelAt, netArrows[1].labelAt);
 });
 
 test("an empty first beat does not draw structural handles twice", () => {
@@ -451,4 +451,46 @@ test("quadrant y-axis points up and stacked transform label clears the arrow", (
   });
   const arrow = actionsOf(stacked).find((a) => a.op === "arrow" && a.id === "transform:arrow");
   assert.equal(arrow.labelAt[0], 318);
+});
+
+test("a wrap-up beat with no reveal or focus does not dim structural scenes", () => {
+  const plot = compilePattern({
+    title: "Plot",
+    pattern: "plot",
+    data: { values: [{ label: "A", value: 1 }, { label: "B", value: 2 }, { label: "C", value: 3 }] },
+    beats: [
+      { say: "First.", reveal: ["v0"], focus: ["v0"] },
+      { say: "Second.", reveal: ["v1"], focus: ["v1"] },
+      { say: "Third.", reveal: ["v2"], focus: ["v2"] },
+      { say: "So it grows." },
+    ],
+  });
+  const last = plot.beats[3];
+  assert.equal(last.focus, undefined);
+  assert.equal(last.write.length, 0);
+});
+
+test("network hub chords place labels apart", () => {
+  const network = compilePattern({
+    title: "Hub",
+    pattern: "network",
+    data: {
+      nodes: Array.from({ length: 7 }, (_, i) => ({ id: `n${i}`, label: `N${i}` })),
+      edges: [
+        { id: "e1", from: "n0", to: "n2", label: "sends" },
+        { id: "e2", from: "n0", to: "n3", label: "sends" },
+        { id: "e3", from: "n0", to: "n4", label: "sends" },
+      ],
+    },
+    beats: [{ say: "All.", reveal: ["n0", "n2", "n3", "n4", "e1", "e2", "e3"] }],
+  });
+  const labels = actionsOf(network)
+    .filter((a) => a.op === "arrow" && a.label)
+    .map((a) => a.labelAt);
+  assert.equal(labels.length, 3);
+  for (let i = 0; i < labels.length; i++) {
+    for (let j = i + 1; j < labels.length; j++) {
+      assert.ok(Math.hypot(labels[i][0] - labels[j][0], labels[i][1] - labels[j][1]) > 12);
+    }
+  }
 });

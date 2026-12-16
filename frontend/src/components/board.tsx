@@ -216,23 +216,17 @@ function Mark({ mark, markers }: { mark: Shown; markers: string }) {
     case "box": {
       const cx = action.at[0] + action.w / 2;
       const cy = action.at[1] + action.h / 2;
-      const showIcon = Boolean(action.icon) && !(action.note && action.h < 40);
+      const showIcon = Boolean(action.icon) && !(action.note && action.h < 56);
       const baseSize = showIcon ? 13 : 15;
       const fittedLabel = action.label
         ? fitText(action.label, action.w - 10, baseSize, 9)
         : null;
       const fittedNote = action.note ? fitText(action.note, action.w - 8, 11, 8) : null;
       const compact = action.h < 42;
-      const iconSize = action.note
-        ? Math.max(12, Math.min(22, action.h - 22))
-        : action.label
-          ? compact
-            ? 16
-            : 22
-          : 28;
-      const iconY = action.note ? cy - 10 : action.label ? (compact ? cy - 6 : cy - 7) : cy;
+      const iconSize = action.note ? 20 : action.label ? (compact ? 16 : 22) : 28;
+      const iconY = action.note ? cy - 16 : action.label ? (compact ? cy - 6 : cy - 7) : cy;
       const labelY = showIcon ? (action.note ? cy + 2 : compact ? cy + 9 : cy + 13) : action.note ? cy - 7 : cy;
-      const noteY = showIcon ? cy + 12 : cy + 9;
+      const noteY = showIcon ? cy + 15 : cy + 9;
       return (
         <g>
           <rect
@@ -520,7 +514,12 @@ function Player({
           } else {
             speechRef.current?.stop();
             speechRef.current = speak(beat.say, () => {
-              if (playingRef.current) scheduleAdvance(genRef.current, holdMs);
+              if (!playingRef.current) return;
+              const elapsed =
+                beatStartRef.current === null
+                  ? 0
+                  : Math.max(0, performance.now() - beatStartRef.current);
+              scheduleAdvance(genRef.current, Math.max(0, writeDuration - elapsed) + holdMs);
             });
           }
         }

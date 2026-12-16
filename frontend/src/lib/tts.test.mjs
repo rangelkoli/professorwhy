@@ -37,4 +37,6 @@ test("beatAudioUrl only trusts local audio paths", async () => {
   assert.equal(remote, null);
   const protocolRelative = await beatAudioUrl({ say: "x", write: [], audio: "//example.com/a.mp3" }, async () => null);
   assert.equal(protocolRelative, null);
+  const backslash = await beatAudioUrl({ say: "x", write: [], audio: "/\\evil.example/a.mp3" }, async () => null);
+  assert.equal(backslash, null);
 });

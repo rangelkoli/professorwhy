@@ -1,6 +1,6 @@
 import { BOARD_H, BOARD_W } from "./board.ts";
 import { compilePattern, validatePatternScene } from "./patterns.ts";
-import { PATTERN_NAMES, type Beat, type PatternScene, type Point, type Scene } from "./scene.ts";
+import { ICON_NAMES, PATTERN_NAMES, type Beat, type BoardAction, type PatternScene, type Point, type Scene } from "./scene.ts";
 
 export type ArtifactKind = "scene" | "html" | "svg";
 
@@ -26,17 +26,46 @@ const isPoint = (p: unknown): p is Point =>
   Array.isArray(p) && p.length === 2 && p.every(isNum) && inBoard([p[0], p[1]]);
 
 const isOptionalString = (value: unknown) => value === undefined || typeof value === "string";
+const isTone = (value: unknown) =>
+  value === "muted" || value === 1 || value === 2 || value === 3 || value === 4 || value === 5;
+const isIcon = (value: unknown) => typeof value === "string" && ICON_NAMES.includes(value as never);
+const isShortId = (value: unknown): value is string =>
+  typeof value === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(value);
+const isCue = (value: unknown) =>
+  value === undefined || (typeof value === "string" && value.trim().length > 0 && value.length <= 80);
+
+const stripAudio = (scene: Record<string, unknown>) => {
+  if (!Array.isArray(scene.beats)) return scene;
+  return {
+    ...scene,
+    beats: scene.beats.map((beat) => {
+      if (!beat || typeof beat !== "object" || !("audio" in beat)) return beat;
+      const copy = { ...(beat as Record<string, unknown>) };
+      delete copy.audio;
+      return copy;
+    }),
+  };
+};
 
 function isAction(action: unknown): boolean {
   if (!action || typeof action !== "object") return false;
   const a = action as Record<string, unknown>;
+  if (!isCue(a.cue)) return false;
+  if (a.tone !== undefined && !isTone(a.tone)) return false;
+  if (a.id !== undefined && !isShortId(a.id)) return false;
   switch (a.op) {
     case "text":
-      return typeof a.text === "string" && isPoint(a.at) && isOptionalString(a.label);
+      return (
+        typeof a.text === "string" &&
+        a.text.length <= 200 &&
+        isPoint(a.at) &&
+        isOptionalString(a.label)
+      );
     case "stroke":
       return (
         Array.isArray(a.points) &&
         a.points.length >= 2 &&
+        a.points.length <= 24 &&
         a.points.every(isPoint) &&
         isOptionalString(a.label)
       );
@@ -46,7 +75,7 @@ function isAction(action: unknown): boolean {
         isPoint(a.to) &&
         isOptionalString(a.label) &&
         (a.labelAt === undefined || isPoint(a.labelAt)) &&
-        (a.bend === undefined || isNum(a.bend))
+        (a.bend === undefined || (isNum(a.bend) && Math.abs(a.bend) <= 64))
       );
     case "box":
       return (
@@ -59,7 +88,7 @@ function isAction(action: unknown): boolean {
         (a.at as Point)[1] + a.h <= BOARD_H &&
         isOptionalString(a.label) &&
         isOptionalString(a.note) &&
-        isOptionalString(a.icon)
+        (a.icon === undefined || isIcon(a.icon))
       );
     case "circle":
       return (
@@ -73,7 +102,7 @@ function isAction(action: unknown): boolean {
         isOptionalString(a.label)
       );
     case "icon": {
-      if (typeof a.name !== "string" || !isPoint(a.at)) return false;
+      if (!isIcon(a.name) || !isPoint(a.at)) return false;
       if (a.size !== undefined && (!isNum(a.size) || a.size <= 0 || a.size > 64)) return false;
       const half = ((a.size as number | undefined) ?? 28) / 2;
       const at = a.at as Point;
@@ -87,7 +116,7 @@ function isAction(action: unknown): boolean {
       );
     }
     case "move":
-      return typeof a.target === "string" && isPoint(a.to);
+      return isShortId(a.target) && isPoint(a.to);
     case "clear":
       return true;
     default:
@@ -97,7 +126,7 @@ function isAction(action: unknown): boolean {
 
 function isBeat(beat: unknown): beat is Beat {
   if (!beat || typeof beat !== "object") return false;
-  const b = beat as { say?: unknown; write?: unknown; hold?: unknown; focus?: unknown };
+  const b = beat as { say?: unknown; write?: unknown; hold?: unknown; focus?: unknown; audio?: unknown };
   return (
     typeof b.say === "string" &&
     b.say.trim().length > 0 &&
@@ -106,8 +135,12 @@ function isBeat(beat: unknown): beat is Beat {
     b.write.length >= 1 &&
     b.write.length <= 8 &&
     b.write.every(isAction) &&
-    (b.hold === undefined || isNum(b.hold)) &&
-    (b.focus === undefined || (Array.isArray(b.focus) && b.focus.every((id) => typeof id === "string")))
+    (b.audio === undefined || typeof b.audio === "string") &&
+    (b.hold === undefined || (isNum(b.hold) && b.hold >= 0 && b.hold <= 5)) &&
+    (b.focus === undefined ||
+      (Array.isArray(b.focus) &&
+        b.focus.length <= 8 &&
+        b.focus.every((id) => isShortId(id))))
   );
 }
 
@@ -125,13 +158,14 @@ export function parseSceneCode(code: string): Scene | null {
         const b = beat as { say?: unknown };
         return typeof b.say === "string" && b.say.trim().length > 0;
       });
-      if (!valid || validatePatternScene(parsed) !== null) return null;
+      const cleaned = stripAudio(parsed as Record<string, unknown>);
+      if (!valid || validatePatternScene(cleaned) !== null) return null;
       try {
-        compilePattern(parsed as PatternScene);
+        compilePattern(cleaned as unknown as PatternScene);
       } catch {
         return null;
       }
-      return parsed as Scene;
+      return cleaned as unknown as Scene;
     }
     if (Array.isArray(scene.beats)) {
       if (scene.beats.length === 0 || scene.beats.length > 8 || !scene.beats.every(isBeat)) return null;
@@ -139,20 +173,37 @@ export function parseSceneCode(code: string): Scene | null {
       const beats = scene.beats as Beat[];
       if (beats.reduce((sum, beat) => sum + beat.write.length, 0) > 24) return null;
       const ids = new Set<string>();
+      const live = new Map<string, BoardAction>();
       for (const beat of beats) {
         for (const action of beat.write) {
-          if (action.op === "clear" || action.op === "move" || !action.id) continue;
+          if (action.op === "clear") {
+            live.clear();
+            continue;
+          }
+          if (action.op === "move") {
+            const target = live.get(action.target);
+            if (!target || !["box", "circle", "icon", "text"].includes(target.op)) return null;
+            const [x, y] = action.to;
+            let ok = 0 <= x && x <= BOARD_W && 0 <= y && y <= BOARD_H;
+            if (target.op === "box") {
+              ok = x - target.w / 2 >= 0 && x + target.w / 2 <= BOARD_W && y - target.h / 2 >= 0 && y + target.h / 2 <= BOARD_H;
+            } else if (target.op === "circle") {
+              ok = x - target.r >= 0 && x + target.r <= BOARD_W && y - target.r >= 0 && y + target.r <= BOARD_H;
+            } else if (target.op === "icon") {
+              const half = (target.size ?? 28) / 2;
+              ok = x - half >= 0 && x + half <= BOARD_W && y - half >= 0 && y + half <= BOARD_H;
+            }
+            if (!ok) return null;
+            continue;
+          }
+          if (!action.id) continue;
           if (ids.has(action.id)) return null;
           ids.add(action.id);
-        }
-      }
-      for (const beat of beats) {
-        for (const action of beat.write) {
-          if (action.op === "move" && !ids.has(action.target)) return null;
+          live.set(action.id, action);
         }
         if ((beat.focus ?? []).some((id) => !ids.has(id))) return null;
       }
-      return parsed as Scene;
+      return stripAudio(parsed as Record<string, unknown>) as unknown as Scene;
     }
     if (!scene.root || typeof scene.root !== "object") return null;
     const root = scene.root as { t?: unknown; kids?: unknown };

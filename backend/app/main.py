@@ -34,6 +34,7 @@ from pydantic import (
     AfterValidator,
     AwareDatetime,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     StringConstraints,
@@ -698,8 +699,20 @@ class BoardArrow(BoardActionBase):
     labelAt: BoardPoint | None = None
 
 
-ItemLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=24)]
-ItemNote = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+def _clip_label(value):
+    return value.strip()[:24] if isinstance(value, str) else value
+
+
+def _clip_note(value):
+    return value.strip()[:40] if isinstance(value, str) else value
+
+
+ItemLabel = Annotated[
+    str, BeforeValidator(_clip_label), StringConstraints(strip_whitespace=True, min_length=1, max_length=24)
+]
+ItemNote = Annotated[
+    str, BeforeValidator(_clip_note), StringConstraints(strip_whitespace=True, min_length=1, max_length=40)
+]
 
 
 class BoardBox(BoardActionBase):

@@ -144,3 +144,33 @@ test("parseSceneCode rejects malformed pattern scenes and raw moves", () => {
   };
   assert.equal(parseSceneCode(JSON.stringify(numeric)), null);
 });
+
+test("parseSceneCode strips audio and rejects unsafe raw action fields", () => {
+  const withAudio = {
+    title: "Audio",
+    beats: [{ say: "Hi.", write: [{ op: "clear" }], audio: "https://example.com/a.mp3" }],
+  };
+  const parsed = parseSceneCode(JSON.stringify(withAudio));
+  assert.ok(parsed);
+  assert.equal("audio" in parsed.beats[0], false);
+
+  const patternAudio = {
+    title: "Flow",
+    pattern: "flow",
+    data: { items: [{ id: "a", label: "A" }, { id: "b", label: "B" }] },
+    beats: [{ say: "A.", reveal: ["a"], audio: "/x.mp3" }],
+  };
+  const parsedPattern = parseSceneCode(JSON.stringify(patternAudio));
+  assert.ok(parsedPattern);
+  assert.equal("audio" in parsedPattern.beats[0], false);
+
+  const badCue = { title: "Cue", beats: [{ say: "x", write: [{ op: "clear", cue: 5 }] }] };
+  assert.equal(parseSceneCode(JSON.stringify(badCue)), null);
+  const badIcon = { title: "Icon", beats: [{ say: "x", write: [{ op: "icon", name: "rocket", at: [30, 30] }] }] };
+  assert.equal(parseSceneCode(JSON.stringify(badIcon)), null);
+  const badBend = {
+    title: "Bend",
+    beats: [{ say: "x", write: [{ op: "arrow", from: [10, 10], to: [50, 10], curve: true, bend: 100 }] }],
+  };
+  assert.equal(parseSceneCode(JSON.stringify(badBend)), null);
+});

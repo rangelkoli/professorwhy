@@ -41,16 +41,34 @@ const formatValue = (value: number): string => {
   return String(Number(value.toPrecision(3)));
 };
 
-const offsetLabel = (from: Point, to: Point, amount: number): Point => {
+const curveLabelAt = (from: Point, to: Point, bend: number): Point => {
+  const dx = to[0] - from[0];
+  const dy = to[1] - from[1];
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = dy / len;
+  const ny = -dx / len;
+  const mid: Point = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
+  const ctrl: Point = [mid[0] + nx * bend, mid[1] + ny * bend];
+  const t = 0.62;
+  const q: Point = [
+    (1 - t) * (1 - t) * from[0] + 2 * (1 - t) * t * ctrl[0] + t * t * to[0],
+    (1 - t) * (1 - t) * from[1] + 2 * (1 - t) * t * ctrl[1] + t * t * to[1],
+  ];
+  const sign = bend >= 0 ? 1 : -1;
+  return [q[0] + nx * sign * 12, q[1] + ny * sign * 12];
+};
+
+const straightLabelAt = (from: Point, to: Point, amount: number): Point => {
+  const t = 0.62;
+  const p: Point = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
   const dx = to[0] - from[0];
   const dy = to[1] - from[1];
   const len = Math.hypot(dx, dy) || 1;
   const nx = -dy / len;
   const ny = dx / len;
-  const mid: Point = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
-  const toward = (BOARD_W / 2 - mid[0]) * nx + (BOARD_H / 2 - mid[1]) * ny;
+  const toward = (BOARD_W / 2 - p[0]) * nx + (BOARD_H / 2 - p[1]) * ny;
   const sign = toward >= 0 ? 1 : -1;
-  return [mid[0] + nx * sign * amount, mid[1] + ny * sign * amount];
+  return [p[0] + nx * sign * amount, p[1] + ny * sign * amount];
 };
 
 const STRUCTURAL: Partial<Record<PatternName, string[]>> = {
@@ -374,11 +392,13 @@ const transform: LayoutFn = (raw, variant = "side") => {
       });
       order.push(`${key}:title`);
       side.items.forEach((item, i) => {
-        const col = i % 2;
-        const row = Math.floor(i / 2);
+        const single = side.items.length === 1;
+        const col = single ? -1 : i % 2;
+        const row = single ? 0 : Math.floor(i / 2);
+        const x = single ? BOARD_W / 2 - colW / 2 : colX[col];
         entries.push({
           id: item.id,
-          actions: itemMark(item, [colX[col], y + titleH + 8 + row * 38], colW, boxH, tone),
+          actions: itemMark(item, [x, y + titleH + 8 + row * 38], colW, boxH, tone),
         });
         order.push(item.id);
       });
@@ -847,16 +867,23 @@ const state: LayoutFn = (raw) => {
       const hasReverse = transitions.some(
         (other) => other.from === transition.to && other.to === transition.from,
       );
+      const curved = hasReverse || (n > 2 && n <= 4);
+      const bend = hasReverse ? 24 : undefined;
       actions.push({
         op: "arrow",
         from: ends.from,
         to: ends.to,
         tone,
-        curve: hasReverse || (n > 2 && n <= 4),
+        curve: curved,
+        ...(bend !== undefined ? { bend } : {}),
         ...(transition.label
           ? {
               label: fitLabel(transition.label, 110, 11),
-              ...(!hasReverse && n >= 4 ? { labelAt: offsetLabel(ends.from, ends.to, 18) } : {}),
+              ...(curved
+                ? { labelAt: curveLabelAt(ends.from, ends.to, bend ?? 32) }
+                : n >= 4
+                  ? { labelAt: straightLabelAt(ends.from, ends.to, 14) }
+                  : {}),
             }
           : {}),
       });
@@ -909,7 +936,9 @@ const network: LayoutFn = (raw) => {
     const reverse = edges.some((other) => other.from === link.to && other.to === link.from);
     const mid: Point = [(ends.from[0] + ends.to[0]) / 2, (ends.from[1] + ends.to[1]) / 2];
     let bend: number | undefined;
-    if (distance > 1 && !reverse) {
+    if (reverse) {
+      bend = 24;
+    } else if (distance > 1) {
       const dx = ends.to[0] - ends.from[0];
       const dy = ends.to[1] - ends.from[1];
       const len = Math.hypot(dx, dy) || 1;
@@ -918,6 +947,7 @@ const network: LayoutFn = (raw) => {
       const toward = (BOARD_W / 2 - mid[0]) * nx + (BOARD_H / 2 - mid[1]) * ny;
       bend = toward >= 0 ? 32 : -32;
     }
+    const curved = distance > 1 || reverse;
     entries.push({
       id: link.id,
       actions: [
@@ -926,14 +956,16 @@ const network: LayoutFn = (raw) => {
           from: ends.from,
           to: ends.to,
           tone: toneOf(nodes[fi], 2),
-          curve: distance > 1 || reverse,
+          curve: curved,
           ...(bend !== undefined ? { bend } : {}),
           ...(link.label
             ? {
                 label: fitLabel(link.label, 90, 11),
-                ...(!reverse && distance === 1 && n >= 5
-                  ? { labelAt: offsetLabel(ends.from, ends.to, 20) }
-                  : {}),
+                ...(curved
+                  ? { labelAt: curveLabelAt(ends.from, ends.to, bend ?? 32) }
+                  : n >= 5
+                    ? { labelAt: straightLabelAt(ends.from, ends.to, 14) }
+                    : {}),
               }
             : {}),
         },
@@ -1067,7 +1099,9 @@ export function compilePattern(scene: PatternScene): BoardScene {
     const focusRequested = patternBeat.focus ?? [];
     const hasShownFocus = focusRequested.some((id) => revealed.has(id) || id === "pointer");
     if (!requested.length && (!focusRequested.length || !hasShownFocus)) {
-      const next = layout.order.find((id) => !revealed.has(id));
+      const next = layout.order.find(
+        (id) => !revealed.has(id) && !(scene.pattern === "trace" && id === "pointer"),
+      );
       if (next) reveal = [next];
     }
     for (const id of reveal) {
@@ -1104,7 +1138,7 @@ export function compilePattern(scene: PatternScene): BoardScene {
     const isShown = (id: string) => revealed.has(id) || (id === "pointer:label" && revealed.has("pointer"));
     const shownFocus = focus.filter(isShown);
     focus = shownFocus.length ? shownFocus : reveal;
-    if (structural.length) {
+    if (structural.length && focus.length) {
       focus = [...new Set([...focus, ...structural.filter((id) => revealed.has(id))])];
     }
 
