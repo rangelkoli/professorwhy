@@ -1,4 +1,4 @@
-import { compilePattern } from "./patterns.ts";
+import { compilePattern, validatePatternScene } from "./patterns.ts";
 import { PATTERN_NAMES, type Beat, type PatternScene, type Point, type Scene } from "./scene.ts";
 
 export type ArtifactKind = "scene" | "html" | "svg";
@@ -23,22 +23,50 @@ const isNum = (n: unknown): n is number => typeof n === "number" && Number.isFin
 const isPoint = (p: unknown): p is Point =>
   Array.isArray(p) && p.length === 2 && p.every(isNum);
 
+const isOptionalString = (value: unknown) => value === undefined || typeof value === "string";
+
 function isAction(action: unknown): boolean {
   if (!action || typeof action !== "object") return false;
   const a = action as Record<string, unknown>;
   switch (a.op) {
     case "text":
-      return typeof a.text === "string" && isPoint(a.at);
+      return typeof a.text === "string" && isPoint(a.at) && isOptionalString(a.label);
     case "stroke":
-      return Array.isArray(a.points) && a.points.length >= 2 && a.points.every(isPoint);
+      return (
+        Array.isArray(a.points) &&
+        a.points.length >= 2 &&
+        a.points.every(isPoint) &&
+        isOptionalString(a.label)
+      );
     case "arrow":
-      return isPoint(a.from) && isPoint(a.to);
+      return (
+        isPoint(a.from) &&
+        isPoint(a.to) &&
+        isOptionalString(a.label) &&
+        (a.labelAt === undefined || isPoint(a.labelAt)) &&
+        (a.bend === undefined || isNum(a.bend))
+      );
     case "box":
-      return isPoint(a.at) && isNum(a.w) && isNum(a.h);
+      return (
+        isPoint(a.at) &&
+        isNum(a.w) &&
+        a.w > 0 &&
+        isNum(a.h) &&
+        a.h > 0 &&
+        isOptionalString(a.label) &&
+        isOptionalString(a.note) &&
+        isOptionalString(a.icon)
+      );
     case "circle":
-      return isPoint(a.at) && isNum(a.r);
+      return isPoint(a.at) && isNum(a.r) && a.r > 0 && isOptionalString(a.label);
     case "icon":
-      return typeof a.name === "string" && isPoint(a.at);
+      return (
+        typeof a.name === "string" &&
+        isPoint(a.at) &&
+        (a.size === undefined || (isNum(a.size) && a.size > 0)) &&
+        isOptionalString(a.label) &&
+        isOptionalString(a.note)
+      );
     case "move":
       return typeof a.target === "string" && isPoint(a.to);
     case "clear":
@@ -50,12 +78,14 @@ function isAction(action: unknown): boolean {
 
 function isBeat(beat: unknown): beat is Beat {
   if (!beat || typeof beat !== "object") return false;
-  const b = beat as { say?: unknown; write?: unknown };
+  const b = beat as { say?: unknown; write?: unknown; hold?: unknown; focus?: unknown };
   return (
     typeof b.say === "string" &&
     b.say.trim().length > 0 &&
     Array.isArray(b.write) &&
-    b.write.every(isAction)
+    b.write.every(isAction) &&
+    (b.hold === undefined || isNum(b.hold)) &&
+    (b.focus === undefined || (Array.isArray(b.focus) && b.focus.every((id) => typeof id === "string")))
   );
 }
 
@@ -73,7 +103,7 @@ export function parseSceneCode(code: string): Scene | null {
         const b = beat as { say?: unknown };
         return typeof b.say === "string" && b.say.trim().length > 0;
       });
-      if (!valid) return null;
+      if (!valid || validatePatternScene(parsed) !== null) return null;
       try {
         compilePattern(parsed as PatternScene);
       } catch {
@@ -84,6 +114,21 @@ export function parseSceneCode(code: string): Scene | null {
     if (Array.isArray(scene.beats)) {
       if (scene.beats.length === 0 || !scene.beats.every(isBeat)) return null;
       if (scene.edges !== undefined) return null;
+      const beats = scene.beats as Beat[];
+      const ids = new Set<string>();
+      for (const beat of beats) {
+        for (const action of beat.write) {
+          if (action.op === "clear" || action.op === "move" || !action.id) continue;
+          if (ids.has(action.id)) return null;
+          ids.add(action.id);
+        }
+      }
+      for (const beat of beats) {
+        for (const action of beat.write) {
+          if (action.op === "move" && !ids.has(action.target)) return null;
+        }
+        if ((beat.focus ?? []).some((id) => !ids.has(id))) return null;
+      }
       return parsed as Scene;
     }
     if (!scene.root || typeof scene.root !== "object") return null;

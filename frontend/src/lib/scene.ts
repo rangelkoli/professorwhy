@@ -128,6 +128,7 @@ export type BoardAction =
       to: Point;
       tone?: Tone;
       curve?: boolean;
+      bend?: number;
       label?: string;
       labelAt?: Point;
     } & Cued)

@@ -73,7 +73,7 @@ test("parseSceneCode accepts pattern scenes and new board actions", () => {
       {
         say: "The cache sits between app and database.",
         write: [
-          { op: "icon", name: "cache", at: [60, 80], label: "Cache" },
+          { op: "icon", id: "cache", name: "cache", at: [60, 80], label: "Cache" },
           { op: "arrow", from: [80, 80], to: [200, 80], curve: true, label: "reads" },
           { op: "move", target: "cache", to: [120, 80] },
         ],
@@ -110,4 +110,37 @@ test("svgDataUri encodes the svg and clamps heights", () => {
   assert.equal(clampArtifactHeight(5000), 900);
   assert.equal(clampArtifactHeight(320), 320);
   assert.equal(clampArtifactHeight(Number.NaN), 280);
+});
+
+test("parseSceneCode rejects malformed pattern scenes and raw moves", () => {
+  const base = {
+    title: "Flow",
+    pattern: "flow",
+    data: { items: [{ id: "a", label: "A" }, { id: "b", label: "B" }] },
+    beats: [{ say: "A.", reveal: ["a"], focus: ["a"] }],
+  };
+  assert.ok(parseSceneCode(JSON.stringify(base)));
+  assert.equal(parseSceneCode(JSON.stringify({ ...base, data: { items: Array.from({ length: 9 }, (_, i) => ({ id: `i${i}`, label: `I${i}` })) } })), null);
+  assert.equal(parseSceneCode(JSON.stringify({ ...base, data: { items: [{ id: "a", label: "A" }, { id: "a", label: "B" }] } })), null);
+  assert.equal(parseSceneCode(JSON.stringify({ ...base, beats: [{ say: "A.", reveal: ["a"], focus: ["a"], write: [] }] })), null);
+  assert.equal(parseSceneCode(JSON.stringify({ ...base, beats: [{ say: "A.", reveal: ["missing"] }] })), null);
+  assert.equal(parseSceneCode(JSON.stringify({ ...base, beats: [{ say: "A.", hold: "long" }] })), null);
+  assert.equal(parseSceneCode(JSON.stringify({ ...base, data: { items: [{ id: "a", label: 5 }, { id: "b", label: "B" }] } })), null);
+  const plot = {
+    title: "Plot",
+    pattern: "plot",
+    data: { values: [{ label: "A", value: -1 }, { label: "B", value: 2 }] },
+    beats: [{ say: "All.", reveal: ["v0"] }],
+  };
+  assert.equal(parseSceneCode(JSON.stringify(plot)), null);
+  const raw = {
+    title: "Raw",
+    beats: [{ say: "Move.", write: [{ op: "move", target: "ghost", to: [10, 10] }] }],
+  };
+  assert.equal(parseSceneCode(JSON.stringify(raw)), null);
+  const numeric = {
+    title: "Numeric",
+    beats: [{ say: "One.", write: [{ op: "box", at: [10, 10], w: 40, h: 30, label: 5 }] }],
+  };
+  assert.equal(parseSceneCode(JSON.stringify(numeric)), null);
 });

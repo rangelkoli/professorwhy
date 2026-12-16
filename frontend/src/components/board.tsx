@@ -95,7 +95,8 @@ function IconGlyph({
 
 const labelTextWidth = (text: string, size: number) => text.length * size * 0.58;
 
-const fitText = (text: string, maxWidth: number, baseSize: number, minSize: number) => {
+const fitText = (raw: unknown, maxWidth: number, baseSize: number, minSize: number) => {
+  const text = typeof raw === "string" ? raw : String(raw ?? "");
   let fontSize = baseSize;
   while (fontSize > minSize && labelTextWidth(text, fontSize) > maxWidth) fontSize -= 1;
   if (labelTextWidth(text, fontSize) <= maxWidth) return { text, fontSize };
@@ -176,7 +177,8 @@ function Mark({ mark, markers }: { mark: Shown; markers: string }) {
         const len = Math.hypot(dx, dy) || 1;
         const mx = (action.from[0] + action.to[0]) / 2;
         const my = (action.from[1] + action.to[1]) / 2;
-        const ctrl: Point = [mx + (dy / len) * 32, my - (dx / len) * 32];
+        const bend = action.bend ?? 32;
+        const ctrl: Point = [mx + (dy / len) * bend, my - (dx / len) * bend];
         d = `M ${action.from[0]} ${action.from[1]} Q ${ctrl[0]} ${ctrl[1]} ${action.to[0]} ${action.to[1]}`;
         labelAt ??= [ctrl[0], ctrl[1] - 8];
       } else if (action.label) {

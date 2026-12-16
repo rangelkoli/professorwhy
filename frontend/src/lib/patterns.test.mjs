@@ -283,3 +283,87 @@ test("icon items render as boxes so arrows stay on box boundaries", () => {
   assert.ok(actions.every((a) => a.op !== "icon"));
   assert.equal(actions.filter((a) => a.op === "box").length, 2);
 });
+
+test("structural handles are prepended and stay focused when beats only reveal data ids", () => {
+  const plot = compilePattern({
+    title: "Plot",
+    pattern: "plot",
+    data: { values: [{ label: "A", value: 1 }, { label: "B", value: 2 }] },
+    beats: [
+      { say: "First bar.", reveal: ["v0"], focus: ["v0"] },
+      { say: "Second bar.", reveal: ["v1"], focus: ["v1"] },
+    ],
+  });
+  assert.equal(plot.beats[0].write[0].id, "axes");
+  assert.ok(plot.beats[0].focus.includes("axes"));
+  assert.ok(plot.beats[1].focus.includes("axes"));
+  assert.equal(plot.beats[1].write[0].id, "v1");
+
+  const compare = compilePattern({
+    title: "Compare",
+    pattern: "compare",
+    data: {
+      left: { title: "L", items: [{ id: "a", label: "A" }] },
+      right: { title: "R", items: [{ id: "b", label: "B" }] },
+    },
+    beats: [{ say: "Both.", reveal: ["a", "b"], focus: ["a"] }],
+  });
+  const compareIds = compare.beats[0].write.map((x) => x.id);
+  assert.ok(compareIds.indexOf("left:title") < compareIds.indexOf("a"));
+  assert.ok(compareIds.indexOf("right:title") < compareIds.indexOf("a"));
+
+  const timeline = compilePattern({
+    title: "Timeline",
+    pattern: "timeline",
+    data: { events: [{ id: "e1", label: "One" }, { id: "e2", label: "Two" }] },
+    beats: [{ say: "Both.", reveal: ["e1", "e2"], focus: ["e1"] }],
+  });
+  assert.equal(timeline.beats[0].write[0].id, "timeline:line");
+});
+
+test("a focus-only beat does not auto-reveal the next item", () => {
+  const compiled = compilePattern({
+    title: "Recap",
+    pattern: "flow",
+    data: { items: [{ id: "a", label: "A" }, { id: "b", label: "B" }] },
+    beats: [
+      { say: "A first.", reveal: ["a"], focus: ["a"] },
+      { say: "Back to A.", focus: ["a"] },
+      { say: "Then B.", reveal: ["b"], focus: ["b"] },
+    ],
+  });
+  assert.equal(compiled.beats[1].write.length, 0);
+  assert.deepEqual(compiled.beats[1].focus, ["a"]);
+  assert.equal(compiled.beats[2].write.some((a) => a.id === "b"), true);
+});
+
+test("network chords bend inward and long plot values stay compact", () => {
+  const network = compilePattern({
+    title: "Net",
+    pattern: "network",
+    data: {
+      nodes: Array.from({ length: 7 }, (_, i) => ({ id: `n${i}`, label: `N${i}` })),
+      edges: [{ id: "skip", from: "n0", to: "n2", label: "sends data" }],
+    },
+    beats: [{ say: "All.", reveal: ["n0", "n1", "n2", "skip"] }],
+  });
+  const arrow = actionsOf(network).find((a) => a.op === "arrow" && a.id === "skip");
+  assert.equal(arrow.curve, true);
+  assert.equal(typeof arrow.bend, "number");
+
+  const plot = compilePattern({
+    title: "Big",
+    pattern: "plot",
+    data: {
+      values: [{ label: "A", value: 12345678 }, { label: "B", value: 0.3333333 }],
+      yLabel: "x".repeat(24),
+      thresholdLabel: "y".repeat(24),
+      threshold: 1,
+    },
+    beats: [{ say: "All.", reveal: ["axes", "v0", "v1"] }],
+  });
+  const texts = actionsOf(plot).filter((a) => a.op === "text").map((a) => a.text);
+  assert.ok(texts.includes("1.2e7"));
+  assert.ok(texts.includes("0.333"));
+  assert.ok(texts.every((t) => t.length <= 24));
+});

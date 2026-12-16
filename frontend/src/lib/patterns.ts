@@ -1,6 +1,8 @@
 import { BOARD_H, BOARD_W } from "./board.ts";
 import {
+  ICON_NAMES,
   isPatternScene,
+  PATTERN_NAMES,
   type Beat,
   type BoardAction,
   type BoardScene,
@@ -32,6 +34,26 @@ const fitLabel = (text: string, maxWidth: number, size = 12): string => {
   if (textWidth(text, size) <= maxWidth) return text;
   const maxChars = Math.max(1, Math.floor(maxWidth / (size * 0.58)));
   return maxChars <= 1 ? "…" : `${text.slice(0, maxChars - 1)}…`;
+};
+
+const formatValue = (value: number): string => {
+  if (Math.abs(value) >= 10_000) return value.toExponential(1).replace("e+", "e");
+  return String(Number(value.toPrecision(3)));
+};
+
+const inwardLabel = (point: Point, amount: number): Point => {
+  const dx = BOARD_W / 2 - point[0];
+  const dy = BOARD_H / 2 - point[1];
+  const len = Math.hypot(dx, dy) || 1;
+  return [point[0] + (dx / len) * amount, point[1] + (dy / len) * amount];
+};
+
+const STRUCTURAL: Partial<Record<PatternName, string[]>> = {
+  compare: ["left:title", "right:title"],
+  transform: ["before:title", "after:title"],
+  plot: ["axes"],
+  timeline: ["timeline:line"],
+  quadrant: ["axes"],
 };
 
 const itemMark = (item: PatternItem, at: Point, w: number, h: number, fallback: Tone = 1): BoardAction[] => {
@@ -243,7 +265,7 @@ const cycle: LayoutFn = (raw, variant = "ring") => {
           from: ends.from,
           to: ends.to,
           tone: toneOf(items[0], 2),
-          curve: true,
+          curve: n <= 4,
         });
       }
     }
@@ -365,7 +387,7 @@ const transform: LayoutFn = (raw, variant = "side") => {
           from: [260, 128],
           to: [260, 172],
           tone: 2,
-          label,
+          label: label ? fitLabel(label, 88, 11) : undefined,
           labelAt: [300, 150],
         },
       ],
@@ -405,7 +427,7 @@ const transform: LayoutFn = (raw, variant = "side") => {
             from: [222, 190],
             to: [298, 190],
             tone: 2,
-            label,
+            label: label ? fitLabel(label, 88, 11) : undefined,
             labelAt: [260, 170],
           },
         ],
@@ -527,15 +549,18 @@ const plot: LayoutFn = (raw, variant) => {
       { op: "stroke", points: [[left, top], [left, bottom]], tone: "muted" },
       { op: "stroke", points: [[left, bottom], [right, bottom]], tone: "muted" },
     ];
-    if (yLabel) axes.push({ op: "text", text: yLabel, at: [left, 20], small: true, tone: "muted" });
+    if (yLabel) {
+      axes.push({ op: "text", text: fitLabel(yLabel, 170, 12), at: [left, 20], small: true, tone: "muted" });
+    }
     if (threshold !== undefined) {
       const x = left + (Math.max(0, threshold) / max) * room;
       axes.push({ op: "stroke", points: [[x, top], [x, bottom]], tone: 5 });
       if (thresholdLabel) {
+        const fitted = fitLabel(thresholdLabel, 120, 12);
         axes.push({
           op: "text",
-          text: thresholdLabel,
-          at: [Math.min(right - textWidth(thresholdLabel, 12), x + 6), 24],
+          text: fitted,
+          at: [right - textWidth(fitted, 12) - 4, 20],
           small: true,
           tone: 5,
         });
@@ -554,7 +579,7 @@ const plot: LayoutFn = (raw, variant) => {
         actions: [
           { op: "box", at: [left, cy - barH / 2], w: len, h: barH, tone: 1 },
           { op: "text", text: fitted, at: [Math.max(4, left - labelW - 8), cy - 8], small: true, tone: "muted" },
-          { op: "text", text: String(v.value), at: [Math.min(right - 12, left + len + 8), cy - 8], small: true },
+          { op: "text", text: formatValue(v.value), at: [Math.min(right - 12, left + len + 8), cy - 8], small: true },
         ],
       });
       order.push(`v${i}`);
@@ -574,15 +599,16 @@ const plot: LayoutFn = (raw, variant) => {
     { op: "stroke", points: [[left, base], [right, base]], tone: "muted" },
     { op: "stroke", points: [[left, top], [left, base]], tone: "muted" },
   ];
-  if (yLabel) axes.push({ op: "text", text: yLabel, at: [left, 20], small: true, tone: "muted" });
+  if (yLabel) axes.push({ op: "text", text: fitLabel(yLabel, 170, 12), at: [left, 20], small: true, tone: "muted" });
   if (threshold !== undefined) {
     const y = base - (Math.max(0, threshold) / max) * room;
     axes.push({ op: "stroke", points: [[left, y], [right, y]], tone: 5 });
     if (thresholdLabel) {
+      const fitted = fitLabel(thresholdLabel, 120, 12);
       axes.push({
         op: "text",
-        text: thresholdLabel,
-        at: [right - textWidth(thresholdLabel, 12) - 4, 20],
+        text: fitted,
+        at: [right - textWidth(fitted, 12) - 4, 20],
         small: true,
         tone: 5,
       });
@@ -601,7 +627,7 @@ const plot: LayoutFn = (raw, variant) => {
     values.forEach((v, i) => {
       const [cx, y] = points[i];
       const h = Math.max(2, base - y);
-      const valueText = String(v.value);
+      const valueText = formatValue(v.value);
       entries.push({
         id: `v${i}`,
         actions: [
@@ -620,7 +646,7 @@ const plot: LayoutFn = (raw, variant) => {
         actions.push({ op: "stroke", points: [points[i - 1], [cx, y]], tone: 1 });
       }
       actions.push({ op: "circle", at: [cx, y], r: 4, tone: 1 });
-      actions.push({ op: "text", text: String(v.value), at: [centeredText(String(v.value), cx, 12), y - 18], small: true });
+      actions.push({ op: "text", text: formatValue(v.value), at: [centeredText(formatValue(v.value), cx, 12), y - 18], small: true });
       actions.push({ op: "text", text: fitLabel(v.label, slot - 6, 12), at: [centeredText(fitLabel(v.label, slot - 6, 12), cx, 12), base + 8], small: true, tone: "muted" });
       entries.push({ id: `v${i}`, actions });
       order.push(`v${i}`);
@@ -816,13 +842,19 @@ const state: LayoutFn = (raw) => {
       const hasReverse = transitions.some(
         (other) => other.from === transition.to && other.to === transition.from,
       );
+      const mid: Point = [(ends.from[0] + ends.to[0]) / 2, (ends.from[1] + ends.to[1]) / 2];
       actions.push({
         op: "arrow",
         from: ends.from,
         to: ends.to,
         tone,
         curve: hasReverse || (n > 2 && n <= 4),
-        ...(transition.label ? { label: fitLabel(transition.label, 110, 11) } : {}),
+        ...(transition.label
+          ? {
+              label: fitLabel(transition.label, 110, 11),
+              ...(n >= 4 ? { labelAt: inwardLabel(mid, 24) } : {}),
+            }
+          : {}),
       });
     }
     entries.push({ id: transition.id, actions });
@@ -871,6 +903,17 @@ const network: LayoutFn = (raw) => {
     );
     const distance = Math.min(Math.abs(fi - ti), n - Math.abs(fi - ti));
     const reverse = edges.some((other) => other.from === link.to && other.to === link.from);
+    const mid: Point = [(ends.from[0] + ends.to[0]) / 2, (ends.from[1] + ends.to[1]) / 2];
+    let bend: number | undefined;
+    if (distance > 1) {
+      const dx = ends.to[0] - ends.from[0];
+      const dy = ends.to[1] - ends.from[1];
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = dy / len;
+      const ny = -dx / len;
+      const toward = (BOARD_W / 2 - mid[0]) * nx + (BOARD_H / 2 - mid[1]) * ny;
+      bend = toward >= 0 ? 32 : -32;
+    }
     entries.push({
       id: link.id,
       actions: [
@@ -880,7 +923,13 @@ const network: LayoutFn = (raw) => {
           to: ends.to,
           tone: toneOf(nodes[fi], 2),
           curve: distance > 1 || reverse,
-          ...(link.label ? { label: fitLabel(link.label, 90, 11) } : {}),
+          ...(bend !== undefined ? { bend } : {}),
+          ...(link.label
+            ? {
+                label: fitLabel(link.label, 90, 11),
+                ...(distance === 1 && n >= 5 ? { labelAt: inwardLabel(mid, 32) } : {}),
+              }
+            : {}),
         },
       ],
     });
@@ -900,8 +949,8 @@ const quadrant: LayoutFn = (raw) => {
   const axes: BoardAction[] = [
     { op: "stroke", points: [[260, 26], [260, 330]], tone: "muted", arrow: true },
     { op: "stroke", points: [[26, 180], [494, 180]], tone: "muted", arrow: true },
-    { op: "text", text: xLabel, at: [centeredText(xLabel, 260, 12), 336], small: true, tone: "muted" },
-    { op: "text", text: yLabel, at: [M, 8], small: true, tone: "muted" },
+    { op: "text", text: fitLabel(xLabel, 200, 12), at: [centeredText(fitLabel(xLabel, 200, 12), 260, 12), 336], small: true, tone: "muted" },
+    { op: "text", text: fitLabel(yLabel, 180, 12), at: [M, 8], small: true, tone: "muted" },
   ];
   if (quadrants) {
     const spots: Point[] = [
@@ -911,7 +960,7 @@ const quadrant: LayoutFn = (raw) => {
       [392, 322],
     ];
     quadrants.forEach((label, i) => {
-      axes.push({ op: "text", text: label, at: spots[i], small: true, tone: "muted" });
+      axes.push({ op: "text", text: fitLabel(label, 118, 12), at: spots[i], small: true, tone: "muted" });
     });
   }
   const entries: Entry[] = [{ id: "axes", actions: axes }];
@@ -995,15 +1044,25 @@ export function compilePattern(scene: PatternScene): BoardScene {
   const revealed = new Set<string>();
   const beats: Beat[] = [];
 
-  scene.beats.forEach((patternBeat) => {
+  const named = new Set(scene.beats.flatMap((beat) => beat.reveal ?? []));
+  const structural = (STRUCTURAL[scene.pattern] ?? []).filter((id) => byId.has(id) && !named.has(id));
+
+  scene.beats.forEach((patternBeat, beatIndex) => {
     const requested = patternBeat.reveal ?? [];
     let reveal = [...new Set(requested)].filter((id) => byId.has(id) && !revealed.has(id));
-    if (!requested.length) {
+    if (!requested.length && !(patternBeat.focus?.length)) {
       const next = layout.order.find((id) => !revealed.has(id));
       if (next) reveal = [next];
     }
 
     const write: BoardAction[] = [];
+    if (beatIndex === 0) {
+      for (const id of structural) {
+        if (revealed.has(id)) continue;
+        write.push(...(byId.get(id) ?? []));
+        revealed.add(id);
+      }
+    }
     for (const id of reveal) {
       write.push(...(byId.get(id) ?? []));
       revealed.add(id);
@@ -1038,6 +1097,9 @@ export function compilePattern(scene: PatternScene): BoardScene {
     const isShown = (id: string) => revealed.has(id) || (id === "pointer:label" && revealed.has("pointer"));
     const shownFocus = focus.filter(isShown);
     focus = shownFocus.length ? shownFocus : reveal;
+    if (structural.length) {
+      focus = [...new Set([...focus, ...structural.filter((id) => revealed.has(id))])];
+    }
 
     beats.push({
       say: patternBeat.say,
@@ -1060,3 +1122,231 @@ export function compilePattern(scene: PatternScene): BoardScene {
 
 export const toBoardScene = (scene: BoardScene | PatternScene): BoardScene =>
   isPatternScene(scene) ? compilePattern(scene) : scene;
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const isShortId = (value: unknown): value is string =>
+  typeof value === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(value);
+const isLabel = (value: unknown): value is string =>
+  typeof value === "string" && value.trim().length > 0 && value.length <= 24;
+const isNote = (value: unknown): value is string =>
+  typeof value === "string" && value.trim().length > 0 && value.length <= 40;
+const isTone = (value: unknown) =>
+  value === "muted" || value === 1 || value === 2 || value === 3 || value === 4 || value === 5;
+const isFiniteNum = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+const readItem = (value: unknown, ids: string[]): boolean => {
+  if (!isObject(value) || !isShortId(value.id) || !isLabel(value.label)) return false;
+  if (value.tone !== undefined && !isTone(value.tone)) return false;
+  if (value.note !== undefined && !isNote(value.note)) return false;
+  if (value.icon !== undefined && !ICON_NAMES.includes(value.icon as never)) return false;
+  ids.push(value.id);
+  return true;
+};
+
+const readItems = (value: unknown, min: number, max: number, ids: string[]): boolean => {
+  if (!Array.isArray(value) || value.length < min || value.length > max) return false;
+  return value.every((item) => readItem(item, ids));
+};
+
+const readTree = (value: unknown, depth: number, ids: string[]): boolean => {
+  if (depth > 3 || ids.length >= 10 || !isObject(value) || !readItem(value, ids)) return false;
+  const children = value.children;
+  if (children === undefined) return true;
+  if (!Array.isArray(children) || children.length > 4) return false;
+  return children.every((child) => readTree(child, depth + 1, ids));
+};
+
+const readTransitions = (
+  value: unknown,
+  min: number,
+  max: number,
+  endpoints: Set<string>,
+  allowSelf: boolean,
+  ids: string[],
+): boolean => {
+  if (!Array.isArray(value) || value.length < min || value.length > max) return false;
+  const pairs = new Set<string>();
+  for (const tr of value) {
+    if (!isObject(tr) || !isShortId(tr.id) || !isShortId(tr.from) || !isShortId(tr.to)) return false;
+    if (tr.label !== undefined && !isLabel(tr.label)) return false;
+    if (!endpoints.has(tr.from) || !endpoints.has(tr.to)) return false;
+    if (!allowSelf && tr.from === tr.to) return false;
+    const pair = `${tr.from}\0${tr.to}`;
+    if (pairs.has(pair)) return false;
+    pairs.add(pair);
+    ids.push(tr.id);
+  }
+  return true;
+};
+
+/** Mirrors the backend pattern schema closely enough to reject malformed chat scenes. */
+export function validatePatternScene(value: unknown): string | null {
+  if (!isObject(value)) return "scene must be an object";
+  if (!PATTERN_NAMES.includes(value.pattern as PatternName)) return "unknown pattern";
+  const pattern = value.pattern as PatternName;
+  if (typeof value.title !== "string" || value.title.trim().length === 0) return "missing title";
+  if (value.variant !== undefined && value.variant !== null) {
+    if (typeof value.variant !== "string" || !(PATTERN_INFO[pattern].variants ?? []).includes(value.variant)) {
+      return "unknown variant";
+    }
+  }
+  const data = value.data;
+  if (!isObject(data)) return "missing data";
+
+  const ids: string[] = [];
+  const special = new Set<string>();
+  let knownExtra: string[] = [];
+  let ok = true;
+
+  switch (pattern) {
+    case "flow":
+    case "cycle":
+      ok = readItems(data.items, pattern === "cycle" ? 3 : 2, 6, ids);
+      break;
+    case "compare": {
+      special.add("left:title");
+      special.add("right:title");
+      for (const side of [data.left, data.right]) {
+        if (!isObject(side) || !isLabel(side.title) || !readItems(side.items, 1, 4, ids)) {
+          ok = false;
+          break;
+        }
+      }
+      break;
+    }
+    case "trace":
+      special.add("pointer");
+      ok = readItems(data.items, 2, 8, ids);
+      if (ok && data.pointerLabel !== undefined && !isLabel(data.pointerLabel)) ok = false;
+      break;
+    case "transform": {
+      special.add("before:title");
+      special.add("after:title");
+      special.add("transform:arrow");
+      for (const side of [data.before, data.after]) {
+        if (
+          !isObject(side) ||
+          (side.title !== undefined && !isLabel(side.title)) ||
+          !readItems(side.items, 1, 4, ids)
+        ) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok && data.label !== undefined && !isLabel(data.label)) ok = false;
+      break;
+    }
+    case "cause":
+      if (!isObject(data) || !readItem(data.trigger, ids) || !readItem(data.effect, ids)) ok = false;
+      else if (!Array.isArray(data.mechanism) || data.mechanism.length > 3) ok = false;
+      else ok = data.mechanism.every((item) => readItem(item, ids));
+      break;
+    case "plot": {
+      special.add("axes");
+      if (!Array.isArray(data.values) || data.values.length < 2 || data.values.length > 8) {
+        ok = false;
+        break;
+      }
+      for (const v of data.values) {
+        if (!isObject(v) || !isLabel(v.label) || !isFiniteNum(v.value) || v.value < 0) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok && data.kind !== undefined && data.kind !== "bars" && data.kind !== "line") ok = false;
+      if (ok && data.yLabel !== undefined && !isLabel(data.yLabel)) ok = false;
+      if (ok && data.thresholdLabel !== undefined && !isLabel(data.thresholdLabel)) ok = false;
+      if (ok && data.threshold !== undefined && (!isFiniteNum(data.threshold) || data.threshold < 0)) ok = false;
+      knownExtra = data.values.map((_, i) => `v${i}`);
+      break;
+    }
+    case "hierarchy":
+      ok = readTree(data.root, 1, ids);
+      break;
+    case "timeline":
+      special.add("timeline:line");
+      ok = readItems(data.events, 2, 6, ids);
+      break;
+    case "build":
+      ok = readItems(data.layers, 2, 5, ids);
+      break;
+    case "state": {
+      if (!readItems(data.states, 2, 5, ids)) ok = false;
+      else {
+        const endpoints = new Set(ids);
+        const before = ids.length;
+        ok = readTransitions(data.transitions, 1, 8, endpoints, true, ids);
+        if (!ok) ids.length = before;
+      }
+      break;
+    }
+    case "network": {
+      if (!readItems(data.nodes, 2, 7, ids)) ok = false;
+      else {
+        const endpoints = new Set(ids);
+        const before = ids.length;
+        ok = readTransitions(data.edges, 1, 10, endpoints, false, ids);
+        if (!ok) ids.length = before;
+      }
+      break;
+    }
+    case "quadrant": {
+      special.add("axes");
+      if (!isLabel(data.xLabel) || !isLabel(data.yLabel)) ok = false;
+      else if (!Array.isArray(data.items) || data.items.length < 1 || data.items.length > 6) ok = false;
+      else {
+        for (const item of data.items) {
+          if (
+            !readItem(item, ids) ||
+            !isObject(item) ||
+            !isFiniteNum(item.x) ||
+            item.x < 0 ||
+            item.x > 100 ||
+            !isFiniteNum(item.y) ||
+            item.y < 0 ||
+            item.y > 100
+          ) {
+            ok = false;
+            break;
+          }
+        }
+      }
+      if (ok && data.quadrants !== undefined) {
+        if (!Array.isArray(data.quadrants) || data.quadrants.length !== 4 || !data.quadrants.every(isLabel)) {
+          ok = false;
+        }
+      }
+      break;
+    }
+    case "steps":
+      ok = readItems(data.steps, 2, 5, ids);
+      break;
+  }
+  if (!ok) return "invalid pattern data";
+
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (seen.has(id)) return "duplicate id";
+    if (special.has(id)) return "reserved id";
+    seen.add(id);
+  }
+  const known = new Set([...seen, ...special, ...knownExtra]);
+
+  if (!Array.isArray(value.beats) || value.beats.length < 1 || value.beats.length > 8) return "invalid beats";
+  for (const beat of value.beats) {
+    if (!isObject(beat) || typeof beat.say !== "string" || beat.say.trim().length === 0) return "invalid beat";
+    if ("write" in beat) return "pattern beat cannot carry write";
+    if (beat.hold !== undefined && (!isFiniteNum(beat.hold) || beat.hold < 0 || beat.hold > 5)) return "invalid hold";
+    for (const key of ["reveal", "focus"] as const) {
+      const refs = beat[key];
+      if (refs === undefined) continue;
+      if (!Array.isArray(refs) || refs.length > 12 || !refs.every((ref) => typeof ref === "string")) {
+        return `invalid ${key}`;
+      }
+      if (!refs.every((ref) => known.has(ref))) return `unknown ${key} id`;
+    }
+  }
+  return null;
+}
