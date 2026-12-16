@@ -140,6 +140,7 @@ LESSON_PROMPT = """You write one short lesson for one topic of a learner's cours
 How to plan the lesson
 - "objective" is one sentence starting "You will be able to".
 - "misconception" is the single wrong picture this lesson dismantles: what someone new to the idea believes that the lesson must replace. Build the parts so the learner meets that picture and sees it fail.
+- "teach_back_rubric" is the 3 or 4 ideas a good explanation of the lesson must contain, each a short standalone sentence. It is the checklist the learner's teach-back is graded against.
 
 How to write a part
 - Write four to eight parts. Each "prose" is at most 25 words and carries one idea. No introduction, no heading, and never repeat the topic title.
@@ -174,7 +175,7 @@ Building on earlier topics
 - The limits above still hold: four to eight parts, each at most 25 words.
 
 Reply shape. JSON only, no other text.
-{"objective": "...", "misconception": "...", "parts": [{"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "...", "step": 0}, {"t": "node", "id": "b", "label": "...", "step": 1}]}}}, {"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "dot", "id": "p", "motion": [{"kind": "along", "from": "a", "to": "b", "dur": 2, "at": 0, "loop": false}]}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b", "motion": [{"kind": "draw", "dur": 1.2, "at": 0, "loop": false}]}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}], "next": ["...", "..."]}
+{"objective": "...", "misconception": "...", "teach_back_rubric": ["...", "...", "..."], "parts": [{"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "...", "step": 0}, {"t": "node", "id": "b", "label": "...", "step": 1}]}}}, {"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "dot", "id": "p", "motion": [{"kind": "along", "from": "a", "to": "b", "dur": 2, "at": 0, "loop": false}]}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b", "motion": [{"kind": "draw", "dur": 1.2, "at": 0, "loop": false}]}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}], "next": ["...", "..."]}
 "answer" is the zero-based index of the correct option.
 """ + "\n\n" + SCENE_PARTS
 
@@ -185,6 +186,7 @@ How to plan the lesson
 - "misconception" is the single wrong picture the whole topic dismantles.
 - "sublessons" are two to five lessons, each teaching ONE idea, in order. Together they cover the topic.
 - Each sublesson has a "title", an "objective" starting "You will be able to", and a "misconception": the single wrong picture that sublesson dismantles. Build its parts so the learner meets that picture and sees it fail.
+- Each sublesson has a "teach_back_rubric": the 3 or 4 ideas a good explanation of that sublesson must contain, each a short standalone sentence. It is the checklist the learner's teach-back is graded against.
 
 How to write a part
 - Each sublesson has four to eight parts. Each "prose" is at most 25 words and carries one idea. No introduction, no heading, and never repeat the topic or sublesson title.
@@ -219,9 +221,17 @@ Building on earlier topics
 - The limits above still hold: four to eight parts per sublesson, each at most 25 words.
 
 Reply shape. JSON only, no other text.
-{"objective": "...", "misconception": "...", "sublessons": [{"title": "...", "objective": "...", "misconception": "...", "parts": [{"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "...", "step": 0}, {"t": "node", "id": "b", "label": "...", "step": 1}]}}}, {"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "dot", "id": "p", "motion": [{"kind": "along", "from": "a", "to": "b", "dur": 2, "at": 0, "loop": false}]}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b", "motion": [{"kind": "draw", "dur": 1.2, "at": 0, "loop": false}]}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}]}], "next": ["...", "..."]}
+{"objective": "...", "misconception": "...", "sublessons": [{"title": "...", "objective": "...", "misconception": "...", "teach_back_rubric": ["...", "...", "..."], "parts": [{"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "...", "step": 0}, {"t": "node", "id": "b", "label": "...", "step": 1}]}}}, {"prose": "...", "scene": {"title": "...", "root": {"t": "row", "kids": [{"t": "node", "id": "a", "label": "..."}, {"t": "dot", "id": "p", "motion": [{"kind": "along", "from": "a", "to": "b", "dur": 2, "at": 0, "loop": false}]}, {"t": "node", "id": "b", "label": "..."}]}, "edges": [{"from": "a", "to": "b", "motion": [{"kind": "draw", "dur": 1.2, "at": 0, "loop": false}]}]}}, {"prose": "...", "teachBack": "..."}], "check": [{"question": "...", "options": ["...", "...", "...", "..."], "explanation": "...", "answer": 0}]}], "next": ["...", "..."]}
 "answer" is the zero-based index of the correct option.
 """ + "\n\n" + SCENE_PARTS
+
+TEACHBACK_PROMPT = """You grade one learner's teach-back explanation of a lesson. You see only the lesson's objective, the required ideas, and the learner's explanation. You do not see the lesson, its parts, the learner's history, or any earlier attempt.
+
+- Classify each required idea, in the order given, as "present", "missing", or "contradicted". "present" means the explanation states the idea correctly. "missing" means it never says it. "contradicted" means it says something that conflicts with it.
+- "follow_up" is at most one short question aimed at the biggest gap, prioritising a contradicted idea over a missing one. Use null when every idea is present.
+
+Reply shape. JSON only, no other text.
+{"statuses": ["present", "missing", "contradicted"], "follow_up": "..."}"""
 
 SCENE_PROMPT = """You write one animated scene for each part of a lesson. You are given the course goal, the topic title and the parts, each with its prose and zero-based index. Reply with exactly one JSON object.
 
@@ -517,6 +527,25 @@ async def graph_turn(title: str, lesson: dict) -> dict:
     return json.loads(_text(reply.content))
 
 
+def _teachback_messages(
+    objective: str, rubric: list[str], text: str
+) -> list[tuple[str, str]]:
+    lines = [
+        f"Objective: {objective}",
+        "Required ideas:",
+        *(f"{index}. {idea}" for index, idea in enumerate(rubric, start=1)),
+        f"Learner's explanation: {text}",
+    ]
+    return [("system", TEACHBACK_PROMPT), ("user", "\n".join(lines))]
+
+
+async def grade_teachback(objective: str, rubric: list[str], text: str) -> dict:
+    """Grade one teach-back explanation against the rubric. Unvalidated: the caller checks the shape."""
+    llm = _llm().bind(response_format={"type": "json_object"})
+    reply = await llm.ainvoke(_teachback_messages(objective, rubric, text))
+    return json.loads(_text(reply.content))
+
+
 async def logo_turn(title: str, goal: str) -> str:
     """Ask for the project's logo as an SVG document. Unvalidated: the caller checks the shape."""
     said = f"Course title: {title}\nCourse goal: {goal or title}"
@@ -552,6 +581,21 @@ if __name__ == "__main__":
     assert _lesson_messages("goal", topic) == _lesson_messages("goal", topic, None) == _lesson_messages("goal", topic, [])
     assert "Earlier topics" not in _lesson_messages("goal", topic)[-1][1]
     assert "Building on earlier topics" in LESSON_PROMPT
+    assert "teach_back_rubric" in LESSON_PROMPT
+    assert "teach_back_rubric" in DEEP_LESSON_PROMPT
+    graded = _teachback_messages(
+        "Explain a TTL.",
+        ["An answer carries a lifetime.", "Expired answers are dropped.", "A resolver caches for the TTL."],
+        "A TTL limits how long a resolver keeps an answer, then it drops it.",
+    )
+    assert graded[0] == ("system", TEACHBACK_PROMPT)
+    assert "Explain a TTL." in graded[-1][1]
+    assert "An answer carries a lifetime." in graded[-1][1]
+    assert "A TTL limits how long a resolver keeps an answer" in graded[-1][1]
+    assert len(graded) == 2
+    for phrase in ("only", "present", "missing", "contradicted", "follow_up", "null", "statuses"):
+        assert phrase in TEACHBACK_PROMPT
+    assert inspect.iscoroutinefunction(grade_teachback)
     prior = [
         {
             "title": "Names to numbers",
