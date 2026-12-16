@@ -88,24 +88,156 @@ export type Edge = Timed & {
 
 export type LayoutScene = { title?: string; root: Container; edges?: Edge[] };
 
-type Cued = { cue?: string };
+export type IconName =
+  | "database"
+  | "browser"
+  | "server"
+  | "clock"
+  | "lock"
+  | "key"
+  | "cache"
+  | "cloud"
+  | "user"
+  | "file"
+  | "network"
+  | "gear";
+
+export const ICON_NAMES: IconName[] = [
+  "database",
+  "browser",
+  "server",
+  "clock",
+  "lock",
+  "key",
+  "cache",
+  "cloud",
+  "user",
+  "file",
+  "network",
+  "gear",
+];
+
+type Cued = { cue?: string; id?: string };
 
 export type BoardAction =
-  | ({ op: "text"; text: string; at: Point; tone?: Tone } & Cued)
-  | ({ op: "stroke"; points: Point[]; tone?: Tone; arrow?: boolean } & Cued)
-  | ({ op: "arrow"; from: Point; to: Point; tone?: Tone } & Cued)
-  | ({ op: "box"; at: Point; w: number; h: number; label?: string; tone?: Tone } & Cued)
+  | ({ op: "text"; text: string; at: Point; tone?: Tone; small?: boolean } & Cued)
+  | ({ op: "stroke"; points: Point[]; tone?: Tone; arrow?: boolean; label?: string } & Cued)
+  | ({
+      op: "arrow";
+      from: Point;
+      to: Point;
+      tone?: Tone;
+      curve?: boolean;
+      label?: string;
+      labelAt?: Point;
+    } & Cued)
+  | ({
+      op: "box";
+      at: Point;
+      w: number;
+      h: number;
+      label?: string;
+      tone?: Tone;
+      icon?: IconName;
+    } & Cued)
   | ({ op: "circle"; at: Point; r: number; label?: string; tone?: Tone } & Cued)
+  | ({
+      op: "icon";
+      name: IconName;
+      at: Point;
+      size?: number;
+      label?: string;
+      tone?: Tone;
+    } & Cued)
+  | ({ op: "move"; target: string; to: Point } & Cued)
   | { op: "clear" };
 
-export type Beat = { say: string; write: BoardAction[]; audio?: string };
+export type Beat = {
+  say: string;
+  write: BoardAction[];
+  focus?: string[];
+  hold?: number;
+  audio?: string;
+};
 
 export type BoardScene = { title?: string; beats: Beat[] };
 
-/** A lesson scene is either a legacy layout tree or a board script. */
-export type Scene = LayoutScene | BoardScene;
+export type PatternName =
+  | "flow"
+  | "compare"
+  | "cycle"
+  | "trace"
+  | "transform"
+  | "cause"
+  | "plot"
+  | "hierarchy"
+  | "timeline"
+  | "build";
 
-export const hasBeats = (scene: Scene): scene is BoardScene =>
+export const PATTERN_NAMES: PatternName[] = [
+  "flow",
+  "compare",
+  "cycle",
+  "trace",
+  "transform",
+  "cause",
+  "plot",
+  "hierarchy",
+  "timeline",
+  "build",
+];
+
+export type PatternItem = {
+  id: string;
+  label: string;
+  tone?: Tone;
+  note?: string;
+  icon?: IconName;
+};
+
+export type PatternTreeItem = PatternItem & { children?: PatternTreeItem[] };
+
+export type PatternSide = { title?: string; items: PatternItem[] };
+
+export type PatternData =
+  | { items: PatternItem[] }
+  | { left: Required<PatternSide>; right: Required<PatternSide> }
+  | { items: PatternItem[]; pointerLabel?: string }
+  | { before: PatternSide; after: PatternSide; label?: string }
+  | { trigger: PatternItem; mechanism: PatternItem[]; effect: PatternItem }
+  | {
+      kind?: "bars" | "line";
+      values: { label: string; value: number }[];
+      yLabel?: string;
+      threshold?: number;
+      thresholdLabel?: string;
+    }
+  | { root: PatternTreeItem }
+  | { events: PatternItem[] }
+  | { layers: PatternItem[] };
+
+export type PatternBeat = {
+  say: string;
+  reveal?: string[];
+  focus?: string[];
+  hold?: number;
+  audio?: string;
+};
+
+export type PatternScene = {
+  title: string;
+  pattern: PatternName;
+  data: PatternData;
+  beats: PatternBeat[];
+};
+
+/** A lesson scene is a legacy layout tree, a raw board script, or a semantic concept pattern. */
+export type Scene = LayoutScene | BoardScene | PatternScene;
+
+export const isPatternScene = (scene: Scene): scene is PatternScene =>
+  "pattern" in scene && typeof scene.pattern === "string";
+
+export const hasBeats = (scene: Scene): scene is BoardScene | PatternScene =>
   "beats" in scene && Array.isArray(scene.beats);
 
 export type TextMeasure = (text: string, size: number) => number;

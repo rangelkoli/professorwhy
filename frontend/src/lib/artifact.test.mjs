@@ -57,6 +57,34 @@ test("parseSceneCode accepts a board script and rejects malformed beats", () => 
   );
 });
 
+test("parseSceneCode accepts pattern scenes and new board actions", () => {
+  const pattern = {
+    title: "Flow",
+    pattern: "flow",
+    data: { items: [{ id: "a", label: "One" }, { id: "b", label: "Two" }] },
+    beats: [{ say: "One then two.", reveal: ["a"], focus: ["a"] }],
+  };
+  assert.deepEqual(parseSceneCode(JSON.stringify(pattern)), pattern);
+  assert.equal(parseSceneCode(JSON.stringify({ ...pattern, pattern: "unknown" })), null);
+  assert.equal(parseSceneCode(JSON.stringify({ ...pattern, beats: [{ say: " " }] })), null);
+  const raw = {
+    title: "Icons",
+    beats: [
+      {
+        say: "The cache sits between app and database.",
+        write: [
+          { op: "icon", name: "cache", at: [60, 80], label: "Cache" },
+          { op: "arrow", from: [80, 80], to: [200, 80], curve: true, label: "reads" },
+          { op: "move", target: "cache", to: [120, 80] },
+        ],
+        focus: ["cache"],
+        hold: 0.5,
+      },
+    ],
+  };
+  assert.deepEqual(parseSceneCode(JSON.stringify(raw)), raw);
+});
+
 test("buildHtmlDocument wraps fragments with a strict CSP and resize bridge", () => {
   const doc = buildHtmlDocument("<div>hi</div>");
   assert.ok(doc.startsWith("<!doctype html>"));

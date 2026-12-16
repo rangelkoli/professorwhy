@@ -318,6 +318,20 @@
   outline: 2px solid var(--marker-blue);
   outline-offset: 2px;
 }
+.board-player-button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.board-player-step {
+  align-self: center;
+  margin-left: 2px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.board-mark.is-focus {
+  filter: drop-shadow(0 0 5px color-mix(in oklch, var(--foreground) 18%, transparent));
+}
 .board-player-voice {
   width: auto;
   padding: 0 10px;

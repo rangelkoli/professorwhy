@@ -1,4 +1,4 @@
-import type { Beat, Point, Scene } from "./scene";
+import { PATTERN_NAMES, type Beat, type Point, type Scene } from "./scene.ts";
 
 export type ArtifactKind = "scene" | "html" | "svg";
 
@@ -36,6 +36,10 @@ function isAction(action: unknown): boolean {
       return isPoint(a.at) && isNum(a.w) && isNum(a.h);
     case "circle":
       return isPoint(a.at) && isNum(a.r);
+    case "icon":
+      return typeof a.name === "string" && isPoint(a.at);
+    case "move":
+      return typeof a.target === "string" && isPoint(a.to);
     case "clear":
       return true;
     default:
@@ -58,7 +62,18 @@ export function parseSceneCode(code: string): Scene | null {
   try {
     const parsed: unknown = JSON.parse(code);
     if (!parsed || typeof parsed !== "object") return null;
-    const scene = parsed as { root?: unknown; edges?: unknown; beats?: unknown };
+    const scene = parsed as { root?: unknown; edges?: unknown; beats?: unknown; pattern?: unknown; data?: unknown };
+    if (typeof scene.pattern === "string" && PATTERN_NAMES.includes(scene.pattern as never)) {
+      if (scene.root !== undefined || scene.edges !== undefined) return null;
+      if (!scene.data || typeof scene.data !== "object") return null;
+      if (!Array.isArray(scene.beats) || scene.beats.length === 0) return null;
+      const valid = scene.beats.every((beat) => {
+        if (!beat || typeof beat !== "object") return false;
+        const b = beat as { say?: unknown };
+        return typeof b.say === "string" && b.say.trim().length > 0;
+      });
+      return valid ? (parsed as Scene) : null;
+    }
     if (Array.isArray(scene.beats)) {
       if (scene.beats.length === 0 || !scene.beats.every(isBeat)) return null;
       if (scene.edges !== undefined) return null;

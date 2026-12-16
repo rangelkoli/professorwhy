@@ -6,9 +6,13 @@ import {
   actionProgress,
   actionSpans,
   beatDurationMs,
+  beatHoldMs,
+  beatWriteMs,
   BOARD_H,
   BOARD_W,
   complexityMs,
+  easeInOutCubic,
+  easeOutCubic,
   MAX_BEAT_MS,
   MIN_BEAT_MS,
   speechMs,
@@ -22,6 +26,30 @@ const beat = (say, write) => ({ say, write });
 test("board bounds match the backend coordinate space", () => {
   assert.equal(BOARD_W, 520);
   assert.equal(BOARD_H, 360);
+});
+
+test("beat hold extends total duration without stretching the writing window", () => {
+  const b = beat("One two three.", [{ op: "clear" }]);
+  assert.equal(beatWriteMs(b), speechMs(b.say));
+  assert.equal(beatHoldMs(b), 0);
+  const held = { ...b, hold: 0.8 };
+  assert.equal(beatHoldMs(held), 800);
+  assert.equal(beatDurationMs(held), beatWriteMs(held) + 800);
+  assert.equal(beatHoldMs({ ...b, hold: 99 }), 5000);
+});
+
+test("new action kinds have drawing costs", () => {
+  assert.ok(actionCost({ op: "icon", name: "cache", at: [0, 0] }) > 0);
+  assert.ok(actionCost({ op: "move", target: "a", to: [0, 0] }) > 0);
+});
+
+test("easing curves stay monotonic and hit their endpoints", () => {
+  assert.equal(easeOutCubic(0), 0);
+  assert.equal(easeOutCubic(1), 1);
+  assert.equal(easeInOutCubic(0), 0);
+  assert.equal(easeInOutCubic(1), 1);
+  assert.ok(easeOutCubic(0.5) > 0.5);
+  assert.ok(easeInOutCubic(0.25) < 0.25);
 });
 
 test("word count ignores extra whitespace", () => {

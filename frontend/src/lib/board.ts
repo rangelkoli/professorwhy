@@ -29,6 +29,10 @@ export const actionCost = (action: BoardAction): number => {
       return 600;
     case "circle":
       return 550;
+    case "icon":
+      return 450;
+    case "move":
+      return 350;
     case "clear":
       return 250;
   }
@@ -38,8 +42,22 @@ export const complexityMs = (beat: Beat): number =>
   beat.write.reduce((sum, action) => sum + actionCost(action), 0);
 
 /** The beat's writing window: its spoken length, bounded below by how much it draws. */
-export const beatDurationMs = (beat: Beat): number =>
+export const beatWriteMs = (beat: Beat): number =>
   clamp(Math.max(speechMs(beat.say), complexityMs(beat)), MIN_BEAT_MS, MAX_BEAT_MS);
+
+export const MAX_HOLD_MS = 5000;
+
+export const beatHoldMs = (beat: Beat): number =>
+  clamp(Math.round((beat.hold ?? 0) * 1000), 0, MAX_HOLD_MS);
+
+/** Total time a beat owns the board, including its end hold. */
+export const beatDurationMs = (beat: Beat): number => beatWriteMs(beat) + beatHoldMs(beat);
+
+export const easeOutCubic = (t: number): number => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+export const easeInOutCubic = (t: number): number => {
+  const x = clamp(t, 0, 1);
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+};
 
 export type ActionSpan = { start: number; end: number };
 
