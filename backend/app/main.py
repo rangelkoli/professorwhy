@@ -693,6 +693,7 @@ class BoardArrow(BoardActionBase):
     from_: Annotated[BoardPoint, Field(alias="from")]
     to: BoardPoint
     curve: bool | None = None
+    bend: Annotated[Num, Field(ge=-64, le=64)] | None = None
     label: Title | None = None
     labelAt: BoardPoint | None = None
 
@@ -1142,22 +1143,52 @@ class Scene(BaseModel):
             if sum(len(beat.write) for beat in self.beats) > MAX_ACTIONS:
                 raise ValueError(f"at most {MAX_ACTIONS} actions")
             action_ids: set[str] = set()
-            live: set[str] = set()
+            live: dict[str, BoardAction] = {}
             for beat in self.beats:
                 for action in beat.write:
                     if action.op == "clear":
                         live.clear()
                         continue
                     if action.op == "move":
-                        if action.target not in live:
-                            raise ValueError(f"move target {action.target!r} is not an action id")
+                        target = live.get(action.target)
+                        if target is None:
+                            raise ValueError(f"move target {action.target!r} is not a live action id")
+                        if target.op not in ("box", "circle", "icon", "text"):
+                            raise ValueError(f"move target {action.target!r} is not movable")
+                        x, y = action.to
+                        if target.op == "box":
+                            ok = (
+                                x - target.w / 2 >= 0
+                                and x + target.w / 2 <= BOARD_W
+                                and y - target.h / 2 >= 0
+                                and y + target.h / 2 <= BOARD_H
+                            )
+                        elif target.op == "circle":
+                            ok = (
+                                x - target.r >= 0
+                                and x + target.r <= BOARD_W
+                                and y - target.r >= 0
+                                and y + target.r <= BOARD_H
+                            )
+                        elif target.op == "icon":
+                            half = (target.size or 28) / 2
+                            ok = (
+                                x - half >= 0
+                                and x + half <= BOARD_W
+                                and y - half >= 0
+                                and y + half <= BOARD_H
+                            )
+                        else:
+                            ok = 0 <= x <= BOARD_W and 0 <= y <= BOARD_H
+                        if not ok:
+                            raise ValueError(f"move target {action.target!r} runs off the board")
                         continue
                     if action.id is None:
                         continue
                     if action.id in action_ids:
                         raise ValueError(f"duplicate action id {action.id!r}")
                     action_ids.add(action.id)
-                    live.add(action.id)
+                    live[action.id] = action
                 for ref in beat.focus or []:
                     if ref not in action_ids:
                         raise ValueError(f"unknown focus id {ref!r}")

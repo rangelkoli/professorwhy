@@ -4826,3 +4826,32 @@ def test_stray_cue_on_pattern_beat_is_ignored():
     )
     stored = main.usable_lesson(drawn(scene), "standard").stored()
     assert "cue" not in stored["parts"][0]["scene"]["beats"][0]
+
+
+def test_raw_move_target_kind_and_bounds_are_validated():
+    non_movable = drawn(beats_scene(beats=[{
+        "say": "x",
+        "write": [
+            {"op": "stroke", "id": "s", "points": [[10, 10], [40, 40]]},
+            {"op": "move", "target": "s", "to": [20, 20]},
+        ],
+    }]))
+    with pytest.raises(ValueError):
+        main.usable_lesson(non_movable, "standard")
+    off_board = drawn(beats_scene(beats=[{
+        "say": "x",
+        "write": [
+            {"op": "box", "id": "b", "at": [100, 100], "w": 200, "h": 100},
+            {"op": "move", "target": "b", "to": [0, 0]},
+        ],
+    }]))
+    with pytest.raises(ValueError):
+        main.usable_lesson(off_board, "standard")
+
+
+def test_arrow_bend_round_trips():
+    reply = drawn(beats_scene(beats=[{
+        "say": "x",
+        "write": [{"op": "arrow", "from": [10, 10], "to": [100, 10], "curve": True, "bend": -24}],
+    }]))
+    assert main.usable_lesson(reply, "standard").stored() == reply

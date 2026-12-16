@@ -114,7 +114,7 @@ Pattern scene schema, strongly preferred for every teaching scene:
 - "variant" is optional and picks a layout alternative for the pattern; omit it for the default layout. Only the variants listed for that pattern are allowed, and state, network, quadrant and steps take no variant.
 - An item is {"id": "short-id", "label": "Title", "tone"?, "note"?, "icon"?}. Keep "label" at most 24 characters and "note" at most 40 characters. A transition is {"id": "short-id", "from": "state-id", "to": "state-id", "label"?}. A quadrant item is {"id": "short-id", "label": "Title", "tone"?, "note"?, "icon"?, "x": 0-100, "y": 0-100}. Prefer semantic ids and labels over coordinates. Icons: database, browser, server, clock, lock, key, cache, cloud, user, file, network, gear.
 - Pattern beats need no "cue". Write 3 to 6 beats in teaching order. Every beat has one spoken sentence in "say" (at most 25 words) and uses "reveal" (ids that appear in that beat) and "focus" (one id to highlight); "hold" (0 to 5 seconds) is optional.
-- Every id in reveal and focus must exist in data, and every id in data must be unique. Pattern handles also count: plot "axes" and "v0" to "vN-1" (one per value); compare "left:title" and "right:title"; transform "before:title", "after:title" and "transform:arrow"; trace "pointer"; timeline "timeline:line"; quadrant "axes". For state, reveal/focus may name state ids and transition ids; for network, node ids and edge ids; for steps, step ids. Every transition "from" and "to" must name an existing state, and every edge "from" and "to" must name an existing node; state transitions may loop to the same state, network edges may not. Use one transition per state from/to pair and one edge per node from/to pair.
+- Every id in reveal and focus must exist in data, and every id in data must be unique. Pattern handles also count: plot "axes" and "v0" to "vN-1" (one per value); compare "left:title" and "right:title"; transform "before:title", "after:title" and "transform:arrow"; trace "pointer"; timeline "timeline:line"; quadrant "axes". For state, reveal/focus may name state ids and transition ids; for network, node ids and edge ids; for steps, step ids. Every transition "from" and "to" must name an existing state, and every edge "from" and "to" must name an existing node; state transitions may loop to the same state, network edges may not. Use one transition per state from/to pair and one edge per node from/to pair. Structural handles (plot "axes", timeline "timeline:line", compare and transform titles) are added before the first beat when no beat names them.
 - Compact pattern example: {"title": "How a cache answers", "pattern": "flow", "data": {"items": [{"id": "ask", "label": "Ask resolver"}, {"id": "check", "label": "Check cache"}, {"id": "answer", "label": "Answer"}]}, "beats": [{"say": "The resolver asks for a name.", "reveal": ["ask"], "focus": ["ask"]}, {"say": "It checks the cache first.", "reveal": ["check"], "focus": ["check"]}, {"say": "A hit returns at once.", "reveal": ["answer"], "focus": ["answer"], "hold": 0.4}]}
 
 Raw board script schema, for unusual drawings. A key marked ? is optional.
@@ -128,8 +128,8 @@ Actions, discriminated by "op". A key marked ? is optional. Every action may car
 - Write-on text. "at" is its top-left corner. Keep the text under 40 characters.
 {"op": "stroke", "points": [[x, y], [x, y], ...], "arrow"?, "label"?, "cue"?}
 - A hand-drawn line through the points, 2 to 10 of them. Set "arrow" true to end it in an arrowhead.
-{"op": "arrow", "from": [x, y], "to": [x, y], "curve"?, "label"?, "labelAt"?, "cue"?}
-- An arrow from one point to another; set "curve" true for a curved arrow, with an optional label at "labelAt".
+{"op": "arrow", "from": [x, y], "to": [x, y], "curve"?, "bend"?, "label"?, "labelAt"?, "cue"?}
+- An arrow from one point to another; set "curve" true for a curved arrow, with an optional bend offset, label, and label position.
 {"op": "box", "at": [x, y], "w": 80, "h": 46, "label"?, "note"?, "icon"?, "tone"?, "cue"?}
 - A box drawn from its top-left corner, with a label centred inside when given, an optional short note, and an optional icon.
 {"op": "circle", "at": [x, y], "r": 30, "label"?, "tone"?, "cue"?}
@@ -137,7 +137,7 @@ Actions, discriminated by "op". A key marked ? is optional. Every action may car
 {"op": "icon", "name": "database", "at": [x, y], "size"?, "label"?, "note"?, "tone"?, "cue"?}
 - An icon drawn at its centre, size 12 to 64. Keep it inside the board. Names: database, browser, server, clock, lock, key, cache, cloud, user, file, network, gear.
 {"op": "move", "target": "action-id", "to": [x, y], "cue"?}
-- Moves an earlier action with that "id" to a new position.
+- Moves an earlier box, circle, icon, or text with that "id". "to" is the new centre for a box, circle, or icon, and the new top-left for text. Keep the moved mark inside the board.
 {"op": "clear", "cue"?}
 - Wipes the board clean; put it first among a beat's actions when that beat starts over.
 - Each raw action may carry "cue", a short exact contiguous phrase copied from the beat's "say" (same words, 1 to 8 words). The player starts drawing the mark when that phrase is spoken. Put actions in spoken order. Every write action carries "cue" copied exactly from the beat's "say".
