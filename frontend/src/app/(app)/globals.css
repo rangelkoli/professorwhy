@@ -236,15 +236,14 @@
   max-width: 660px;
 }
 .board-row.has-drawing {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   max-width: none;
-  grid-template-columns: minmax(0, 1fr) 520px;
-  gap: 48px;
+  gap: 32px;
 }
 .board-row.has-drawing .board-drawing {
-  grid-column: 2;
-  grid-row: 1;
   min-width: 0;
+  max-width: 520px;
 }
 
 .scene-replay {
@@ -327,14 +326,45 @@
   line-height: 1;
   white-space: nowrap;
 }
-.board-player-caption {
-  flex: 1;
-  min-height: 1.4em;
+.board-player-transcript {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   margin: 0;
-  color: var(--marker-ink);
+  padding: 0;
+  list-style: none;
+}
+.board-player-line {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  color: oklch(from var(--marker-ink) l c h / 0.5);
   font-family: var(--font-marker);
-  font-size: 17px;
+  font-size: 15px;
   line-height: 1.35;
+  cursor: pointer;
+  transition: color 150ms ease-out;
+}
+.board-player-line:hover {
+  color: var(--marker-ink);
+}
+.board-player-line:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--marker-blue);
+  outline-offset: 3px;
+}
+.board-player-line.is-active {
+  color: var(--marker-ink);
+  font-size: 17px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-player-line {
+    transition: none;
+  }
 }
 
 .board-number {
@@ -401,11 +431,6 @@
 }
 
 /* Check yourself: lettered choices written on the board. */
-.board-quiz {
-  display: grid;
-  gap: 48px;
-  margin-top: 32px;
-}
 .board-choices {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));

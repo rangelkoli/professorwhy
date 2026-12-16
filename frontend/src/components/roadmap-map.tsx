@@ -244,7 +244,7 @@ function RoadmapCanvas({
         minZoom={0.2}
         maxZoom={1.5}
         fitViewOptions={{ padding: 0.15 }}
-        panOnScroll
+        preventScrolling={false}
         zoomOnScroll={false}
         zoomOnPinch
         zoomOnDoubleClick={false}

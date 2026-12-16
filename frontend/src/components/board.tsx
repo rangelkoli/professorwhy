@@ -389,22 +389,27 @@ function Player({ scene, active = true, className }: BoardPlayerProps) {
     startBeat(beatIndexRef.current, elapsed, elapsed > 0);
   }, [startBeat]);
 
-  const replay = useCallback(() => {
-    unlockSpeech();
-    genRef.current++;
-    clearTimers();
-    stopAudio();
-    speechRef.current?.stop();
-    speechRef.current = null;
-    cancelSpeech();
-    elapsedRef.current = 0;
-    beatIndexRef.current = 0;
-    setBeatIndex(0);
-    setProgress(0);
-    playingRef.current = true;
-    setPlaying(true);
-    if (readyRef.current) startBeat(0, 0, false);
-  }, [clearTimers, startBeat, stopAudio]);
+  const seek = useCallback(
+    (index: number) => {
+      unlockSpeech();
+      genRef.current++;
+      clearTimers();
+      stopAudio();
+      speechRef.current?.stop();
+      speechRef.current = null;
+      cancelSpeech();
+      elapsedRef.current = 0;
+      beatIndexRef.current = index;
+      setBeatIndex(index);
+      setProgress(0);
+      playingRef.current = true;
+      setPlaying(true);
+      if (readyRef.current) startBeat(index, 0, false);
+    },
+    [clearTimers, startBeat, stopAudio],
+  );
+
+  const replay = useCallback(() => seek(0), [seek]);
 
   const toggle = useCallback(() => {
     if (playingRef.current) {
@@ -437,7 +442,7 @@ function Player({ scene, active = true, className }: BoardPlayerProps) {
       await load(0);
       if (cancelled) return;
       readyRef.current = true;
-      if (playingRef.current) startBeat(0, 0, false);
+      if (playingRef.current) startBeat(beatIndexRef.current, 0, false);
       for (let i = 1; i < beats.length; i++) await load(i);
     })();
     return () => {
@@ -558,10 +563,24 @@ function Player({ scene, active = true, className }: BoardPlayerProps) {
             Tap for voice
           </button>
         )}
-        <p className="board-player-caption" aria-live="polite">
-          {current?.say}
-        </p>
       </div>
+      <ol className="board-player-transcript" aria-label="Narration transcript">
+        {beats.map((beat, index) => (
+          <li key={index}>
+            <button
+              type="button"
+              className={cn("board-player-line", index === beatIndex && "is-active")}
+              aria-current={index === beatIndex ? "true" : undefined}
+              onClick={() => seek(index)}
+            >
+              {beat.say}
+            </button>
+          </li>
+        ))}
+      </ol>
+      <p className="sr-only" aria-live="polite" aria-atomic="true">
+        {current?.say}
+      </p>
     </div>
   );
 }

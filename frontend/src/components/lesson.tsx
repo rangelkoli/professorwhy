@@ -86,7 +86,11 @@ export type AskContext = { card: AskCard; prose?: string };
 
 // The lesson as a chain of cards: the header, one per part, then the quiz, then whatever was asked.
 // `position` is the index the learner has reached; cards past it are not on the board yet.
-type Card = { kind: "header" } | { kind: "part"; index: number } | { kind: "check" } | { kind: "ask"; index: number };
+type Card =
+  | { kind: "header" }
+  | { kind: "part"; index: number }
+  | { kind: "check"; index: number }
+  | { kind: "ask"; index: number };
 
 // While the model writes, a card exists as soon as its content has arrived whole; the quiz waits for
 // the validated lesson, because its options are shuffled server-side.
@@ -94,7 +98,10 @@ function cardsOf(lesson: LessonSection, done: boolean, asks: number): Card[] {
   const cards: Card[] = [];
   if (lesson.objective || lesson.misconception) cards.push({ kind: "header" });
   lesson.parts.forEach((_, index) => cards.push({ kind: "part", index }));
-  if (done) cards.push({ kind: "check" });
+  if (done) {
+    if (lesson.check.length === 0) cards.push({ kind: "check", index: 0 });
+    else lesson.check.forEach((_, index) => cards.push({ kind: "check", index }));
+  }
   for (let index = 0; index < asks; index++) cards.push({ kind: "ask", index });
   return cards;
 }
@@ -113,10 +120,14 @@ const cardId = (index: number) => `card-${index}`;
 // only unmeasured card is always the newest one, at the end of the chain.
 function estimate(card: Card, lesson: LessonSection) {
   if (card.kind === "header") return 340;
-  if (card.kind === "check") return 380 + 300 * lesson.check.length;
+  if (card.kind === "check") return 420;
   if (card.kind === "ask") return 240;
   const part = lesson.parts[card.index];
-  return 120 + (part.scene ? 300 : 0) + (part.teachBack ? 130 : 0);
+  return (
+    120 +
+    (part.scene ? (hasBeats(part.scene) ? 600 : 300) : 0) +
+    (part.teachBack ? 130 : 0)
+  );
 }
 
 /** A check answer counts once the learner says how sure they are. */
@@ -213,104 +224,116 @@ const TICK = "M 3.5 13 C 6 14.5, 8 17, 9.5 20 C 12 13.5, 16 7.5, 21 3.5";
 const CROSS = "M 4.5 4 C 9 9, 15 15, 20 20.5 M 19.5 4 C 14 9.5, 9.5 15, 4 20";
 const ARROW = "M 2 8 C 8 7, 14 9, 20 8 M 14.5 3 C 16.5 5, 18.5 6.5, 20 8 C 18.5 9.5, 16.5 11, 14.5 13";
 
-function Check({ questions, next }: { questions: LessonSection["check"]; next: string[] }) {
+function Check({
+  questions,
+  index,
+  next,
+}: {
+  questions: LessonSection["check"];
+  index: number;
+  next: string[];
+}) {
   const { onAsk, section, picked, onPick, onCommit } = useContext(StageContext);
+  const q = index;
+  const question = questions[q];
+  const choice = picked[q]?.choice;
+  const confidence = picked[q]?.confidence;
+  const answered = confidence !== undefined;
+  const correct = question !== undefined && choice === question.answer;
+  const last = q >= questions.length - 1;
 
   return (
-    <section aria-labelledby="check-heading">
-      <h2 id="check-heading" className="board-question">
+    <section aria-labelledby={`check-heading-${q}`}>
+      <h2
+        id={`check-heading-${q}`}
+        className={q === 0 ? "board-question" : "sr-only"}
+      >
         Check yourself
       </h2>
-      <p className="board-note text-[15px] opacity-70">
-        Not a gate. Pick an answer, then say how sure you are.
-      </p>
-      <ol className="board-quiz">
-        {questions.map((question, q) => {
-          const choice = picked[q]?.choice;
-          const confidence = picked[q]?.confidence;
-          const answered = confidence !== undefined;
-          const correct = choice === question.answer;
-          return (
-            <li key={q}>
-              <span className="board-number">
-                Question {q + 1} of {questions.length}
-              </span>
-              <p id={`check-${q}-q`} className="text-pretty">
-                {question.question}
-              </p>
-              <div role="group" aria-labelledby={`check-${q}-q`} className="board-choices">
-                {question.options.map((option, o) => {
-                  const right = answered && o === question.answer;
-                  const wrong = answered && o === choice && !correct;
-                  const state = right ? (o === choice ? "is-right" : "is-revealed") : wrong ? "is-wrong" : "";
-                  return (
-                    <button
-                      key={o}
-                      type="button"
-                      disabled={answered}
-                      aria-pressed={o === choice}
-                      onClick={() => onPick(q, o)}
-                      className={`board-choice ${state}`}
-                    >
-                      <span aria-hidden="true" className="board-choice-key">
-                        {LETTERS[o]}
-                      </span>
-                      <span className="board-choice-text">{option}</span>
-                      {(right || wrong) && (
-                        <svg aria-hidden="true" viewBox="0 0 24 24" className="board-choice-mark">
-                          <path pathLength={1} d={right ? TICK : CROSS} />
-                        </svg>
-                      )}
-                      {right && <span className="sr-only"> (the correct answer)</span>}
-                    </button>
-                  );
-                })}
-              </div>
-              {choice !== undefined && (
-                <div role="group" aria-label="How sure are you?" className="board-confidence">
-                  <span className="board-confidence-label">How sure are you?</span>
-                  {CONFIDENCE.map(({ value, label }) => (
-                    <button
-                      key={value}
-                      type="button"
-                      disabled={answered}
-                      aria-pressed={value === confidence}
-                      onClick={() => onCommit(q, choice, value)}
-                      className="board-choice"
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <div aria-live="polite">
-                {answered && (
-                  <Selectable
-                    id={`check-${section}-${q}`}
-                    part={question.explanation}
-                    context={question.question}
-                  >
-                    <p className={`board-note board-verdict ${correct ? "is-right" : "is-wrong"}`}>
-                      {!correct && confidence === "certain" && (
-                        <>
-                          <strong>You were sure, so this one&rsquo;s worth a second look.</strong>{" "}
-                        </>
-                      )}
-                      <strong className={correct ? "marker-green" : "marker-red"}>
-                        {correct ? "Right." : "Not quite."}
-                      </strong>{" "}
-                      {question.explanation}
-                    </p>
-                  </Selectable>
-                )}
-              </div>
-            </li>
-          );
-        })}
-      </ol>
-      {onAsk && (
-        <nav aria-labelledby="next-heading" className="board-next">
-          <h3 id="next-heading" className="board-next-heading">
+      {q === 0 && (
+        <p className="board-note mb-6 text-[15px] opacity-70">
+          Not a gate. Pick an answer, then say how sure you are.
+        </p>
+      )}
+      {question && (
+        <>
+          <span className="board-number">
+            Question {q + 1} of {questions.length}
+          </span>
+          <p id={`check-${q}-q`} className="board-question text-pretty">
+            {question.question}
+          </p>
+          <div role="group" aria-labelledby={`check-${q}-q`} className="board-choices">
+            {question.options.map((option, o) => {
+              const right = answered && o === question.answer;
+              const wrong = answered && o === choice && !correct;
+              const state = right ? (o === choice ? "is-right" : "is-revealed") : wrong ? "is-wrong" : "";
+              return (
+                <button
+                  key={o}
+                  type="button"
+                  disabled={answered}
+                  aria-pressed={o === choice}
+                  onClick={() => onPick(q, o)}
+                  className={`board-choice ${state}`}
+                >
+                  <span aria-hidden="true" className="board-choice-key">
+                    {LETTERS[o]}
+                  </span>
+                  <span className="board-choice-text">{option}</span>
+                  {(right || wrong) && (
+                    <svg aria-hidden="true" viewBox="0 0 24 24" className="board-choice-mark">
+                      <path pathLength={1} d={right ? TICK : CROSS} />
+                    </svg>
+                  )}
+                  {right && <span className="sr-only"> (the correct answer)</span>}
+                </button>
+              );
+            })}
+          </div>
+          {choice !== undefined && (
+            <div role="group" aria-label="How sure are you?" className="board-confidence">
+              <span className="board-confidence-label">How sure are you?</span>
+              {CONFIDENCE.map(({ value, label }) => (
+                <button
+                  key={value}
+                  type="button"
+                  disabled={answered}
+                  aria-pressed={value === confidence}
+                  onClick={() => onCommit(q, choice, value)}
+                  className="board-choice"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          <div aria-live="polite">
+            {answered && (
+              <Selectable
+                id={`check-${section}-${q}`}
+                part={question.explanation}
+                context={question.question}
+              >
+                <p className={`board-note board-verdict ${correct ? "is-right" : "is-wrong"}`}>
+                  {!correct && confidence === "certain" && (
+                    <>
+                      <strong>You were sure, so this one&rsquo;s worth a second look.</strong>{" "}
+                    </>
+                  )}
+                  <strong className={correct ? "marker-green" : "marker-red"}>
+                    {correct ? "Right." : "Not quite."}
+                  </strong>{" "}
+                  {question.explanation}
+                </p>
+              </Selectable>
+            )}
+          </div>
+        </>
+      )}
+      {last && onAsk && (
+        <nav aria-labelledby={`next-heading-${q}`} className="board-next">
+          <h3 id={`next-heading-${q}`} className="board-next-heading">
             Where to next?
           </h3>
           <ul>
@@ -537,7 +560,7 @@ const LessonCard = memo(function LessonCard({ id, data }: NodeProps<CardNode>) {
         ) : card.kind === "part" ? (
           <PartBody part={lesson.parts[card.index]} index={card.index} current={current} />
         ) : card.kind === "check" ? (
-          <Check questions={lesson.check} next={suggestions(lesson, title)} />
+          <Check questions={lesson.check} index={card.index} next={suggestions(lesson, title)} />
         ) : (
           <AskCard ask={asks[card.index]} />
         )}
@@ -1280,6 +1303,17 @@ export function LessonView({
     setBarSlot(node?.parentElement?.querySelector<HTMLElement>('[data-slot="composer-bar"]') ?? null);
   }, []);
 
+  const shownPosition = Math.min(position, last);
+  const activeCard = cards[shownPosition];
+  const activePart = activeCard?.kind === "part" ? section?.parts[activeCard.index] : undefined;
+  const askCard: AskCard =
+    activeCard?.kind === "check" ? "check" : activePart?.teachBack ? "teachBack" : "instruction";
+  const askProse =
+    activePart?.prose ?? (activeCard?.kind === "check" ? selection?.context ?? selection?.part : undefined);
+  useEffect(() => {
+    onContextChange?.({ card: askCard, prose: askProse });
+  }, [onContextChange, askCard, askProse]);
+
   if (current.kind === "loading" || (current.kind === "drafting" && cards.length === 0)) {
     return (
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-3 px-4 pt-24">
@@ -1302,21 +1336,11 @@ export function LessonView({
     );
   }
 
-  const shownPosition = Math.min(position, last);
   const boardTitle = section?.title?.trim() || title;
-  const activeCard = cards[shownPosition];
-  const activePart = activeCard?.kind === "part" ? section?.parts[activeCard.index] : undefined;
   const closedBook =
     activeCard?.kind === "part" && Boolean(activePart?.teachBack) && !writing && !asking && !peeked;
   const boardCards = closedBook && activeCard ? [activeCard] : cards;
   const boardPosition = closedBook ? 0 : shownPosition;
-  const askCard: AskCard =
-    activeCard?.kind === "check" ? "check" : activePart?.teachBack ? "teachBack" : "instruction";
-  const askProse =
-    activePart?.prose ?? (activeCard?.kind === "check" ? selection?.context ?? selection?.part : undefined);
-  useEffect(() => {
-    onContextChange?.({ card: askCard, prose: askProse });
-  }, [onContextChange, askCard, askProse]);
   const speedParts = speed ? [`TTFT ${(speed.ttftMs / 1000).toFixed(2)}s`] : [];
   if (speed?.tokPerSec !== undefined) speedParts.push(`${Math.round(speed.tokPerSec)} tok/s`);
   const speedText = speedParts.join(" · ");
