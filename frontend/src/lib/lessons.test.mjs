@@ -5,6 +5,7 @@ import {
   askLessonStream,
   draftLessonStream,
   draftSectionIndex,
+  gradeTeachBack,
   readDraft,
   sectionsOf,
   suggestions,
@@ -190,6 +191,7 @@ test("any split point of a deep lesson never loses sublessons or parts", () => {
 
 const delta = (written) => `event: delta\ndata: ${JSON.stringify({ text: written })}\n\n`;
 const done = (value) => `event: done\ndata: ${JSON.stringify(value)}\n\n`;
+const speed = (value) => `event: speed\ndata: ${JSON.stringify(value)}\n\n`;
 const topic = { title: "Caching", objective: "Explain a TTL.", known: false };
 
 /** Answer the next fetch with these chunks, as the server would send them. */
@@ -255,6 +257,52 @@ test("a reset drops what was drawn before the retry", async (t) => {
   assert.deepEqual(seen, [2, "reset", 3]);
 });
 
+test("speed events arrive with camelCase fields and optional tokPerSec", async (t) => {
+  serve(t, [
+    speed({ ttft_ms: 180, tokens: 12 }),
+    speed({ ttft_ms: 180, tokens: 42, tok_per_sec: 312.4 }),
+    done(lesson),
+  ]);
+
+  const seen = [];
+  await draft({
+    onLesson: () => {},
+    onReset: () => {},
+    onSpeed: (value) => seen.push(value),
+    onDone: () => {},
+    onError: (message) => assert.fail(message),
+  });
+
+  assert.deepEqual(seen, [
+    { ttftMs: 180, tokens: 12 },
+    { ttftMs: 180, tokens: 42, tokPerSec: 312.4 },
+  ]);
+});
+
+test("a reset clears the last speed reading", async (t) => {
+  serve(t, [
+    speed({ ttft_ms: 180, tokens: 12, tok_per_sec: 100 }),
+    "event: reset\ndata: {}\n\n",
+    speed({ ttft_ms: 210, tokens: 20, tok_per_sec: 250 }),
+    done(lesson),
+  ]);
+
+  const seen = [];
+  await draft({
+    onLesson: () => {},
+    onReset: () => {},
+    onSpeed: (value) => seen.push(value),
+    onDone: () => {},
+    onError: (message) => assert.fail(message),
+  });
+
+  assert.deepEqual(seen, [
+    { ttftMs: 180, tokens: 12, tokPerSec: 100 },
+    null,
+    { ttftMs: 210, tokens: 20, tokPerSec: 250 },
+  ]);
+});
+
 test("an error event reaches the view instead of a lesson", async (t) => {
   serve(t, ['event: error\ndata: {"message":"Could not draft this lesson"}\n\n']);
 
@@ -278,7 +326,7 @@ test("an ask streams its answer and ends on done", async (t) => {
   let finished = false;
   await askLessonStream(
     "token",
-    { project_id: "1", topic_id: "step-1", question: "Why?", part: "A TTL." },
+    { project_id: "1", topic_id: "step-1", question: "Why?", card: "check", section: 0, prose: "A TTL." },
     {
       onDelta: (text) => seen.push(text),
       onDone: () => (finished = true),
@@ -292,10 +340,58 @@ test("an ask streams its answer and ends on done", async (t) => {
     project_id: "1",
     topic_id: "step-1",
     question: "Why?",
-    part: "A TTL.",
+    card: "check",
+    section: 0,
+    prose: "A TTL.",
   });
   assert.deepEqual(seen, ["An answer ", "is dropped."]);
   assert.equal(finished, true);
+});
+
+test("gradeTeachBack posts the attempt and maps the follow-up", async (t) => {
+  const fetch = globalThis.fetch;
+  const requests = [];
+  const replies = [
+    {
+      score: 67,
+      ideas: [
+        { idea: "A TTL is a lifetime.", status: "present" },
+        { idea: "Expired answers are dropped.", status: "missing" },
+        { idea: "A resolver caches for the TTL.", status: "present" },
+      ],
+      follow_up: "Why are expired answers dropped?",
+    },
+    {
+      score: 100,
+      ideas: [{ idea: "A TTL is a lifetime.", status: "present" }],
+    },
+  ];
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url, body: JSON.parse(init.body) });
+    return new Response(JSON.stringify(replies[requests.length - 1]), { status: 200 });
+  };
+  t.after(() => {
+    globalThis.fetch = fetch;
+  });
+
+  const body = {
+    project_id: "1",
+    topic_id: "step-1",
+    section: 1,
+    text: "An answer lives for its TTL.",
+    peeked: true,
+  };
+  const first = await gradeTeachBack("token", body);
+  assert.match(requests[0].url, /\/api\/lessons\/teachback$/);
+  assert.deepEqual(requests[0].body, body);
+  assert.deepEqual(first, {
+    score: 67,
+    ideas: replies[0].ideas,
+    followUp: "Why are expired answers dropped?",
+  });
+
+  const second = await gradeTeachBack("token", body);
+  assert.equal(second.followUp, null);
 });
 
 test("suggestions come from the lesson, or from its title when it has none", () => {
