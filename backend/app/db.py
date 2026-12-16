@@ -197,6 +197,61 @@ async def migrate():
             CREATE UNIQUE INDEX IF NOT EXISTS mastery_nodes_user_title_idx
             ON mastery_nodes (user_id, lower(title))
             """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS check_attempts (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id text NOT NULL,
+                project_id bigint NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                topic_id text NOT NULL,
+                section int NOT NULL,
+                question int NOT NULL,
+                prompt text NOT NULL,
+                choice int NOT NULL,
+                correct boolean NOT NULL,
+                confidence text NOT NULL CHECK (confidence IN ('guessing', 'fairly_sure', 'certain')),
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+            """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS check_attempts_user_project_topic_idx
+            ON check_attempts (user_id, project_id, topic_id, id)
+            """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS ask_events (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id text NOT NULL,
+                project_id bigint NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                topic_id text NOT NULL,
+                section int NOT NULL DEFAULT 0,
+                card text NOT NULL,
+                prose text,
+                question text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+            """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS ask_events_user_project_topic_idx
+            ON ask_events (user_id, project_id, topic_id, id)
+            """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS teach_back_attempts (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id text NOT NULL,
+                project_id bigint NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                topic_id text NOT NULL,
+                section int NOT NULL DEFAULT 0,
+                text text NOT NULL,
+                score int NOT NULL,
+                ideas jsonb NOT NULL,
+                follow_up text,
+                peeked boolean NOT NULL DEFAULT false,
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+            """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS teach_back_attempts_user_project_topic_idx
+            ON teach_back_attempts (user_id, project_id, topic_id, id)
+            """)
 
 
 async def read_history(conn: AsyncConnection, user_id: str) -> list[dict]:
@@ -365,6 +420,69 @@ async def read_lesson(user_id: str, project_id: int, topic_id: str) -> dict | No
         )
         row = await rows.fetchone()
         return row and row[0]
+
+
+async def add_check_attempt(
+    user_id: str,
+    project_id: int,
+    topic_id: str,
+    section: int,
+    question: int,
+    prompt: str,
+    choice: int,
+    correct: bool,
+    confidence: str,
+) -> None:
+    async with database() as conn:
+        await conn.execute(
+            """
+            INSERT INTO check_attempts
+                (user_id, project_id, topic_id, section, question, prompt, choice, correct, confidence)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (user_id, project_id, topic_id, section, question, prompt, choice, correct, confidence),
+        )
+
+
+async def add_ask_event(
+    user_id: str,
+    project_id: int,
+    topic_id: str,
+    section: int,
+    card: str,
+    prose: str | None,
+    question: str,
+) -> None:
+    async with database() as conn:
+        await conn.execute(
+            """
+            INSERT INTO ask_events (user_id, project_id, topic_id, section, card, prose, question)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """,
+            (user_id, project_id, topic_id, section, card, prose, question),
+        )
+
+
+async def add_teach_back_attempt(
+    user_id: str,
+    project_id: int,
+    topic_id: str,
+    section: int,
+    text: str,
+    score: int,
+    ideas: list[dict],
+    follow_up: str | None,
+    peeked: bool,
+) -> None:
+    async with database() as conn:
+        await conn.execute(
+            """
+            INSERT INTO teach_back_attempts
+                (user_id, project_id, topic_id, section, text, score, ideas, follow_up, peeked)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (user_id, project_id, topic_id, section, text, score, Jsonb(ideas), follow_up, peeked),
+        )
 
 
 async def write_lesson(
