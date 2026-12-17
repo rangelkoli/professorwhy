@@ -23,7 +23,7 @@ from pydantic import SecretStr
 from agent.search import fetch_url, web_search
 
 BASE_URL = "https://api.fireworks.ai/inference/v1"
-MODEL = os.getenv("FIREWORKS_MODEL", "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast")
+MODEL = os.getenv("FIREWORKS_MODEL", "nexus")
 
 SYSTEM_PROMPT = (
     "You are a helpful assistant. Use the provided tools when they help, "
