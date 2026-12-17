@@ -348,3 +348,77 @@ def test_gemini_failure_falls_back_to_kokoro(monkeypatch, tmp_path):
     assert second[:4] == b"RIFF"
     assert calls == ["hello", "world"]
     assert "gemini" in tts._cooldown_until
+
+
+def test_gemini_rate_limit_retries_after_short_wait(monkeypatch, tmp_path):
+    import base64
+    import io
+    import json
+    import urllib.error
+
+    wav = tts.wav_bytes(np.zeros(10), 24000)
+    body = {
+        "steps": [
+            {
+                "type": "model_output",
+                "content": [{"type": "audio", "mime_type": "audio/wav", "data": base64.b64encode(wav).decode()}],
+            }
+        ]
+    }
+    calls = []
+    sleeps = []
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            return json.dumps(body).encode()
+
+    def fake_urlopen(req, timeout):
+        calls.append(req)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {"Retry-After": "3"}, io.BytesIO(b""))
+        return FakeResponse()
+
+    monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("TTS_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+    monkeypatch.setattr(tts, "_cooldown_until", {})
+    monkeypatch.setattr(tts.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(tts.time, "sleep", lambda seconds: sleeps.append(seconds))
+
+    assert tts.synthesize("hello") == wav
+    assert len(calls) == 2
+    assert sleeps == [3.0]
+    assert tts._cooldown_until == {}
+
+
+def test_gemini_rate_limit_long_wait_falls_back_and_cools_down(monkeypatch, tmp_path):
+    import io
+    import urllib.error
+
+    calls = []
+
+    class FakeKokoro:
+        def create(self, text, voice, speed, lang):
+            calls.append(text)
+            return np.array([0.1, -0.1], dtype=np.float32), 24000
+
+    def fake_urlopen(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {"Retry-After": "3600"}, io.BytesIO(b""))
+
+    monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("TTS_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+    monkeypatch.setattr(tts, "_cooldown_until", {})
+    monkeypatch.setattr(tts.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(tts, "get_kokoro", lambda: FakeKokoro())
+    monkeypatch.setattr(tts.time, "sleep", lambda seconds: (_ for _ in ()).throw(AssertionError("slept")))
+
+    assert tts.synthesize("hello")[:4] == b"RIFF"
+    assert calls == ["hello"]
+    assert tts._cooldown_until["gemini"] - time.monotonic() > 3500
