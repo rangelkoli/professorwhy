@@ -8,6 +8,7 @@ import struct
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 import wave
 from pathlib import Path
@@ -34,6 +35,8 @@ _inflight: dict[Path, threading.Event] = {}
 _inflight_lock = threading.Lock()
 _cooldown_until: dict[str, float] = {}
 TTS_COOLDOWN_SECONDS = 60.0
+RATE_LIMIT_RETRIES = 2
+RATE_LIMIT_WAIT_LIMIT = 10.0
 
 
 def _writable_dir(path: Path) -> bool:
@@ -264,6 +267,18 @@ def _synthesize_cloud(provider: str, text: str, api_key: str) -> bytes:
     return _synthesize_cached(key, lambda: render(text, api_key))
 
 
+def _retry_after(exc: urllib.error.HTTPError) -> float | None:
+    if exc.code != 429:
+        return None
+    value = exc.headers.get("Retry-After") if exc.headers else None
+    if value is None:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        return None
+
+
 def synthesize(text: str) -> bytes:
     provider = os.getenv("TTS_PROVIDER", "cartesia").strip().lower() or "cartesia"
     if provider not in ("kokoro", "cartesia", "gemini"):
@@ -279,9 +294,21 @@ def synthesize(text: str) -> bytes:
         )
     if time.monotonic() < _cooldown_until.get(provider, 0.0):
         return _synthesize_kokoro(text)
-    try:
-        return _synthesize_cloud(provider, text, api_key)
-    except Exception as exc:
-        _cooldown_until[provider] = time.monotonic() + TTS_COOLDOWN_SECONDS
-        logger.warning("%s TTS failed (%s); falling back to Kokoro", provider.capitalize(), exc)
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        try:
+            return _synthesize_cloud(provider, text, api_key)
+        except urllib.error.HTTPError as exc:
+            wait = _retry_after(exc)
+            if wait is not None and wait <= RATE_LIMIT_WAIT_LIMIT and attempt < RATE_LIMIT_RETRIES:
+                logger.info("%s TTS rate limited; retrying in %.1fs", provider.capitalize(), wait)
+                time.sleep(wait)
+                continue
+            cooldown = wait if wait is not None and wait > RATE_LIMIT_WAIT_LIMIT else TTS_COOLDOWN_SECONDS
+            _cooldown_until[provider] = time.monotonic() + cooldown
+            logger.warning("%s TTS failed (%s); falling back to Kokoro", provider.capitalize(), exc)
+            break
+        except Exception as exc:
+            _cooldown_until[provider] = time.monotonic() + TTS_COOLDOWN_SECONDS
+            logger.warning("%s TTS failed (%s); falling back to Kokoro", provider.capitalize(), exc)
+            break
     return _synthesize_kokoro(text)
