@@ -1,4 +1,4 @@
-"""Speech-to-text: Gemini when configured, otherwise local ffmpeg plus whisper-cli."""
+"""Speech-to-text: Deepgram or Gemini when configured, otherwise local ffmpeg plus whisper-cli."""
 
 import base64
 import json
@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -15,6 +16,8 @@ logger = logging.getLogger(__name__)
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEEPGRAM_LISTEN_URL = "https://api.deepgram.com/v1/listen"
+DEEPGRAM_MODEL = "nova-3"
 PROMPT = "Transcribe this audio verbatim. Return only the transcript."
 GEMINI_MIMES = {
     "audio/wav",
@@ -121,18 +124,70 @@ def gemini_transcribe(audio: bytes, mime: str, api_key: str) -> str:
     return _clean(" ".join(part.get("text", "") for part in parts))
 
 
+def deepgram_transcribe(audio: bytes, mime: str, api_key: str) -> str:
+    model = os.getenv("DEEPGRAM_STT_MODEL", DEEPGRAM_MODEL)
+    query = urllib.parse.urlencode(
+        {"model": model, "smart_format": "true", "punctuate": "true", "language": "en"}
+    )
+    req = urllib.request.Request(
+        f"{DEEPGRAM_LISTEN_URL}?{query}",
+        data=audio,
+        headers={
+            "Authorization": f"Token {api_key}",
+            "Content-Type": _normalize_mime(mime),
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as res:
+        body = json.loads(res.read())
+    try:
+        transcript = body["results"]["channels"][0]["alternatives"][0]["transcript"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError("Deepgram transcription returned no transcript") from exc
+    return _clean(transcript)
+
+
+STT_CLOUD = {
+    "deepgram": "DEEPGRAM_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+}
+
+
+def _stt_providers() -> list[str]:
+    requested = os.getenv("STT_PROVIDER", "").strip().lower()
+    if requested:
+        if requested == "whisper":
+            return []
+        if requested not in STT_CLOUD:
+            raise ValueError(f"Unknown STT_PROVIDER {requested!r}; expected 'deepgram', 'gemini', or 'whisper'")
+        return [requested] + [name for name in STT_CLOUD if name != requested]
+    return [name for name in STT_CLOUD if os.getenv(STT_CLOUD[name])]
+
+
+def _cloud_transcribe(provider: str, audio: bytes, mime: str, api_key: str) -> str:
+    if provider == "deepgram":
+        return deepgram_transcribe(audio, mime, api_key)
+    return gemini_transcribe(audio, mime, api_key)
+
+
 def transcribe(audio: bytes, mime: str = "audio/webm") -> str:
     binary, model = _binary(), _model()
-    api_key = os.getenv("GEMINI_API_KEY")
-    if api_key:
+    last_error: Exception | None = None
+    for provider in _stt_providers():
+        api_key = os.getenv(STT_CLOUD[provider])
+        if not api_key:
+            continue
         try:
-            return gemini_transcribe(audio, mime, api_key)
+            return _cloud_transcribe(provider, audio, mime, api_key)
         except Exception as exc:
-            logger.warning("Gemini transcription failed (%s); falling back to whisper", type(exc).__name__)
-            if binary is None or model is None:
-                raise
+            last_error = exc
+            logger.warning("%s transcription failed (%s); trying next", provider.capitalize(), type(exc).__name__)
     if binary is None or model is None:
-        raise RuntimeError("whisper-cli or a ggml model is not installed, and GEMINI_API_KEY is not set")
+        if last_error is not None:
+            raise last_error
+        raise RuntimeError(
+            "whisper-cli or a ggml model is not installed, and neither DEEPGRAM_API_KEY nor GEMINI_API_KEY is set"
+        )
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "input"
         source.write_bytes(audio)

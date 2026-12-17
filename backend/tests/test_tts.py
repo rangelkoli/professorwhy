@@ -563,3 +563,109 @@ def test_tts_stream_empty_returns_503(signed_in, monkeypatch):
     res = client.post("/api/tts/stream", json={"text": "hello"})
     assert res.status_code == 503
     assert res.json() == {"detail": "Voice is not available"}
+
+
+def test_deepgram_synthesize_posts_request_and_caches(monkeypatch, tmp_path):
+    import json
+    from urllib.request import Request
+
+    calls = []
+    wav = tts.wav_bytes(np.zeros(10), 24000)
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            return wav
+
+    def fake_urlopen(req, timeout):
+        calls.append(req)
+        return FakeResponse()
+
+    monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("TTS_PROVIDER", "deepgram")
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dg-key")
+    monkeypatch.delenv("DEEPGRAM_TTS_MODEL", raising=False)
+    monkeypatch.setattr(tts, "_cooldown_until", {})
+    monkeypatch.setattr(tts.urllib.request, "urlopen", fake_urlopen)
+
+    first = tts.synthesize("hello")
+    second = tts.synthesize("hello")
+    assert first == second == wav
+    assert len(calls) == 1
+    req = calls[0]
+    assert isinstance(req, Request)
+    assert req.full_url.startswith(f"{tts.DEEPGRAM_SPEAK_URL}?")
+    assert "model=aura-2-thalia-en" in req.full_url
+    assert "encoding=linear16" in req.full_url
+    assert "sample_rate=24000" in req.full_url
+    assert "container=wav" in req.full_url
+    assert req.get_header("Authorization") == "Token dg-key"
+    assert json.loads(req.data) == {"text": "hello"}
+    expected = f"{hashlib.sha256(b'deepgram|aura-2-thalia-en|hello').hexdigest()}.wav"
+    assert [p.name for p in tmp_path.glob("*.wav")] == [expected]
+
+
+def test_deepgram_synthesize_stream_yields_pcm_chunks(monkeypatch):
+    calls = []
+    chunks = [b"\x01\x02", b"\x03\x04", b""]
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self, size):
+            calls.append(size)
+            return chunks.pop(0)
+
+    seen = []
+
+    def fake_urlopen(req, timeout):
+        seen.append(req)
+        return FakeResponse()
+
+    monkeypatch.setenv("TTS_PROVIDER", "deepgram")
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dg-key")
+    monkeypatch.delenv("DEEPGRAM_TTS_MODEL", raising=False)
+    monkeypatch.setattr(tts, "_cooldown_until", {})
+    monkeypatch.setattr(tts.urllib.request, "urlopen", fake_urlopen)
+
+    out = list(tts.stream_synthesize("hello"))
+    assert out == [b"\x01\x02", b"\x03\x04"]
+    req = seen[0]
+    assert "container=none" in req.full_url
+    assert "encoding=linear16" in req.full_url
+    assert req.get_header("Authorization") == "Token dg-key"
+
+
+def test_deepgram_failure_falls_back_to_kokoro(monkeypatch, tmp_path):
+    calls = []
+
+    class FakeKokoro:
+        def create(self, text, voice, speed, lang):
+            calls.append(text)
+            return np.array([0.1, -0.1], dtype=np.float32), 24000
+
+    def boom(text, api_key):
+        raise RuntimeError("Deepgram TTS returned non-WAV audio")
+
+    monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("TTS_PROVIDER", "deepgram")
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dg-key")
+    monkeypatch.setattr(tts, "deepgram_synthesize", boom)
+    monkeypatch.setattr(tts, "get_kokoro", lambda: FakeKokoro())
+    monkeypatch.setattr(tts, "_cooldown_until", {})
+
+    first = tts.synthesize("hello")
+    second = tts.synthesize("world")
+    assert first[:4] == b"RIFF"
+    assert second[:4] == b"RIFF"
+    assert calls == ["hello", "world"]
+    assert "deepgram" in tts._cooldown_until

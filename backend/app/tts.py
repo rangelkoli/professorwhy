@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import wave
 from collections.abc import Iterator
@@ -28,6 +29,8 @@ CARTESIA_VOICE = "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"  # Skylar
 GEMINI_TTS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
 GEMINI_TTS_VOICE = "Kore"
+DEEPGRAM_SPEAK_URL = "https://api.deepgram.com/v1/speak"
+DEEPGRAM_TTS_MODEL = "aura-2-thalia-en"
 MODEL_DIR = Path(__file__).resolve().parent.parent / "models"
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache" / "tts"
 SAMPLE_RATE = 24000
@@ -195,6 +198,46 @@ def gemini_synthesize(text: str, api_key: str) -> bytes:
     return wav
 
 
+def _deepgram_request(text: str, api_key: str, container: str) -> urllib.request.Request:
+    model = os.getenv("DEEPGRAM_TTS_MODEL", DEEPGRAM_TTS_MODEL)
+    query = urllib.parse.urlencode(
+        {
+            "model": model,
+            "encoding": "linear16",
+            "sample_rate": SAMPLE_RATE,
+            "container": container,
+        }
+    )
+    return urllib.request.Request(
+        f"{DEEPGRAM_SPEAK_URL}?{query}",
+        data=json.dumps({"text": text}).encode(),
+        headers={
+            "Authorization": f"Token {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+
+
+def deepgram_synthesize(text: str, api_key: str) -> bytes:
+    req = _deepgram_request(text, api_key, "wav")
+    with urllib.request.urlopen(req, timeout=60) as res:
+        wav = _fix_wav_sizes(res.read())
+    if wav[:4] != b"RIFF":
+        raise RuntimeError("Deepgram TTS returned non-WAV audio")
+    return wav
+
+
+def deepgram_synthesize_stream(text: str, api_key: str) -> Iterator[bytes]:
+    req = _deepgram_request(text, api_key, "none")
+    with urllib.request.urlopen(req, timeout=60) as res:
+        while True:
+            chunk = res.read(4096)
+            if not chunk:
+                break
+            yield chunk
+
+
 def _audio_part(part: dict) -> bytes | None:
     data = part.get("data")
     if not isinstance(data, str) or not data:
@@ -284,37 +327,45 @@ def wav_to_pcm(data: bytes) -> bytes:
     return data
 
 
+TTS_PROVIDERS = ("kokoro", "cartesia", "gemini", "deepgram")
+TTS_API_KEYS = {
+    "cartesia": "CARTESIA_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "deepgram": "DEEPGRAM_API_KEY",
+}
 def stream_synthesize(text: str) -> Iterator[bytes]:
     provider = os.getenv("TTS_PROVIDER", "cartesia").strip().lower() or "cartesia"
-    if provider not in ("kokoro", "cartesia", "gemini"):
-        raise ValueError(f"Unknown TTS_PROVIDER {provider!r}; expected 'kokoro', 'cartesia', or 'gemini'")
-    if provider != "gemini":
+    if provider not in TTS_PROVIDERS:
+        raise ValueError(f"Unknown TTS_PROVIDER {provider!r}; expected 'kokoro', 'cartesia', 'gemini', or 'deepgram'")
+    if provider not in ("gemini", "deepgram"):
         yield wav_to_pcm(synthesize(text))
         return
-    api_key = os.getenv("GEMINI_API_KEY")
+    streamer = gemini_synthesize_stream if provider == "gemini" else deepgram_synthesize_stream
+    env_key = TTS_API_KEYS[provider]
+    api_key = os.getenv(env_key)
     if not api_key:
         raise RuntimeError(
-            "GEMINI_API_KEY is required when TTS_PROVIDER=gemini. "
-            "Set GEMINI_API_KEY, or set TTS_PROVIDER=kokoro for local development."
+            f"{env_key} is required when TTS_PROVIDER={provider}. "
+            f"Set {env_key}, or set TTS_PROVIDER=kokoro for local development."
         )
-    if time.monotonic() >= _cooldown_until.get("gemini", 0.0):
+    if time.monotonic() >= _cooldown_until.get(provider, 0.0):
         yielded = False
         try:
-            for chunk in gemini_synthesize_stream(text, api_key):
+            for chunk in streamer(text, api_key):
                 if not chunk:
                     continue
                 yielded = True
                 yield chunk
             if yielded:
                 return
-            raise RuntimeError("Gemini TTS returned no audio")
+            raise RuntimeError(f"{provider.capitalize()} TTS returned no audio")
         except Exception as exc:
             if yielded:
-                _cooldown_until["gemini"] = time.monotonic() + TTS_COOLDOWN_SECONDS
-                logger.warning("Gemini TTS stream failed mid-reply (%s)", exc)
+                _cooldown_until[provider] = time.monotonic() + TTS_COOLDOWN_SECONDS
+                logger.warning("%s TTS stream failed mid-reply (%s)", provider.capitalize(), exc)
                 return
-            _cooldown_until["gemini"] = time.monotonic() + TTS_COOLDOWN_SECONDS
-            logger.warning("Gemini TTS stream failed (%s); falling back to Kokoro", exc)
+            _cooldown_until[provider] = time.monotonic() + TTS_COOLDOWN_SECONDS
+            logger.warning("%s TTS stream failed (%s); falling back to Kokoro", provider.capitalize(), exc)
     yield wav_to_pcm(_synthesize_kokoro(text))
 
 
@@ -390,6 +441,10 @@ def _synthesize_cloud(provider: str, text: str, api_key: str) -> bytes:
         speed = float(os.getenv("CARTESIA_SPEED", "1.0"))
         key = hashlib.sha256(f"cartesia|{model}|{voice}|{speed}|{text}".encode()).hexdigest()
         render = cartesia_synthesize
+    elif provider == "deepgram":
+        model = os.getenv("DEEPGRAM_TTS_MODEL", DEEPGRAM_TTS_MODEL)
+        key = hashlib.sha256(f"deepgram|{model}|{text}".encode()).hexdigest()
+        render = deepgram_synthesize
     else:
         model = os.getenv("GEMINI_TTS_MODEL", GEMINI_TTS_MODEL)
         voice = os.getenv("GEMINI_TTS_VOICE", GEMINI_TTS_VOICE)
@@ -422,11 +477,11 @@ def _retry_after(exc: urllib.error.HTTPError) -> float | None:
 
 def synthesize(text: str) -> bytes:
     provider = os.getenv("TTS_PROVIDER", "cartesia").strip().lower() or "cartesia"
-    if provider not in ("kokoro", "cartesia", "gemini"):
-        raise ValueError(f"Unknown TTS_PROVIDER {provider!r}; expected 'kokoro', 'cartesia', or 'gemini'")
+    if provider not in TTS_PROVIDERS:
+        raise ValueError(f"Unknown TTS_PROVIDER {provider!r}; expected 'kokoro', 'cartesia', 'gemini', or 'deepgram'")
     if provider == "kokoro":
         return _synthesize_kokoro(text)
-    env_key = "CARTESIA_API_KEY" if provider == "cartesia" else "GEMINI_API_KEY"
+    env_key = TTS_API_KEYS[provider]
     api_key = os.getenv(env_key)
     if not api_key:
         raise RuntimeError(
