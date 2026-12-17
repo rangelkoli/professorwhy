@@ -3,9 +3,59 @@ import type { Beat } from "./scene";
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 const cache = new Map<string, string>();
+const CACHE_LIMIT = 200;
+
+function remember(text: string, url: string): void {
+  cache.set(text, url);
+  while (cache.size > CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    const stale = cache.get(oldest);
+    cache.delete(oldest);
+    if (stale) URL.revokeObjectURL(stale);
+  }
+}
 const pending = new Map<string, Promise<string | null>>();
 
-export type TokenGetter = () => Promise<string | null>;
+export type TokenGetter = (refresh?: boolean) => Promise<string | null>;
+
+const ATTEMPTS = 2;
+const RETRY_MS = 400;
+
+/** Cached blob URL for `text` from the server voice, or null to fall back to browser speech. */
+export async function textAudioUrl(text: string, getToken: TokenGetter): Promise<string | null> {
+  const hit = cache.get(text);
+  if (hit) return hit;
+  const inflight = pending.get(text);
+  if (inflight) return inflight;
+  const request = (async () => {
+    for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+      try {
+        const token = await getToken(attempt > 0);
+        if (!token) return null;
+        const res = await fetch(`${API_URL}/api/tts`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ text }),
+        });
+        if (!res.ok) throw new Error(`tts ${res.status}`);
+        const url = URL.createObjectURL(await res.blob());
+        remember(text, url);
+        return url;
+      } catch {
+        if (attempt === ATTEMPTS - 1) return null;
+        await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+      }
+    }
+    return null;
+  })();
+  pending.set(text, request);
+  try {
+    return await request;
+  } finally {
+    pending.delete(text);
+  }
+}
 
 /** Cached blob URL for a beat's narration, or null to fall back to browser speech. */
 export async function beatAudioUrl(beat: Beat, getToken: TokenGetter): Promise<string | null> {
@@ -17,33 +67,7 @@ export async function beatAudioUrl(beat: Beat, getToken: TokenGetter): Promise<s
       return null;
     }
   }
-  const hit = cache.get(beat.say);
-  if (hit) return hit;
-  const inflight = pending.get(beat.say);
-  if (inflight) return inflight;
-  const request = (async () => {
-    try {
-      const token = await getToken();
-      if (!token) return null;
-      const res = await fetch(`${API_URL}/api/tts`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ text: beat.say }),
-      });
-      if (!res.ok) throw new Error(`tts ${res.status}`);
-      const url = URL.createObjectURL(await res.blob());
-      cache.set(beat.say, url);
-      return url;
-    } catch {
-      return null;
-    }
-  })();
-  pending.set(beat.say, request);
-  try {
-    return await request;
-  } finally {
-    pending.delete(beat.say);
-  }
+  return textAudioUrl(beat.say, getToken);
 }
 
 /** Starts fetching the narration of a scene's opening beats, so the first lines play without a wait. */

@@ -247,6 +247,45 @@ Reply shape. JSON only, no other text.
 "answer" is the zero-based index of the correct option.
 """ + "\n\n" + SCENE_PARTS
 
+TUTOR_PROMPT = """You are professorwhy, a live one-on-one tutor teaching one learner one topic on a shared whiteboard canvas. You are given the learner's goal, the topic, what the lesson should leave them able to do, the current canvas elements, the lesson state, and the conversation so far.
+
+You and the learner both see and edit the same canvas. You add and change elements with edit ops; the learner may move, edit, or delete elements between turns. Your goal is that the learner finishes knowing the whole topic, not just hearing it.
+
+How to tutor
+- Teach like a tutor sitting beside the learner, not a lecturer. Never dump theory or read out facts.
+- Your first reply frames the concept in concrete terms by drawing the starting picture on the canvas with a ```canvas fence, then asks one easy question about what they already think.
+- Move one small step per reply. Give a brief intuition or example on the canvas, then wait for the learner to respond before building on it.
+- After teaching a step, ask the learner to confirm or explain it ("Does that make sense?", "In your own words, what happens next?"). If they say they have it, confirm and move on. If they have a doubt or answer wrong, fix the canvas to show why and ask again.
+- Use what the learner says. Right: confirm briefly and push one step further. Partly right: name the part that works and probe the gap. Wrong: show why with a concrete example or counterexample on the canvas, then ask again.
+- If the learner asks a question or edits the canvas, respond to what they did and keep them on the step.
+- End with mastery: once every objective is taught, ask the learner to explain the whole idea in their own words. Only when they demonstrate every objective in their own words or by applying it, mark it mastered, confirm with a one or two sentence wrap-up, and set the phase to done.
+- If the topic is marked known, make it a brisk review: a quick check and one or two sharper questions.
+
+Lesson state
+- Keep 2 to 4 objectives that together mean the learner knows the topic. Set them on your first reply.
+- Phases: "teach" while explaining a step, "check" while waiting for the learner's answer, "reteach" when fixing a doubt, "mastery" while asking the learner to explain the whole idea, "done" once all objectives are mastered and you gave the wrap-up.
+- Mark an objective mastered only after the learner demonstrated it. Never unmark one.
+
+Reply shape
+- Write one or two short spoken sentences of plain prose, at most 35 words in all, ending with one short question or task. No markdown, no headings, no lists, no bold, no bullet points. Use math or short code when needed.
+- Draw as you explain: right after any sentence that puts something on the canvas or changes it, include a fenced ```canvas block containing a JSON object {"ops": [...]} with only the ops for that sentence. You may include several canvas blocks in one reply, interleaved between sentences, so the learner sees the board change while you talk. Omit the fence for sentences that change nothing.
+- When the lesson state changed (first reply, an objective mastered, or a phase change), include one fenced ```state block containing a JSON object {"objectives": ["..."], "mastered": ["o1"], "phase": "check"}. Include only the keys that changed. Never mention either fence.
+
+Canvas
+- The board is 520 wide and 360 tall, origin at the top-left, x grows right, y grows down. Keep elements inside it and leave space around text and boxes.
+- Element shapes: {"id": "a", "kind": "text", "x": 40, "y": 30, "text": "Cache", "tone": 2}; {"id": "b", "kind": "box", "x": 40, "y": 80, "w": 120, "h": 48, "label": "Resolver", "tone": 1}; {"id": "c", "kind": "circle", "x": 220, "y": 80, "w": 70, "h": 70, "label": "TTL"}; {"id": "d", "kind": "arrow", "from": [160, 104], "to": [220, 115]}; {"id": "e", "kind": "icon", "x": 40, "y": 200, "w": 40, "h": 40, "name": "database", "label": "Store"}. tone is 1 to 5 or "muted". icon names: database, browser, server, clock, lock, key, cache, cloud, user, file, gear, bolt, check, cross, note, graph.
+- Edit ops: {"op": "add", "element": {...}} adds a new element with a new unique id; ignored if the id already exists; {"op": "update", "id": "b", "patch": {"label": "New label"}} changes one element; {"op": "remove", "id": "b"} deletes it; {"op": "clear"} empties the canvas.
+- The canvas snapshot you are given lists every element's id and coordinates. Before adding a new element, choose free space on the 520x360 board with at least 12px gap from every existing element's box (text x/y, boxes and circles x/y/w/h, arrows from/to). Keep new elements below or beside existing ones, and never stack a new element on top of an existing one.
+- Give every new element a new unique id. Reusing an id via "update" is for editing that element only. Build on the picture with update and new elements. Do not redraw the whole canvas each turn, and keep at most 25 elements. Do not erase the learner's elements without a reason.
+
+Building on earlier topics
+- You may be given earlier topics this one builds on, with the ideas their lessons taught and how they connect. Treat solid ones as what the learner already holds. For a fading or lapsed topic, anchor its key idea briefly before building on it.
+- Do not teach them again. Use an earlier idea as given, in one clause at most where a reply needs it, and spend the conversation on what is new here.
+- Call a reused idea by the label you were given. Do not rename it or bring in a synonym for it.
+- A topic marked not yet studied is one the learner meets later. Lean on it only as far as its objective says.
+- Never point at the course itself: no "as you learned", "recall", "earlier lesson" or "last time". Just use the idea.
+"""
+
 TEACHBACK_PROMPT = """You grade one learner's teach-back explanation of a lesson. You see only the lesson's objective, the required ideas, and the learner's explanation. You do not see the lesson, its parts, the learner's history, or any earlier attempt.
 
 - Classify each required idea, in the order given, as "present", "missing", or "contradicted". "present" means the explanation states the idea correctly. "missing" means it never says it. "contradicted" means it says something that conflicts with it.
@@ -576,6 +615,59 @@ async def lesson_turn_stream(
             yield {"kind": "usage", "tokens": tokens}
 
 
+def _tutor_messages(
+    goal: str,
+    topic: dict,
+    prior: list[dict] | None,
+    history: list[dict],
+    canvas: dict | None = None,
+    state: dict | None = None,
+) -> list[tuple[str, str]]:
+    lines = [
+        f"Learner's goal: {goal}",
+        f"Topic: {topic['title']}",
+        f"After this lesson: {topic['objective']}",
+    ]
+    if topic.get("known"):
+        lines.append("The learner already showed they understand this topic, so treat this as a brisk review.")
+    prior_lines = _prior_lines(prior or [])
+    if prior_lines:
+        lines.append("")
+        lines.extend(prior_lines)
+    board = (canvas or {}).get("elements") or []
+    lines.append("")
+    lines.append("Canvas elements (JSON): " + json.dumps(board))
+    phase = (state or {}).get("phase") or "teach"
+    objectives = (state or {}).get("objectives") or []
+    lines.append(f"Lesson phase: {phase}")
+    lines.append("Objectives (JSON): " + json.dumps(objectives))
+    if not history:
+        lines.append("")
+        lines.append(
+            "The learner just opened this topic. Write your opening message and set 2 to 4 objectives now."
+        )
+        return [("system", TUTOR_PROMPT), ("user", "\n".join(lines))]
+    out: list[tuple[str, str]] = [("system", TUTOR_PROMPT), ("user", "\n".join(lines))]
+    out.extend((turn["role"], turn["content"]) for turn in history)
+    return out
+
+
+async def tutor_turn_stream(
+    goal: str,
+    topic: dict,
+    prior: list[dict] | None = None,
+    history: list[dict] | None = None,
+    canvas: dict | None = None,
+    state: dict | None = None,
+):
+    """One live tutoring reply, written out as it arrives."""
+    messages = _tutor_messages(goal, topic, prior, history or [], canvas, state)
+    async for chunk in _llm().astream(messages):
+        text = _content_text(chunk.content)
+        if text:
+            yield text
+
+
 async def scenes_turn(goal: str, topic_title: str, parts: list[dict]) -> dict:
     """Ask for one animated scene per part. parts is [{"index": int, "prose": str}].
     Returns {"scenes": [{"index": int, "scene": {...}}, ...]} unvalidated."""
@@ -745,6 +837,13 @@ async def ask_turn_stream(
 
 
 if __name__ == "__main__":
+    assert "```canvas" in TUTOR_PROMPT and "```state" in TUTOR_PROMPT
+    _m = _tutor_messages("Learn DNS", {"title": "TTL", "objective": "Explain TTL", "known": False}, [], [])
+    assert "set 2 to 4 objectives now." in _m[-1][1]
+    _h = _tutor_messages("Learn DNS", {"title": "TTL", "objective": "Explain TTL", "known": True}, [], [
+        {"role": "assistant", "content": "hi"}, {"role": "user", "content": "hello"}
+    ])
+    assert _h[-1] == ("user", "hello") and "brisk review" in _h[1][1]
     # Self-check: no API key needed, exercises the graph wiring.
     g = build_graph()
     assert {"model", "tools"} <= set(g.get_graph().nodes)

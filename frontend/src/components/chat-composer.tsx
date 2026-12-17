@@ -1,9 +1,11 @@
 "use client";
 
-import { ArrowUp, FileText, Plus, X } from "lucide-react";
+import { ArrowUp, FileText, Mic, MicOff, Plus, X } from "lucide-react";
 import { useRef, useState } from "react";
 
+import { ObjectivesPopover } from "@/components/objectives-popover";
 import { Alert, AlertTitle } from "@/components/ui/alert";
+import type { CanvasObjective } from "@/lib/canvas";
 
 export type Attachment = { name: string; content: string };
 
@@ -23,11 +25,19 @@ export function ChatComposer({
   busy,
   disabled,
   placeholder,
+  voiceActive,
+  onMic,
+  micDisabled,
+  objectives,
 }: {
   onSubmit: (content: string, attachments: Attachment[]) => Promise<boolean>;
   busy?: boolean;
   disabled?: boolean;
   placeholder?: string;
+  voiceActive?: boolean;
+  onMic?: () => void;
+  micDisabled?: boolean;
+  objectives?: CanvasObjective[];
 }) {
   const [input, setInput] = useState("");
   const [attachError, setAttachError] = useState<string | null>(null);
@@ -152,6 +162,7 @@ export function ChatComposer({
               e.target.value = "";
             }}
           />
+          <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => fileInput.current?.click()}
@@ -162,6 +173,26 @@ export function ChatComposer({
           >
             <Plus className="size-4" />
           </button>
+          {objectives && objectives.length > 0 && <ObjectivesPopover objectives={objectives} />}
+          </div>
+          <div className="flex items-center gap-2">
+          {onMic && (
+            <button
+              type="button"
+              onClick={onMic}
+              disabled={micDisabled}
+              aria-label={voiceActive ? "Stop voice" : "Talk to your tutor"}
+              aria-pressed={Boolean(voiceActive)}
+              title={voiceActive ? "Stop voice" : "Talk to your tutor"}
+              className={`flex size-8 items-center justify-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                voiceActive
+                  ? "border-[#5B3FD0] bg-[#5B3FD0] text-white"
+                  : "border-border text-muted-foreground hover:bg-muted hover:text-foreground"
+              }`}
+            >
+              {voiceActive ? <MicOff className="size-4" /> : <Mic className="size-4" />}
+            </button>
+          )}
           <button
             type="submit"
             aria-label="Send"
@@ -170,6 +201,7 @@ export function ChatComposer({
           >
             <ArrowUp className="size-4" />
           </button>
+          </div>
         </div>
       </form>
     </>

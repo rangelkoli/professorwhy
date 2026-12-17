@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import weakref
 from contextlib import asynccontextmanager
@@ -516,6 +517,32 @@ async def migrate():
             CREATE INDEX IF NOT EXISTS teach_back_attempts_user_project_topic_idx
             ON teach_back_attempts (user_id, project_id, topic_id, id)
             """)
+        schema.append("""
+            CREATE TABLE IF NOT EXISTS tutor_turns (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id text NOT NULL,
+                project_id bigint NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                topic_id text NOT NULL,
+                role text NOT NULL CHECK (role IN ('user', 'assistant')),
+                content text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+            """)
+        schema.append("""
+            CREATE INDEX IF NOT EXISTS tutor_turns_user_project_topic_idx
+            ON tutor_turns (user_id, project_id, topic_id, id)
+            """)
+        schema.append("""
+            CREATE TABLE IF NOT EXISTS tutor_canvases (
+                user_id text NOT NULL,
+                project_id bigint NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                topic_id text NOT NULL,
+                doc jsonb NOT NULL DEFAULT '{}'::jsonb,
+                version integer NOT NULL DEFAULT 0,
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (user_id, project_id, topic_id)
+            )
+            """)
         for table in ("check_attempts", "teach_back_attempts"):
             schema.append(f"""
                 ALTER TABLE {table}
@@ -814,6 +841,135 @@ async def read_lesson(user_id: str, project_id: int, topic_id: str) -> dict | No
         )
         row = await rows.fetchone()
         return row and row[0]
+
+
+async def read_tutor_turns(user_id: str, project_id: int, topic_id: str) -> list[dict]:
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            SELECT role, content FROM tutor_turns
+            WHERE user_id = %s AND project_id = %s AND topic_id = %s
+            ORDER BY id
+            """,
+            (user_id, project_id, topic_id),
+        )
+        return [{"role": role, "content": content} for role, content in await rows.fetchall()]
+
+
+async def add_tutor_turn(
+    user_id: str, project_id: int, topic_id: str, role: str, content: str
+) -> bool:
+    """Save one turn. False when the user has no such project."""
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            INSERT INTO tutor_turns (user_id, project_id, topic_id, role, content)
+            SELECT %s, p.id, %s, %s, %s
+            FROM projects p WHERE p.user_id = %s AND p.id = %s
+            RETURNING id
+            """,
+            (user_id, topic_id, role, content, user_id, project_id),
+        )
+        return await rows.fetchone() is not None
+
+
+async def read_canvas(user_id: str, project_id: int, topic_id: str) -> dict | None:
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            SELECT doc, version FROM tutor_canvases
+            WHERE user_id = %s AND project_id = %s AND topic_id = %s
+            """,
+            (user_id, project_id, topic_id),
+        )
+        row = await rows.fetchone()
+        if row is None:
+            return None
+        doc, version = row
+        return {**(doc or {}), "version": version}
+
+
+async def write_canvas(user_id: str, project_id: int, topic_id: str, doc: dict, version: int) -> bool:
+    """Save the whole canvas doc at `version`. False when the user has no such project."""
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            INSERT INTO tutor_canvases (user_id, project_id, topic_id, doc, version, updated_at)
+            SELECT %s, p.id, %s, %s::jsonb, %s, now()
+            FROM projects p WHERE p.user_id = %s AND p.id = %s
+            ON CONFLICT (user_id, project_id, topic_id)
+            DO UPDATE SET doc = EXCLUDED.doc, version = EXCLUDED.version, updated_at = now()
+            RETURNING version
+            """,
+            (user_id, topic_id, json.dumps(doc), version, user_id, project_id),
+        )
+        return await rows.fetchone() is not None
+
+
+async def mutate_canvas(user_id: str, project_id: int, topic_id: str, mutate) -> dict | None:
+    """Load, mutate and save a canvas under a row lock so concurrent edits do not clobber each other.
+
+    `mutate(doc, version)` returns `(doc, version, changed)`. Returns the stored doc with its version,
+    or None when the user has no such project.
+    """
+    async with database() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                """
+                INSERT INTO tutor_canvases (user_id, project_id, topic_id, doc, version)
+                SELECT %s, p.id, %s, '{}'::jsonb, 0
+                FROM projects p WHERE p.user_id = %s AND p.id = %s
+                ON CONFLICT (user_id, project_id, topic_id) DO NOTHING
+                """,
+                (user_id, topic_id, user_id, project_id),
+            )
+            rows = await conn.execute(
+                """
+                SELECT doc, version FROM tutor_canvases
+                WHERE user_id = %s AND project_id = %s AND topic_id = %s
+                FOR UPDATE
+                """,
+                (user_id, project_id, topic_id),
+            )
+            row = await rows.fetchone()
+            if row is None:
+                return None
+            doc = dict(row[0] or {})
+            version = int(row[1])
+            new_doc, new_version, changed = mutate(doc, version)
+            if not changed:
+                return {**new_doc, "version": new_version}
+            rows = await conn.execute(
+                """
+                INSERT INTO tutor_canvases (user_id, project_id, topic_id, doc, version, updated_at)
+                SELECT %s, p.id, %s, %s::jsonb, %s, now()
+                FROM projects p WHERE p.user_id = %s AND p.id = %s
+                ON CONFLICT (user_id, project_id, topic_id)
+                DO UPDATE SET doc = EXCLUDED.doc, version = EXCLUDED.version, updated_at = now()
+                RETURNING version
+                """,
+                (user_id, topic_id, json.dumps(new_doc), new_version, user_id, project_id),
+            )
+            if await rows.fetchone() is None:
+                return None
+            return {**new_doc, "version": new_version}
+
+
+async def remove_tutor_turn(user_id: str, project_id: int, topic_id: str, content: str) -> None:
+    """Drop the newest user turn matching `content`, used when a reply failed before landing."""
+    async with database() as conn:
+        await conn.execute(
+            """
+            DELETE FROM tutor_turns
+            WHERE id = (
+                SELECT id FROM tutor_turns
+                WHERE user_id = %s AND project_id = %s AND topic_id = %s
+                  AND role = 'user' AND content = %s
+                ORDER BY id DESC LIMIT 1
+            )
+            """,
+            (user_id, project_id, topic_id, content),
+        )
 
 
 async def add_check_attempt(

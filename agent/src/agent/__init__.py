@@ -15,6 +15,7 @@ from .graph import (
     probe_turn,
     run_agent,
     scenes_turn,
+    tutor_turn_stream,
 )
 
 __all__ = [
@@ -34,4 +35,5 @@ __all__ = [
     "run_agent",
     "scenes_turn",
     "topic_sources",
+    "tutor_turn_stream",
 ]

@@ -1,3 +1,4 @@
+import type { CanvasDoc, CanvasElement, CanvasOp, CanvasPhase, CanvasState, CanvasObjective } from "@/lib/canvas";
 import type { Scene } from "@/lib/scene";
 
 export type LessonPart = { prose: string; scene?: Scene; teachBack?: string };
@@ -592,6 +593,118 @@ export async function askLessonStream(
       }
     }
     handlers.onError("The answer stopped before it was finished");
+  } catch (error) {
+    if (!signal.aborted) {
+      handlers.onError(error instanceof Error ? error.message : "Request failed");
+    }
+  }
+}
+
+
+export type TutorMessage = { role: "user" | "assistant"; content: string };
+
+export async function loadTutor(
+  token: string,
+  projectId: string,
+  topicId: string,
+): Promise<TutorMessage[]> {
+  const res = await fetch(
+    `${API_URL}/api/projects/${projectId}/topics/${encodeURIComponent(topicId)}/tutor`,
+    { headers: auth(token), cache: "no-store" },
+  );
+  if (!res.ok) throw new Error(`Could not load this lesson (${res.status})`);
+  return ((await res.json()) as { messages: TutorMessage[] }).messages;
+}
+
+export async function transcribe(token: string, audio: Blob): Promise<string> {
+  const res = await fetch(`${API_URL}/api/stt`, {
+    method: "POST",
+    headers: { ...auth(token), "Content-Type": audio.type || "application/octet-stream" },
+    body: audio,
+  });
+  if (!res.ok) {
+    throw new Error(res.status === 503 ? "Voice input is not available" : `Could not transcribe (${res.status})`);
+  }
+  return ((await res.json()) as { text: string }).text;
+}
+
+export async function loadCanvas(token: string, projectId: string, topicId: string): Promise<CanvasDoc> {
+  const res = await fetch(
+    `${API_URL}/api/projects/${projectId}/topics/${encodeURIComponent(topicId)}/canvas`,
+    { headers: auth(token), cache: "no-store" },
+  );
+  if (!res.ok) throw new Error(`Could not load the board (${res.status})`);
+  return (await res.json()) as CanvasDoc;
+}
+
+export async function postCanvasOps(
+  token: string,
+  projectId: string,
+  topicId: string,
+  ops: CanvasOp[],
+): Promise<{ version: number; elements: CanvasElement[]; phase: CanvasPhase; objectives: CanvasObjective[] }> {
+  const res = await fetch(
+    `${API_URL}/api/projects/${projectId}/topics/${encodeURIComponent(topicId)}/canvas/ops`,
+    {
+      method: "POST",
+      headers: { ...auth(token), "Content-Type": "application/json" },
+      body: JSON.stringify({ ops }),
+    },
+  );
+  if (!res.ok) throw new Error(`Could not save the board (${res.status})`);
+  return await res.json();
+}
+
+export async function tutorStream(
+  token: string,
+  projectId: string,
+  topicId: string,
+  message: string,
+  handlers: {
+    onDelta: (text: string) => void;
+    onCanvas?: (ops: CanvasOp[], version: number) => void;
+    onState?: (state: CanvasState) => void;
+    onDone: (complete: boolean) => void;
+    onError: (message: string) => void;
+  },
+  signal: AbortSignal,
+): Promise<void> {
+  try {
+    for await (const { event, data } of streamEvents(
+      token,
+      `/api/projects/${projectId}/topics/${encodeURIComponent(topicId)}/tutor/stream`,
+      { message },
+      signal,
+    )) {
+      const parsed = JSON.parse(data) as {
+        text?: string;
+        message?: string;
+        complete?: boolean;
+        version?: number;
+        ops?: CanvasOp[];
+        phase?: CanvasPhase;
+        objectives?: CanvasObjective[];
+      };
+      if (event === "delta" && parsed.text) {
+        handlers.onDelta(parsed.text);
+      } else if (event === "canvas" && parsed.ops) {
+        handlers.onCanvas?.(parsed.ops, parsed.version ?? 0);
+      } else if (event === "state" && parsed.phase && parsed.objectives) {
+        handlers.onState?.({
+          version: parsed.version,
+          phase: parsed.phase,
+          objectives: parsed.objectives,
+          complete: Boolean(parsed.complete),
+        });
+      } else if (event === "done") {
+        handlers.onDone(Boolean(parsed.complete));
+        return;
+      } else if (event === "error") {
+        handlers.onError(parsed.message ?? "Could not generate a reply");
+        return;
+      }
+    }
+    handlers.onError("The reply stopped before it finished");
   } catch (error) {
     if (!signal.aborted) {
       handlers.onError(error instanceof Error ? error.message : "Request failed");

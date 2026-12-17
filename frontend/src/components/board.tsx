@@ -38,7 +38,7 @@ import { audioDurationMs, beatAudioUrl, warmBeats } from "@/lib/tts";
 const TONES: Tone[] = ["muted", 1, 2, 3, 4, 5];
 const REDUCED = "(prefers-reduced-motion: reduce)";
 
-const toneColor = (tone: Tone = "muted") =>
+export const toneColor = (tone: Tone = "muted") =>
   tone === "muted" ? "var(--muted-foreground)" : `var(--figure-${tone})`;
 
 function subscribeReduced(onChange: () => void) {
@@ -50,7 +50,7 @@ function subscribeReduced(onChange: () => void) {
 const pathOf = (points: readonly Point[]) =>
   points.map(([x, y], i) => `${i ? "L" : "M"} ${x} ${y}`).join(" ");
 
-const ICONS: Record<IconName, string> = {
+export const ICONS: Record<IconName, string> = {
   database: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3Zm0 0v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6m-16 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6",
   browser: "M3 5h18v14H3V5Zm0 4h18M7 7h.01M10 7h.01",
   server: "M4 4h16v6H4V4Zm0 10h16v6H4v-6ZM8 7h.01M8 17h.01",
@@ -65,7 +65,7 @@ const ICONS: Record<IconName, string> = {
   gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7.4-3a7.4 7.4 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7.5 7.5 0 0 0-2-1.2L14.4 3h-4.8l-.5 2.6a7.5 7.5 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1a7.5 7.5 0 0 0 2 1.2l.5 2.6h4.8l.5-2.6a7.5 7.5 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2Z",
 };
 
-function IconGlyph({
+export function IconGlyph({
   name,
   at,
   size,
@@ -104,7 +104,7 @@ const fitText = (raw: unknown, maxWidth: number, baseSize: number, minSize: numb
   return { text: maxChars <= 1 ? "…" : `${text.slice(0, maxChars - 1)}…`, fontSize };
 };
 
-const Mark = memo(function Mark({ mark, markers }: { mark: Shown; markers: string }) {
+export const Mark = memo(function Mark({ mark, markers }: { mark: Shown; markers: string }) {
   const { action, progress } = mark;
   const color = toneColor(action.tone);
   const ink = { fontFamily: "var(--font-marker)" } as const;
@@ -377,11 +377,14 @@ type BoardPlayerProps = {
   active?: boolean;
   className?: string;
   preview?: boolean;
+  muted?: boolean;
 };
 
-export function BoardPlayer({ scene, active = true, className, preview = false }: BoardPlayerProps) {
+export function BoardPlayer({ scene, active = true, className, preview = false, muted = false }: BoardPlayerProps) {
   const compiled = useMemo(() => (isPatternScene(scene) ? compilePattern(scene) : scene), [scene]);
-  return <Player key={sceneId(scene)} scene={compiled} active={active} className={className} preview={preview} />;
+  return (
+    <Player key={sceneId(scene)} scene={compiled} active={active} className={className} preview={preview} muted={muted} />
+  );
 }
 
 function Player({
@@ -389,11 +392,13 @@ function Player({
   active = true,
   className,
   preview = false,
+  muted = false,
 }: {
   scene: BoardScene;
   active?: boolean;
   className?: string;
   preview?: boolean;
+  muted?: boolean;
 }) {
   const markers = useId();
   const beats = scene.beats;
@@ -413,6 +418,15 @@ function Player({
   useEffect(() => {
     tokenRef.current = getToken;
   }, [getToken]);
+  const getAudioToken = useCallback(
+    (refresh?: boolean) => tokenRef.current(refresh ? { skipCache: true } : undefined),
+    [],
+  );
+
+  const mutedRef = useRef(muted);
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
 
   const reducedRef = useRef(reduced);
   const playingRef = useRef(active && !preview);
@@ -435,6 +449,14 @@ function Player({
     el.pause();
     audioElRef.current = null;
   }, []);
+
+  useEffect(() => {
+    if (!muted) return;
+    stopAudio();
+    speechRef.current?.stop();
+    speechRef.current = null;
+    cancelSpeech();
+  }, [muted, stopAudio]);
 
   const clearTimers = useCallback(() => {
     if (timerRef.current !== null) {
@@ -500,7 +522,9 @@ function Player({
         const holdMs = reducedRef.current ? 0 : beatHoldMs(beat);
         const total = writeDuration + holdMs;
         beatStartRef.current = performance.now() - fromElapsed;
-        if (url) {
+        if (mutedRef.current) {
+          setBlocked(false);
+        } else if (url) {
           speechRef.current?.stop();
           speechRef.current = null;
           cancelSpeech();
@@ -530,7 +554,7 @@ function Player({
           }
         }
         const next = beats[index + 1];
-        if (next) void beatAudioUrl(next, () => tokenRef.current());
+        if (next) void beatAudioUrl(next, getAudioToken);
         scheduleAdvance(gen, total - fromElapsed);
         if (!reducedRef.current) startLoop(writeDuration, holdMs, gen);
       };
@@ -539,7 +563,7 @@ function Player({
         begin(known);
         return;
       }
-      void beatAudioUrl(beat, () => tokenRef.current()).then(async (url) => {
+      void beatAudioUrl(beat, getAudioToken).then(async (url) => {
         if (genRef.current !== gen) return;
         audioUrlsRef.current[index] = url;
         const ms = url ? await audioDurationMs(url) : null;
@@ -549,7 +573,7 @@ function Player({
         begin(url);
       });
     },
-    [beats, clearTimers, playCurrentAudio, scheduleAdvance, startLoop, stopAudio],
+    [beats, clearTimers, getAudioToken, playCurrentAudio, scheduleAdvance, startLoop, stopAudio],
   );
 
   const advance = useCallback(
@@ -658,8 +682,8 @@ function Player({
   }, [startBeat]);
 
   useEffect(() => {
-    if (active && !preview) warmBeats(beats, () => tokenRef.current());
-  }, [active, preview, beats]);
+    if (active && !preview) warmBeats(beats, getAudioToken);
+  }, [active, preview, beats, getAudioToken]);
 
   useEffect(
     () => () => {

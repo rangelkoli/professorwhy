@@ -9,7 +9,7 @@ import { ProjectLogo } from "@/components/project-logo";
 import { KnowledgeGraph, LessonStage, RoadmapMap, WarmLessonView } from "@/components/project-views";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { loadLesson, loadProjects, type Project } from "@/lib/projects";
+import { loadProjects, type Project } from "@/lib/projects";
 import { host, sourcesOf } from "@/lib/probe";
 import { dueCount, isDue, nextDue } from "@/lib/review";
 
@@ -121,7 +121,7 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
                   className="mt-4 w-full bg-[#5B3FD0] text-white hover:bg-[#7251FA]"
                 >
                   <Link href={`/dashboard/projects/${project.id}?topic=${focus.id}`}>
-                    Open whiteboard
+                    Open lesson
                     <ArrowRight />
                   </Link>
                 </Button>
@@ -247,10 +247,7 @@ export default async function ProjectPage({
   const [{ id }, { topic, concepts }] = await Promise.all([params, searchParams]);
   const active = typeof topic === "string" ? topic : null;
 
-  const [projects, stored] = await Promise.all([
-    loadProjects(),
-    active ? loadLesson(id, active) : null,
-  ]);
+  const projects = await loadProjects();
   const project = projects.find((item) => item.id === id);
   if (!project) notFound();
 
@@ -266,9 +263,6 @@ export default async function ProjectPage({
             key={`${project.id}:${opened.id}`}
             projectId={project.id}
             topicId={opened.id}
-            goal={project.goal || project.title}
-            lesson={stored ?? undefined}
-            depth={project.depth}
             reviewDue={Object.entries(project.review_due ?? {}).some(
               // A minute of slack covers clock skew between this server and the API's.
               ([topicId, due]) => topicId !== opened.id && isDue(due, undefined, 60_000),
