@@ -1981,7 +1981,8 @@ async def speech_to_text(request: Request, user_id: str = Depends(chat_owner)) -
         raise HTTPException(status_code=422, detail="No audio")
     try:
         async with _stt_slots:
-            text = await asyncio.to_thread(stt.transcribe, audio)
+            mime = request.headers.get("content-type") or "audio/webm"
+            text = await asyncio.to_thread(stt.transcribe, audio, mime)
     except Exception as exc:
         logger.error("STT failed: %s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Voice input is not available")

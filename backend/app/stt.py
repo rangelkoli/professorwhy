@@ -1,11 +1,18 @@
 """Local speech-to-text: normalize browser audio with ffmpeg and transcribe with whisper-cli."""
 
+import base64
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import urllib.request
 from pathlib import Path
+
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+PROMPT = "Transcribe this audio verbatim. Return only the transcript."
 
 MODEL_CANDIDATES = (
     os.getenv("WHISPER_MODEL"),
@@ -27,10 +34,41 @@ def available() -> bool:
     return _binary() is not None and _model() is not None
 
 
-def transcribe(audio: bytes) -> str:
+def _clean(text: str) -> str:
+    return " ".join(re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", text).split()).strip()
+
+
+def gemini_transcribe(audio: bytes, mime: str, api_key: str) -> str:
+    model = os.getenv("GEMINI_STT_MODEL", GEMINI_MODEL)
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"inline_data": {"mime_type": mime.split(";")[0] or "audio/webm", "data": base64.b64encode(audio).decode()}},
+                    {"text": PROMPT},
+                ]
+            }
+        ]
+    }
+    req = urllib.request.Request(
+        f"{GEMINI_URL}/{model}:generateContent",
+        data=json.dumps(payload).encode(),
+        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as res:
+        body = json.loads(res.read())
+    parts = body["candidates"][0]["content"]["parts"]
+    return _clean(" ".join(part.get("text", "") for part in parts))
+
+
+def transcribe(audio: bytes, mime: str = "audio/webm") -> str:
     binary, model = _binary(), _model()
     if binary is None or model is None:
-        raise RuntimeError("whisper-cli or a ggml model is not installed")
+        api_key = os.getenv("GEMINI_API_KEY")
+        if not api_key:
+            raise RuntimeError("whisper-cli or a ggml model is not installed, and GEMINI_API_KEY is not set")
+        return gemini_transcribe(audio, mime, api_key)
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "input"
         source.write_bytes(audio)
