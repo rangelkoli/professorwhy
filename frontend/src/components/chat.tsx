@@ -16,6 +16,7 @@ import { ChatComposer, type Attachment } from "@/components/chat-composer";
 import MathText from "@/components/math-text";
 import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { API_URL } from "@/lib/api-url";
 
 export type Message = {
   role: "user" | "assistant";
@@ -23,8 +24,6 @@ export type Message = {
   attachments?: Attachment[];
 };
 type ChatHistory = { messages: Message[] };
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 const DEFAULT_SUGGESTIONS = [
   "Why is the sky blue?",

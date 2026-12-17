@@ -3,8 +3,7 @@ import { cache } from "react";
 
 import type { Lesson } from "@/lib/lessons";
 import type { Depth, Source } from "@/lib/probe";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+import { API_URL } from "./api-url.ts";
 
 export type TopicStatus = "done" | "current" | "todo";
 export type Topic = {

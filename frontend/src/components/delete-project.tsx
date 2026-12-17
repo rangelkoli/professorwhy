@@ -5,7 +5,7 @@ import { Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+import { API_URL } from "@/lib/api-url";
 
 export function DeleteProject({ projectId, title }: { projectId: string; title: string }) {
   const { getToken } = useAuth();

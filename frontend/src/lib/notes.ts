@@ -1,6 +1,6 @@
 import type { Block } from "@blocknote/core";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+import { API_URL } from "./api-url.ts";
 
 const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
 

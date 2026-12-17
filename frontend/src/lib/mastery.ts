@@ -1,7 +1,7 @@
 import { auth } from "@clerk/nextjs/server";
 import { cache } from "react";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+import { API_URL } from "./api-url.ts";
 
 export type MasteryNode = {
   id: string;

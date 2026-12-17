@@ -1,4 +1,5 @@
 import type { Message } from "@/components/chat";
+import { API_URL } from "./api-url.ts";
 
 export type ChatThread = {
   id: number;
@@ -8,8 +9,6 @@ export type ChatThread = {
 };
 
 export type ChatDetail = ChatThread & { messages: Message[] };
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 export const CHATS_CHANGED_EVENT = "chats-changed";
 

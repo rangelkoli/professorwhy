@@ -1,5 +1,6 @@
 import type { CanvasDoc, CanvasElement, CanvasOp, CanvasPhase, CanvasState, CanvasObjective } from "@/lib/canvas";
 import type { Scene } from "@/lib/scene";
+import { API_URL } from "./api-url.ts";
 
 export type LessonPart = { prose: string; scene?: Scene; teachBack?: string };
 export type LessonCheck = { question: string; options: string[]; explanation: string; answer: number };
@@ -97,8 +98,6 @@ export function suggestions(lesson: { next?: string[] }, title: string): string[
     `What should I learn after ${title}?`,
   ];
 }
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
 

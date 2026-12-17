@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, Check, ExternalLink, LoaderCircle, Plus, X } from "
 import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
+import { API_URL } from "@/lib/api-url";
 import {
   blockedReason,
   host,
@@ -24,7 +25,6 @@ import {
 } from "@/lib/probe";
 
 const SUGGESTIONS = ["Photosynthesis", "TCP handshakes", "Bayes' theorem"];
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const CONFIDENCE: [value: Confidence, label: string][] = [
   [25, "Guessing"],
   [50, "Leaning"],

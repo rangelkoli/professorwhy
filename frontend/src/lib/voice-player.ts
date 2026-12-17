@@ -1,7 +1,7 @@
+import { API_URL } from "./api-url.ts";
 import { getAudioContext, trackNodeLevel } from "./speech.ts";
 import type { TokenGetter } from "./tts";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const SAMPLE_RATE = 24000;
 const ATTEMPTS = 2;
 const RETRY_MS = 400;

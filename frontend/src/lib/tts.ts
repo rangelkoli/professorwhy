@@ -1,6 +1,5 @@
+import { API_URL } from "./api-url.ts";
 import type { Beat } from "./scene";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 const cache = new Map<string, string>();
 const CACHE_LIMIT = 200;

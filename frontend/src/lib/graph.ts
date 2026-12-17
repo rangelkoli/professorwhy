@@ -1,3 +1,5 @@
+import { API_URL } from "./api-url.ts";
+
 export type Relation =
   | "leads to"
   | "requires"
@@ -211,8 +213,6 @@ export function graphFrom(value: unknown): TopicGraph {
   });
   return { ideas, links };
 }
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 export async function postGraph(
   token: string,
