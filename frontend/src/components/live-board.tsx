@@ -231,6 +231,17 @@ function Board({
     });
   }, [flow, elements, initialized, bottomInset]);
 
+  const lastInset = useRef(bottomInset);
+  useEffect(() => {
+    if (!fitted.current || elements.length === 0) return;
+    if (Math.abs(bottomInset - lastInset.current) < 40) return;
+    lastInset.current = bottomInset;
+    void flow.fitView({
+      padding: { top: 56, right: 24, bottom: bottomInset + 24, left: 24 },
+      duration: 200,
+    });
+  }, [bottomInset, flow, elements.length]);
+
   const followSeq = follow?.seq ?? 0;
   useEffect(() => {
     if (!followSeq || !follow || follow.ids.length === 0) return;

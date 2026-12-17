@@ -1808,6 +1808,53 @@ async def text_to_speech(req: TtsRequest, user_id: str = Depends(chat_owner)) ->
     )
 
 
+@app.post("/api/tts/stream")
+async def text_to_speech_stream(req: TtsRequest, user_id: str = Depends(chat_owner)) -> StreamingResponse:
+    gen = None
+    try:
+        gen = tts.stream_synthesize(req.text)
+        first = await asyncio.to_thread(next, gen, None)
+    except Exception as exc:
+        logger.error("TTS stream failed: %s", type(exc).__name__)
+        if gen is not None:
+            gen.close()
+        raise HTTPException(status_code=503, detail="Voice is not available")
+    if first is None:
+        gen.close()
+        raise HTTPException(status_code=503, detail="Voice is not available")
+
+    async def chunks():
+        task: asyncio.Future | None = None
+        try:
+            yield first
+            while True:
+                task = asyncio.ensure_future(asyncio.to_thread(next, gen, None))
+                chunk = await task
+                task = None
+                if chunk is None:
+                    break
+                yield chunk
+        finally:
+            # A disconnect can cancel the handler while the worker thread is still inside the generator.
+            while task is not None and not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    continue
+                except BaseException:
+                    break
+            try:
+                gen.close()
+            except ValueError:
+                pass
+
+    return StreamingResponse(
+        chunks(),
+        media_type="audio/pcm",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no", "X-Sample-Rate": "24000"},
+    )
+
+
 @app.get("/api/chat")
 async def get_chat(response: Response, user_id: str = Depends(chat_owner)) -> ChatHistory:
     response.headers["Cache-Control"] = "no-store"
@@ -1980,12 +2027,17 @@ async def speech_to_text(request: Request, user_id: str = Depends(chat_owner)) -
     if not audio:
         raise HTTPException(status_code=422, detail="No audio")
     try:
-        async with _stt_slots:
-            mime = request.headers.get("content-type") or "audio/webm"
-            text = await asyncio.to_thread(stt.transcribe, audio, mime)
+        await asyncio.wait_for(_stt_slots.acquire(), timeout=30)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=503, detail="Voice input is busy, try again")
+    try:
+        mime = request.headers.get("content-type") or "audio/webm"
+        text = await asyncio.to_thread(stt.transcribe, audio, mime)
     except Exception as exc:
         logger.error("STT failed: %s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Voice input is not available")
+    finally:
+        _stt_slots.release()
     return {"text": text}
 
 

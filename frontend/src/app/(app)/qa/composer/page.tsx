@@ -50,7 +50,6 @@ export default function ComposerQa() {
           onMic={noop}
           voiceActive
           tutorSpeaking
-          tutorCaption="Right. When water freezes, each molecule grabs four neighbours and they lock into hexagons."
           onInterrupt={noop}
         />
       </section>

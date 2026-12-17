@@ -742,7 +742,7 @@
 /* Voice chat composer: resting, listening, and tutor-speaking states. */
 @layer components {
   .voice-composer {
-    --vc-upcoming: #8f8c9b;
+    --vc-upcoming: #6b6878;
     --vc-accent: #5b3fd0;
     --vc-accent-hi: #7251fa;
     --vc-accent-fg: #5b3fd0;
@@ -805,9 +805,19 @@
   .voice-composer.is-speaking .voice-aurora {
     opacity: 0.26;
   }
+  .voice-composer.is-transcribing .voice-aurora,
+  .voice-composer.is-preparing .voice-aurora,
+  .voice-composer.is-thinking .voice-aurora {
+    opacity: 0.16;
+  }
   .dark .voice-composer.is-listening .voice-aurora,
   .dark .voice-composer.is-speaking .voice-aurora {
     opacity: 0.34;
+  }
+  .dark .voice-composer.is-transcribing .voice-aurora,
+  .dark .voice-composer.is-preparing .voice-aurora,
+  .dark .voice-composer.is-thinking .voice-aurora {
+    opacity: 0.22;
   }
   .voice-composer.is-listening {
     --vc-glow-1: #7dd3fc;
@@ -820,7 +830,7 @@
     --vc-glow-3: #8b5cf6;
   }
   .dark .voice-composer {
-    --vc-upcoming: #77748a;
+    --vc-upcoming: #a09cb0;
     --vc-accent-fg: #a897ff;
     --vc-accent-soft: rgba(114, 81, 250, 0.2);
     --vc-accent-ring: rgba(114, 81, 250, 0.22);
@@ -831,6 +841,9 @@
     border-color: var(--vc-accent-fg);
     outline: 3px solid var(--vc-accent-ring);
     outline-offset: 0;
+  }
+  .voice-composer.is-voice {
+    border-color: color-mix(in oklch, var(--vc-accent-fg) 55%, var(--border));
   }
   .voice-caption {
     display: block;
@@ -1059,6 +1072,24 @@
   .voice-enter {
     animation: vc-enter 0.24s cubic-bezier(0.2, 0.7, 0.2, 1) both;
   }
+  @media (pointer: coarse) {
+    .voice-icon-btn,
+    .voice-chip,
+    .voice-mic,
+    .voice-primary {
+      min-height: 44px;
+    }
+    .voice-icon-btn,
+    .voice-mic {
+      width: 44px;
+    }
+    .voice-chip {
+      min-width: 44px;
+    }
+    .voice-primary.is-pill {
+      min-height: 44px;
+    }
+  }
   @container (max-width: 430px) {
     .voice-chip-label,
     .voice-chip-dot {
@@ -1159,6 +1190,33 @@
   from {
     opacity: 0;
     transform: translateY(3px);
+  }
+}
+@keyframes tutor-turn-in {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.98);
+  }
+}
+.tutor-turn {
+  animation: tutor-turn-in 0.28s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.tutor-turn-user {
+  animation-duration: 0.22s;
+}
+@keyframes tutor-sentence-in {
+  from {
+    opacity: 0;
+    transform: translateY(34px) scale(0.96);
+  }
+}
+.tutor-sentence {
+  animation: tutor-sentence-in 0.34s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tutor-turn,
+  .tutor-sentence {
+    animation: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {

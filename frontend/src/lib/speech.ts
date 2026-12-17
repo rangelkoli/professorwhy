@@ -65,12 +65,39 @@ export function trackAudioLevel(el: HTMLAudioElement): void {
   el.addEventListener("error", stop);
 }
 
+/** The shared AudioContext used for voice playback and level metering. */
+export function getAudioContext(): AudioContext | null {
+  if (typeof AudioContext === "undefined") return null;
+  levelContext ??= new AudioContext();
+  void levelContext.resume().catch(() => {});
+  return levelContext;
+}
+
+/** Routes `node` through an analyser to the speakers and reports its level until cleaned up. */
+export function trackNodeLevel(context: AudioContext, node: AudioNode): () => void {
+  const analyser = context.createAnalyser();
+  analyser.fftSize = 1024;
+  node.connect(analyser);
+  analyser.connect(context.destination);
+  const samples = new Float32Array(analyser.fftSize);
+  let frame = requestAnimationFrame(function tick() {
+    analyser.getFloatTimeDomainData(samples);
+    let sum = 0;
+    for (const sample of samples) sum += sample * sample;
+    emitLevel(rmsToLevel(Math.sqrt(sum / samples.length)));
+    frame = requestAnimationFrame(tick);
+  });
+  return () => {
+    cancelAnimationFrame(frame);
+    node.disconnect(analyser);
+    analyser.disconnect();
+    emitLevel(0);
+  };
+}
+
 /** Safari and iOS only speak after a user gesture; call this from the first click. */
 export function unlockSpeech(): void {
-  if (typeof AudioContext !== "undefined") {
-    levelContext ??= new AudioContext();
-    void levelContext.resume().catch(() => {});
-  }
+  getAudioContext();
   if (unlocked || !speechAvailable()) return;
   const probe = new SpeechSynthesisUtterance(" ");
   probe.volume = 0;
@@ -102,17 +129,33 @@ export function speakable(text: string): string {
     .trim();
 }
 
+const ABBREVIATION = /\b(?:e\.g|i\.e|vs|mr|mrs|ms|dr|prof|st)\.$/i;
+
+/** Index just past the next sentence break, skipping decimals and common abbreviations. */
+function sentenceEnd(text: string): number {
+  for (let i = 0; i < text.length; i++) {
+    if (!/[.?!]/.test(text[i]) || !/\s/.test(text[i + 1] ?? "")) continue;
+    if (ABBREVIATION.test(text.slice(0, i + 1))) continue;
+    return i + 1;
+  }
+  return -1;
+}
+
 /** Splits streamed prose into speakable sentences. A sentence ends only at punctuation followed by
- * whitespace, so a partial chunk like "3." waits for the next chunk instead of splitting "3.14". */
+ * whitespace, so a partial chunk like "3." waits for the next chunk instead of splitting "3.14".
+ * Blank lines and list items also end a chunk, since they may carry no punctuation. */
 export function takeSentences(buffer: string, final = false): { sentences: string[]; rest: string } {
   const sentences: string[] = [];
   let rest = buffer;
   for (;;) {
-    const match = rest.match(/^([\s\S]*?[.?!])(?=\s)/);
-    if (!match) break;
-    const sentence = match[1].trim();
+    const end = sentenceEnd(rest);
+    const para = rest.match(/\n\s*\n|\n(?=\s*(?:[-*•]|\d+[.)])\s)/);
+    const paraEnd = para?.index ?? -1;
+    const cut = end === -1 ? paraEnd : paraEnd === -1 ? end : Math.min(end, paraEnd);
+    if (cut <= 0) break;
+    const sentence = rest.slice(0, cut).trim();
     if (sentence) sentences.push(sentence);
-    rest = rest.slice(match[0].length).replace(/^\s+/, "");
+    rest = rest.slice(cut).replace(/^\s+/, "");
   }
   if (final && rest.trim()) {
     sentences.push(rest.trim());
@@ -147,8 +190,19 @@ const SILENCE_MS = 1800;
 const NO_SPEECH_MS = 8000;
 const MAX_TURN_MS = 30000;
 const SPEECH_RMS = 0.02;
+const VOICED_MS = 300;
+const RECORDER_MIMES = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
 
-export type ListenHandle = { stop: () => void };
+function recorderMime(): string | undefined {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") return undefined;
+  return RECORDER_MIMES.find((type) => MediaRecorder.isTypeSupported(type));
+}
+
+export type ListenHandle = {
+  stop: () => void;
+  /** Ends the turn now and hands back whatever was recorded. */
+  finish: () => void;
+};
 
 /** Records one spoken turn from the microphone, stopping after a pause, and hands back the audio blob. */
 export function listen(
@@ -158,12 +212,12 @@ export function listen(
 ): ListenHandle {
   if (!listenAvailable()) {
     onError("Voice input is not supported in this browser");
-    return { stop: () => {} };
+    return { stop: () => {}, finish: () => {} };
   }
   let stopped = false;
   let finished = false;
   let stream: MediaStream | null = null;
-  let context: AudioContext | null = null;
+  let source: MediaStreamAudioSourceNode | null = null;
   let recorder: MediaRecorder | null = null;
   let timer: number | null = null;
   const chunks: Blob[] = [];
@@ -172,10 +226,12 @@ export function listen(
     emitLevel(0);
     if (timer !== null) window.clearInterval(timer);
     timer = null;
+    try {
+      source?.disconnect();
+    } catch {}
+    source = null;
     stream?.getTracks().forEach((track) => track.stop());
     stream = null;
-    void context?.close().catch(() => {});
-    context = null;
   };
 
   const finish = (withAudio: boolean) => {
@@ -190,9 +246,10 @@ export function listen(
       return;
     }
     rec.onstop = () => {
+      cleanup();
+      if (stopped) return;
       const mime = rec.mimeType || "audio/webm";
       const blob = withAudio && chunks.length > 0 ? new Blob(chunks, { type: mime }) : null;
-      cleanup();
       if (blob) onAudio(blob);
       onEnd();
     };
@@ -207,14 +264,21 @@ export function listen(
         return;
       }
       stream = media;
-      const audioContext = new AudioContext();
-      context = audioContext;
+      const audioContext = getAudioContext();
+      if (!audioContext) {
+        finished = true;
+        cleanup();
+        onError("Audio is not supported in this browser");
+        return;
+      }
       void audioContext.resume().catch(() => {});
       const analyser = audioContext.createAnalyser();
       analyser.fftSize = 1024;
-      audioContext.createMediaStreamSource(media).connect(analyser);
+      source = audioContext.createMediaStreamSource(media);
+      source.connect(analyser);
       const samples = new Float32Array(analyser.fftSize);
-      const rec = new MediaRecorder(media);
+      const mime = recorderMime();
+      const rec = new MediaRecorder(media, mime ? { mimeType: mime } : undefined);
       recorder = rec;
       rec.ondataavailable = (event) => {
         if (event.data.size > 0) chunks.push(event.data);
@@ -223,6 +287,7 @@ export function listen(
       const startedAt = performance.now();
       let speechAt: number | null = null;
       let lastVoiceAt = startedAt;
+      let voicedMs = 0;
       timer = window.setInterval(() => {
         if (finished || stopped) return;
         analyser.getFloatTimeDomainData(samples);
@@ -232,8 +297,11 @@ export function listen(
         emitLevel(rmsToLevel(rms));
         const now = performance.now();
         if (rms > SPEECH_RMS) {
-          speechAt ??= now;
-          lastVoiceAt = now;
+          voicedMs += 100;
+          if (voicedMs >= VOICED_MS) {
+            speechAt ??= now;
+            lastVoiceAt = now;
+          }
         }
         if (speechAt !== null && now - lastVoiceAt > SILENCE_MS) finish(true);
         else if (speechAt === null && now - startedAt > NO_SPEECH_MS) finish(false);
@@ -250,10 +318,14 @@ export function listen(
 
   return {
     stop: () => {
-      if (stopped || finished) return;
+      if (stopped) return;
       stopped = true;
       finished = true;
       cleanup();
+    },
+    finish: () => {
+      if (stopped || finished) return;
+      finish(true);
     },
   };
 }

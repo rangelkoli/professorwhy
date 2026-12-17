@@ -1,12 +1,13 @@
 "use client";
 
-import { ArrowUp, FileText, Mic, MicOff, Plus, X } from "lucide-react";
+import { ArrowUp, Check, FileText, Mic, Plus, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { ObjectivesPopover } from "@/components/objectives-popover";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import type { CanvasObjective } from "@/lib/canvas";
 import { onVoiceLevel } from "@/lib/speech";
+import type { AudioProgress } from "@/lib/voice-player";
 
 export type Attachment = { name: string; content: string };
 
@@ -34,17 +35,18 @@ function ListeningTimer() {
   return <>{formatElapsed(seconds)}</>;
 }
 
-function TutorCaption({ text, audio }: { text: string; audio?: HTMLAudioElement | null }) {
+function TutorCaption({ text, audio }: { text: string; audio?: AudioProgress | null }) {
   const words = text.trim().split(/\s+/).filter(Boolean);
   const [now, setNow] = useState(0);
   useEffect(() => {
     if (words.length < 2) return;
     if (audio) {
       const id = window.setInterval(() => {
-        const duration = audio.duration;
+        const span = Math.max(audio.duration, words.length * 0.33);
         const fraction =
-          Number.isFinite(duration) && duration > 0 ? audio.currentTime / duration : 0;
-        setNow(Math.min(words.length - 1, Math.max(0, Math.floor(fraction * words.length))));
+          Number.isFinite(span) && span > 0 ? Math.min(1, audio.currentTime / span) : 0;
+        const next = Math.min(words.length - 1, Math.max(0, Math.floor(fraction * words.length)));
+        setNow((prev) => Math.max(prev, next));
       }, 80);
       return () => window.clearInterval(id);
     }
@@ -57,13 +59,13 @@ function TutorCaption({ text, audio }: { text: string; audio?: HTMLAudioElement 
 
   if (words.length === 0) {
     return (
-      <p className="voice-caption voice-enter text-muted-foreground" aria-label="Tutor caption">
+      <p className="voice-caption text-muted-foreground" aria-label="Tutor caption">
         Professor Why is talking…
       </p>
     );
   }
   return (
-    <p className="voice-caption voice-enter" aria-label="Tutor caption">
+    <p className="voice-caption" aria-label="Tutor caption">
       {words.map((word, index) => (
         <span key={index}>
           {index > 0 && " "}
@@ -86,9 +88,13 @@ export function ChatComposer({
   micDisabled,
   objectives,
   listening,
+  transcribing,
+  tutorPreparing,
   tutorSpeaking,
   tutorCaption = "",
   tutorAudio,
+  listenCycle,
+  onFinishListening,
   onInterrupt,
 }: {
   onSubmit: (content: string, attachments: Attachment[]) => Promise<boolean>;
@@ -100,9 +106,13 @@ export function ChatComposer({
   micDisabled?: boolean;
   objectives?: CanvasObjective[];
   listening?: boolean;
+  transcribing?: boolean;
+  tutorPreparing?: boolean;
   tutorSpeaking?: boolean;
   tutorCaption?: string;
-  tutorAudio?: HTMLAudioElement | null;
+  tutorAudio?: AudioProgress | null;
+  listenCycle?: number;
+  onFinishListening?: () => void;
   onInterrupt?: () => void;
 }) {
   const [input, setInput] = useState("");
@@ -111,7 +121,32 @@ export function ChatComposer({
   const fileInput = useRef<HTMLInputElement>(null);
   const sending = useRef(false);
   const form = useRef<HTMLFormElement>(null);
-  const mode = listening ? "listening" : tutorSpeaking ? "speaking" : "resting";
+  const mode = listening
+    ? "listening"
+    : transcribing
+      ? "transcribing"
+      : tutorSpeaking
+        ? "speaking"
+        : tutorPreparing
+          ? "preparing"
+          : busy && voiceActive
+            ? "thinking"
+            : "resting";
+
+  const statusText =
+    mode === "listening"
+      ? "Listening"
+      : mode === "transcribing"
+        ? "Transcribing"
+        : mode === "preparing"
+          ? "Professor Why is getting ready"
+          : mode === "speaking"
+            ? "Professor Why is speaking"
+            : mode === "thinking"
+              ? "Thinking"
+              : voiceActive
+                ? "Voice mode on"
+                : "";
 
   useEffect(
     () => onVoiceLevel((level) => form.current?.style.setProperty("--vc-level", level.toFixed(3))),
@@ -121,7 +156,15 @@ export function ChatComposer({
   useEffect(() => {
     if (mode !== "speaking" || !onInterrupt) return;
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.closest('[role="dialog"]') ||
+        target?.isContentEditable ||
+        /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "")
+      ) {
+        return;
+      }
       event.preventDefault();
       onInterrupt?.();
     }
@@ -187,6 +230,9 @@ export function ChatComposer({
   }
 
   const sendDisabled = busy || disabled || (!input.trim() && files.length === 0);
+  const interrupting = mode === "speaking" || mode === "preparing";
+  const finishing = mode === "listening" && Boolean(onFinishListening);
+  const replyHidden = mode === "speaking" || mode === "preparing" || mode === "thinking";
 
   return (
     <>
@@ -200,8 +246,11 @@ export function ChatComposer({
         onSubmit={send}
         role={mode === "resting" ? undefined : "group"}
         aria-label={mode === "resting" ? undefined : "Voice conversation"}
-        className={`voice-composer${mode === "resting" ? "" : ` is-${mode}`}`}
+        className={`voice-composer${mode === "resting" ? "" : ` is-${mode}`}${voiceActive ? " is-voice" : ""}`}
       >
+        <p role="status" aria-live="polite" className="sr-only">
+          {statusText}
+        </p>
         <span className="voice-aurora" aria-hidden="true">
           <i />
           <i />
@@ -228,9 +277,12 @@ export function ChatComposer({
             ))}
           </ul>
         )}
-        {mode === "speaking" ? (
-          <TutorCaption key={tutorCaption} text={tutorCaption} audio={tutorAudio} />
-        ) : (
+        {mode === "speaking" && tutorCaption && (
+          <div key="speaking-caption" className="voice-enter">
+            <TutorCaption key={tutorCaption} text={tutorCaption} audio={tutorAudio} />
+          </div>
+        )}
+        {!replyHidden && (
           <textarea
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -251,8 +303,8 @@ export function ChatComposer({
         <div className="voice-toolbar">
           <div className="voice-side">
             {mode === "listening" && (
-              <div className="voice-status voice-enter" role="status">
-                <span className="voice-meter" aria-hidden="true">
+              <div className="voice-status voice-enter" aria-hidden="true">
+                <span className="voice-meter">
                   <i />
                   <i />
                   <i />
@@ -262,15 +314,29 @@ export function ChatComposer({
                 <span className="voice-status-text">
                   <span className="voice-who">Listening</span>
                   <span className="voice-meta">
-                    <ListeningTimer />
+                    <ListeningTimer key={listenCycle} />
                     <span className="voice-meta-long"> · pause to send</span>
                   </span>
                 </span>
               </div>
             )}
-            {mode === "speaking" && (
-              <div className="voice-status voice-enter" role="status">
-                <span className="voice-ink" aria-hidden="true">
+            {mode === "transcribing" && (
+              <div className="voice-status voice-enter" aria-hidden="true">
+                <span className="voice-meter">
+                  <i />
+                  <i />
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span className="voice-status-text">
+                  <span className="voice-who">Transcribing…</span>
+                </span>
+              </div>
+            )}
+            {(mode === "speaking" || mode === "preparing") && (
+              <div className="voice-status voice-enter" aria-hidden="true">
+                <span className="voice-ink">
                   <span className="voice-ink-env">
                     <svg width="88" height="16" aria-hidden="true">
                       <path
@@ -287,8 +353,24 @@ export function ChatComposer({
                 <span className="voice-status-text voice-can-hide">
                   <span className="voice-who">Professor Why</span>
                   <span className="voice-meta">
-                    <span className="voice-meta-long">talk to cut in</span>
+                    <span className="voice-meta-long">
+                      {mode === "preparing" ? "getting ready" : "Esc to interrupt"}
+                    </span>
                   </span>
+                </span>
+              </div>
+            )}
+            {mode === "thinking" && (
+              <div className="voice-status voice-enter" aria-hidden="true">
+                <span className="voice-meter">
+                  <i />
+                  <i />
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span className="voice-status-text">
+                  <span className="voice-who">Thinking…</span>
                 </span>
               </div>
             )}
@@ -316,41 +398,57 @@ export function ChatComposer({
             {objectives && objectives.length > 0 && <ObjectivesPopover objectives={objectives} />}
           </div>
           <div className="voice-side voice-side-end">
-            {onMic && (
+            {onMic && !voiceActive && (
               <button
                 type="button"
                 onClick={onMic}
                 disabled={micDisabled}
-                aria-label={voiceActive ? "End voice conversation" : "Talk to your tutor"}
-                aria-pressed={Boolean(voiceActive)}
-                title={voiceActive ? "End voice" : "Talk to your tutor"}
-                className="voice-mic"
+                aria-label="Start voice mode"
+                title="Talk to your tutor"
+                className="voice-chip"
               >
-                {voiceActive ? <MicOff className="size-4" /> : <Mic className="size-4" />}
+                <Mic className="size-4" />
+                <span className="voice-chip-label">Talk</span>
               </button>
             )}
-            {mode === "speaking" ? (
+            {onMic && voiceActive && (
               <button
                 type="button"
-                onClick={onInterrupt}
-                aria-label="Interrupt Professor Why"
-                aria-keyshortcuts="Escape"
-                className="voice-primary is-pill"
+                onClick={onMic}
+                disabled={micDisabled}
+                aria-label="End voice mode"
+                aria-pressed={true}
+                title="End voice mode"
+                className="voice-mic"
               >
-                <span className="vc-sq" aria-hidden="true" />
-                Interrupt
-              </button>
-            ) : (
-              <button
-                type="submit"
-                aria-label={mode === "listening" ? "Send now" : "Send"}
-                title={mode === "listening" ? "Send now" : undefined}
-                disabled={sendDisabled}
-                className="voice-primary"
-              >
-                <ArrowUp className="size-4" />
+                <Mic className="size-4" />
               </button>
             )}
+            <button
+              type={interrupting || finishing ? "button" : "submit"}
+              onClick={interrupting ? onInterrupt : finishing ? onFinishListening : undefined}
+              aria-label={
+                interrupting ? "Interrupt Professor Why" : finishing ? "Done talking" : "Send"
+              }
+              aria-keyshortcuts={interrupting ? "Escape" : undefined}
+              title={finishing ? "Done talking" : interrupting ? "Interrupt (Esc)" : undefined}
+              disabled={interrupting || finishing ? false : sendDisabled}
+              className={`voice-primary${interrupting || finishing ? " is-pill" : ""}`}
+            >
+              {interrupting ? (
+                <>
+                  <span className="vc-sq" aria-hidden="true" />
+                  <span>Interrupt</span>
+                </>
+              ) : finishing ? (
+                <>
+                  <Check className="size-4" aria-hidden="true" />
+                  <span>Done</span>
+                </>
+              ) : (
+                <ArrowUp className="size-4" />
+              )}
+            </button>
           </div>
         </div>
       </form>

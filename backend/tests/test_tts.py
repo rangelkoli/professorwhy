@@ -422,3 +422,144 @@ def test_gemini_rate_limit_long_wait_falls_back_and_cools_down(monkeypatch, tmp_
     assert tts.synthesize("hello")[:4] == b"RIFF"
     assert calls == ["hello"]
     assert tts._cooldown_until["gemini"] - time.monotonic() > 3500
+
+
+def test_wav_to_pcm_strips_header_and_passes_pcm_through():
+    wav = tts.wav_bytes(np.array([0.5, -0.5]), 24000)
+    pcm = tts.wav_to_pcm(wav)
+    assert pcm[:4] != b"RIFF"
+    assert len(pcm) == 4
+    assert tts.wav_to_pcm(b"\x00\x01\x02") == b"\x00\x01\x02"
+
+
+def test_gemini_synthesize_stream_parses_audio_deltas(monkeypatch):
+    import base64
+    import json
+    from urllib.request import Request
+
+    calls = []
+    first = b"\x01\x02\x03"
+    second = b"\x04\x05"
+    third = b"\x06"
+    lines = [
+        b"event: ping\n",
+        b'data: {"event_type":"step.start","delta":{"type":"text","text":"hi"}}\n',
+        b"data: not-json\n",
+        b'data: {"event_type":"step.delta","delta":{"type":"audio","data":"'
+        + base64.b64encode(first)
+        + b'"}}\n',
+        b"\n",
+        b'data: {"event_type":"step.delta","delta":{"content":[{"type":"audio","mime_type":"audio/l16","data":"'
+        + base64.b64encode(second)
+        + b'"}]}}\n',
+        b'data: {"event_type":"step.delta","delta":{"mime_type":"audio/pcm","data":"'
+        + base64.b64encode(third)
+        + b'"}}\n',
+        b"data: [DONE]\n",
+    ]
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def __iter__(self):
+            return iter(lines)
+
+    def fake_urlopen(req, timeout):
+        calls.append(req)
+        return FakeResponse()
+
+    monkeypatch.setattr(tts.urllib.request, "urlopen", fake_urlopen)
+    chunks = list(tts.gemini_synthesize_stream("hello", "key"))
+    assert chunks == [first, second, third]
+    req = calls[0]
+    assert isinstance(req, Request)
+    assert req.full_url == tts.GEMINI_TTS_URL
+    assert req.get_header("X-goog-api-key") == "key"
+    body = json.loads(req.data)
+    assert body["stream"] is True
+    assert body["response_format"]["mime_type"] == "audio/l16;codec=pcm;rate=24000"
+    assert body["input"] == [{"type": "user_input", "content": [{"type": "text", "text": "hello"}]}]
+
+
+def test_stream_synthesize_falls_back_to_kokoro_on_gemini_failure(monkeypatch, tmp_path):
+    class FakeKokoro:
+        def create(self, text, voice, speed, lang):
+            return np.array([0.1, -0.1], dtype=np.float32), 24000
+
+    def boom(text, api_key):
+        raise RuntimeError("Gemini down")
+
+    monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("TTS_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+    monkeypatch.setattr(tts, "gemini_synthesize_stream", boom)
+    monkeypatch.setattr(tts, "get_kokoro", lambda: FakeKokoro())
+    monkeypatch.setattr(tts, "_cooldown_until", {})
+    chunks = list(tts.stream_synthesize("hello"))
+    assert chunks and chunks[0][:4] != b"RIFF"
+    assert len(b"".join(chunks)) == 4
+    assert "gemini" in tts._cooldown_until
+
+
+def test_stream_synthesize_kokoro_yields_pcm_without_wav_header(monkeypatch, tmp_path):
+    class FakeKokoro:
+        def create(self, text, voice, speed, lang):
+            return np.array([0.25, -0.25], dtype=np.float32), 24000
+
+    monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("TTS_PROVIDER", "kokoro")
+    monkeypatch.setattr(tts, "get_kokoro", lambda: FakeKokoro())
+    chunks = list(tts.stream_synthesize("hello"))
+    assert len(chunks) == 1
+    assert chunks[0][:4] != b"RIFF"
+    assert len(chunks[0]) == 4
+
+
+def test_tts_stream_requires_auth():
+    assert client.post("/api/tts/stream", json={"text": "hello"}).status_code == 401
+
+
+def test_tts_stream_validates_text(signed_in):
+    assert client.post("/api/tts/stream", json={"text": "   "}).status_code == 422
+    assert client.post("/api/tts/stream", json={"text": "x" * 501}).status_code == 422
+
+
+def test_tts_stream_returns_pcm(signed_in, monkeypatch):
+    def fake_stream(text):
+        yield b"\x01\x00"
+        yield b"\x02\x00"
+
+    monkeypatch.setattr(main.tts, "stream_synthesize", fake_stream)
+    res = client.post("/api/tts/stream", json={"text": " hello "})
+    assert res.status_code == 200
+    assert res.content == b"\x01\x00\x02\x00"
+    assert res.headers["content-type"] == "audio/pcm"
+    assert res.headers["x-sample-rate"] == "24000"
+    assert res.headers["cache-control"] == "no-store"
+    assert res.headers["x-accel-buffering"] == "no"
+
+
+def test_tts_stream_failure_returns_503(signed_in, monkeypatch):
+    def boom(text):
+        raise RuntimeError("no model")
+        yield b""
+
+    monkeypatch.setattr(main.tts, "stream_synthesize", boom)
+    res = client.post("/api/tts/stream", json={"text": "hello"})
+    assert res.status_code == 503
+    assert res.json() == {"detail": "Voice is not available"}
+
+
+def test_tts_stream_empty_returns_503(signed_in, monkeypatch):
+    def empty(text):
+        if False:
+            yield b""
+
+    monkeypatch.setattr(main.tts, "stream_synthesize", empty)
+    res = client.post("/api/tts/stream", json={"text": "hello"})
+    assert res.status_code == 503
+    assert res.json() == {"detail": "Voice is not available"}

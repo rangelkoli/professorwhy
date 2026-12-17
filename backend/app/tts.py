@@ -3,7 +3,9 @@ import hashlib
 import io
 import json
 import logging
+import math
 import os
+import shutil
 import struct
 import tempfile
 import threading
@@ -11,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 import wave
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -77,7 +80,8 @@ def _download(path: Path, name: str) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     os.close(fd)
     try:
-        urllib.request.urlretrieve(url, tmp)
+        with urllib.request.urlopen(url, timeout=60) as res, open(tmp, "wb") as out:
+            shutil.copyfileobj(res, out)
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -185,7 +189,133 @@ def gemini_synthesize(text: str, api_key: str) -> bytes:
     data = _find_audio(body.get("steps", []))
     if not data:
         raise RuntimeError("Gemini TTS returned no audio")
-    return base64.b64decode(data)
+    wav = _fix_wav_sizes(base64.b64decode(data))
+    if wav[:4] != b"RIFF":
+        raise RuntimeError("Gemini TTS returned non-WAV audio")
+    return wav
+
+
+def _audio_part(part: dict) -> bytes | None:
+    data = part.get("data")
+    if not isinstance(data, str) or not data:
+        return None
+    mime = part.get("mime_type") or part.get("mimeType") or ""
+    if part.get("type") != "audio" and not (isinstance(mime, str) and mime.startswith("audio/")):
+        return None
+    try:
+        return base64.b64decode(data)
+    except ValueError:
+        return None
+
+
+def _stream_audio_parts(delta) -> Iterator[bytes]:
+    if not isinstance(delta, dict):
+        return
+    direct = _audio_part(delta)
+    if direct:
+        yield direct
+        return
+    content = delta.get("content")
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict):
+                chunk = _audio_part(part)
+                if chunk:
+                    yield chunk
+
+
+def gemini_synthesize_stream(text: str, api_key: str) -> Iterator[bytes]:
+    model = os.getenv("GEMINI_TTS_MODEL", GEMINI_TTS_MODEL)
+    voice = os.getenv("GEMINI_TTS_VOICE", GEMINI_TTS_VOICE)
+    payload = {
+        "model": model,
+        "input": [{"type": "user_input", "content": [{"type": "text", "text": text}]}],
+        "response_format": {
+            "type": "audio",
+            "mime_type": "audio/l16;codec=pcm;rate=24000",
+            "sample_rate": SAMPLE_RATE,
+        },
+        "generation_config": {"speech_config": [{"voice": voice}]},
+        "stream": True,
+    }
+    req = urllib.request.Request(
+        GEMINI_TTS_URL,
+        data=json.dumps(payload).encode(),
+        headers={
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    deadline = time.monotonic() + 120
+    with urllib.request.urlopen(req, timeout=60) as res:
+        for raw in res:
+            if time.monotonic() > deadline:
+                raise TimeoutError("Gemini TTS stream exceeded its deadline")
+            line = raw.decode("utf-8", "ignore") if isinstance(raw, bytes) else str(raw)
+            line = line.strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if not data or data == "[DONE]":
+                continue
+            try:
+                event = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            event_type = event.get("event_type")
+            if event_type is not None and event_type != "step.delta":
+                continue
+            yield from _stream_audio_parts(event.get("delta"))
+
+
+def wav_to_pcm(data: bytes) -> bytes:
+    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return data
+    i = 12
+    while i + 8 <= len(data):
+        chunk = data[i : i + 4]
+        size = struct.unpack("<I", data[i + 4 : i + 8])[0]
+        if chunk == b"data":
+            return data[i + 8 :]
+        i += 8 + size + (size & 1)
+    return data
+
+
+def stream_synthesize(text: str) -> Iterator[bytes]:
+    provider = os.getenv("TTS_PROVIDER", "cartesia").strip().lower() or "cartesia"
+    if provider not in ("kokoro", "cartesia", "gemini"):
+        raise ValueError(f"Unknown TTS_PROVIDER {provider!r}; expected 'kokoro', 'cartesia', or 'gemini'")
+    if provider != "gemini":
+        yield wav_to_pcm(synthesize(text))
+        return
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError(
+            "GEMINI_API_KEY is required when TTS_PROVIDER=gemini. "
+            "Set GEMINI_API_KEY, or set TTS_PROVIDER=kokoro for local development."
+        )
+    if time.monotonic() >= _cooldown_until.get("gemini", 0.0):
+        yielded = False
+        try:
+            for chunk in gemini_synthesize_stream(text, api_key):
+                if not chunk:
+                    continue
+                yielded = True
+                yield chunk
+            if yielded:
+                return
+            raise RuntimeError("Gemini TTS returned no audio")
+        except Exception as exc:
+            if yielded:
+                _cooldown_until["gemini"] = time.monotonic() + TTS_COOLDOWN_SECONDS
+                logger.warning("Gemini TTS stream failed mid-reply (%s)", exc)
+                return
+            _cooldown_until["gemini"] = time.monotonic() + TTS_COOLDOWN_SECONDS
+            logger.warning("Gemini TTS stream failed (%s); falling back to Kokoro", exc)
+    yield wav_to_pcm(_synthesize_kokoro(text))
 
 
 def _fix_wav_sizes(data: bytes) -> bytes:
@@ -215,7 +345,8 @@ def _synthesize_cached(cache_key: str, render) -> bytes:
             if done is None:
                 done = _inflight[path] = threading.Event()
                 break
-        done.wait()
+        if not done.wait(timeout=120):
+            raise RuntimeError("TTS render timed out")
     try:
         if path.exists():
             return path.read_bytes()
@@ -264,7 +395,14 @@ def _synthesize_cloud(provider: str, text: str, api_key: str) -> bytes:
         voice = os.getenv("GEMINI_TTS_VOICE", GEMINI_TTS_VOICE)
         key = hashlib.sha256(f"gemini|{model}|{voice}|{text}".encode()).hexdigest()
         render = gemini_synthesize
-    return _synthesize_cached(key, lambda: render(text, api_key))
+
+    def guarded() -> bytes:
+        # A waiter that queued before the owner hit a provider failure must not retry the same call.
+        if time.monotonic() < _cooldown_until.get(provider, 0.0):
+            raise RuntimeError(f"{provider} TTS cooling down")
+        return render(text, api_key)
+
+    return _synthesize_cached(key, guarded)
 
 
 def _retry_after(exc: urllib.error.HTTPError) -> float | None:
@@ -274,9 +412,12 @@ def _retry_after(exc: urllib.error.HTTPError) -> float | None:
     if value is None:
         return None
     try:
-        return max(0.0, float(value))
+        wait = float(value)
     except ValueError:
         return None
+    if not math.isfinite(wait):
+        return None
+    return min(max(0.0, wait), 3600.0)
 
 
 def synthesize(text: str) -> bytes:

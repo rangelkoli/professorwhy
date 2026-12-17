@@ -617,15 +617,27 @@ export async function loadTutor(
 }
 
 export async function transcribe(token: string, audio: Blob): Promise<string> {
-  const res = await fetch(`${API_URL}/api/stt`, {
-    method: "POST",
-    headers: { ...auth(token), "Content-Type": audio.type || "application/octet-stream" },
-    body: audio,
-  });
-  if (!res.ok) {
-    throw new Error(res.status === 503 ? "Voice input is not available" : `Could not transcribe (${res.status})`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60_000);
+  try {
+    const res = await fetch(`${API_URL}/api/stt`, {
+      method: "POST",
+      headers: { ...auth(token), "Content-Type": audio.type || "audio/webm" },
+      body: audio,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(
+        res.status === 503 ? "Voice input is not available" : `Could not transcribe (${res.status})`,
+      );
+    }
+    return ((await res.json()) as { text: string }).text;
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error("Transcription timed out");
+    throw error;
+  } finally {
+    clearTimeout(timer);
   }
-  return ((await res.json()) as { text: string }).text;
 }
 
 export async function loadCanvas(token: string, projectId: string, topicId: string): Promise<CanvasDoc> {
