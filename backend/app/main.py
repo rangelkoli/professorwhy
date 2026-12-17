@@ -2104,7 +2104,15 @@ async def stream_tutor(
                         logger.warning("Topic completed hook failed: %s", type(exc).__name__)
             yield sse("done", {"complete": complete})
         except Exception as exc:
-            logger.error("Tutor stream failed: %s", type(exc).__name__)
+            body = getattr(exc, "body", None)
+            error = body.get("error", {}) if isinstance(body, dict) else {}
+            logger.error(
+                "Tutor stream failed: %s status=%s code=%s message=%s",
+                type(exc).__name__,
+                getattr(exc, "status_code", None),
+                error.get("code"),
+                error.get("message"),
+            )
             if message:
                 try:
                     await db.remove_tutor_turn(user_id, project_id, topic_id, message)
