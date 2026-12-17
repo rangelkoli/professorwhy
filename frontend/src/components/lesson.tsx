@@ -41,6 +41,7 @@ import { SceneView } from "@/components/scene";
 import { compilePattern } from "@/lib/patterns";
 import { hasBeats, isPatternScene } from "@/lib/scene";
 import { warmBeats } from "@/lib/tts";
+import { LessonPreparation } from "@/components/lesson-preparation";
 import { Button } from "@/components/ui/button";
 import {
   completeTopic,
@@ -1056,6 +1057,7 @@ export function LessonView({
   );
   const [attempt, setAttempt] = useState(0);
   const [position, setPosition] = useState(0);
+  const [prepared, setPrepared] = useState<number[]>([]);
   const [sublesson, setSublesson] = useState(0);
   const [picked, setPicked] = useState<Record<number, Record<number, Answer>>>({});
   const [teachBack, setTeachBack] = useState<Record<number, Record<number, string>>>({});
@@ -1092,6 +1094,7 @@ export function LessonView({
     setState({ kind: "loading" });
     setPosition(0);
     setSublesson(0);
+    setPrepared([]);
     setPicked({});
     setTeachBack({});
     setTeachBackGrades({});
@@ -1201,6 +1204,8 @@ export function LessonView({
   const lastSectionAsk = sectionAsks[sectionAsks.length - 1];
   const asking = Boolean(lastSectionAsk?.turns.some((turn) => !turn.done));
   const section = sections[sectionIndex];
+  const needsExample = !preview && current.kind === "ready" && !current.lesson.teaching_version &&
+    !prepared.includes(sectionIndex);
   const lastSection = sectionIndex === sections.length - 1;
   const nextSection = useMemo(() => {
     if (!deep) return -1;
@@ -1367,6 +1372,7 @@ export function LessonView({
   );
 
   useEffect(() => {
+    if (needsExample) return;
     function onKey(event: KeyboardEvent) {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       const target = event.target as HTMLElement | null;
@@ -1378,7 +1384,7 @@ export function LessonView({
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [back, next]);
+  }, [back, next, needsExample]);
 
   const [notesOpen, setNotesOpen] = useState(false);
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
@@ -1480,6 +1486,20 @@ export function LessonView({
         <Button size="sm" onClick={() => setAttempt((n) => n + 1)}>
           Try again
         </Button>
+      </div>
+    );
+  }
+
+  if (needsExample) {
+    return (
+      <div className="mx-auto w-full max-w-2xl overflow-y-auto px-4 py-10">
+        <LessonPreparation
+          key={JSON.stringify([projectId, topicId, sectionIndex])}
+          projectId={projectId}
+          topicId={topicId}
+          section={sectionIndex}
+          onReady={() => setPrepared((previous) => [...previous, sectionIndex])}
+        />
       </div>
     );
   }

@@ -793,6 +793,16 @@ async def record_review(
             "UPDATE projects SET reviews = %s WHERE user_id = %s AND id = %s",
             (Jsonb(reviews), user_id, project_id),
         )
+        for section in {attempt["section"] for attempt in check_attempts}:
+            await conn.execute(
+                """
+                UPDATE projects SET lessons = jsonb_set(lessons, %s, 'true')
+                WHERE user_id = %s AND id = %s AND lessons #> %s IS NOT NULL
+                  AND lessons #> %s IS NULL
+                """,
+                ([topic_id, "preparations", str(section), "reviewed"], user_id, project_id,
+                 [topic_id, "preparations", str(section)], [topic_id, "preparations", str(section), "reviewed"]),
+            )
         for attempt in check_attempts:
             await conn.execute(
                 """
@@ -1066,6 +1076,27 @@ async def write_lesson(
         )
         row = await rows.fetchone()
         return row and row[0]
+
+
+async def cache_preparation(
+    user_id: str, project_id: int, topic_id: str, section: int, original: dict, prepared: dict
+) -> None:
+    async with database() as conn:
+        await conn.execute(
+            """
+            UPDATE projects
+            SET lessons = jsonb_set(lessons, ARRAY[%(topic)s::text, 'preparations'],
+                COALESCE(lessons -> %(topic)s::text -> 'preparations', '{}'::jsonb) || %(entry)s)
+            WHERE user_id = %(user)s AND id = %(project)s
+              AND (lessons -> %(topic)s::text) - 'preparations' = %(original)s
+              AND lessons -> %(topic)s::text -> 'preparations' -> %(section)s::text IS NULL
+            """,
+            {
+                "user": user_id, "project": project_id, "topic": topic_id, "section": str(section),
+                "original": Jsonb({k: v for k, v in original.items() if k != "preparations"}),
+                "entry": Jsonb({str(section): prepared}),
+            },
+        )
 
 
 async def read_graph(user_id: str, project_id: int, topic_id: str) -> dict | None:

@@ -93,7 +93,7 @@ export function ProjectNotes({
             {state === "error" && (
               <button
                 type="button"
-                className="rounded-sm font-medium text-foreground underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+                className="rounded-sm font-medium text-foreground underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 onClick={() => setRetry((n) => n + 1)}
               >
                 Retry

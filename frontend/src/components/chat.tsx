@@ -105,6 +105,7 @@ export function Chat({
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+  const [draft, setDraft] = useState<{ text: string; seq: number } | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const didSendRef = useRef(false);
 
@@ -221,13 +222,13 @@ export function Chat({
             )}
 
             {messages?.length === 0 && !busy && suggestions.length > 0 && (
-              <div className="flex flex-wrap gap-2">
+              <div className="mb-4 flex flex-wrap gap-2">
                 {suggestions.map((prompt) => (
                   <button
                     key={prompt}
                     type="button"
                     disabled={busy}
-                    onClick={() => void send(prompt, [])}
+                    onClick={() => setDraft({ text: prompt, seq: Date.now() })}
                     className="rounded-full border border-border bg-card px-3.5 py-1.5 text-xs text-foreground/85 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-[#7251FA]/40 hover:bg-[#7251FA]/[0.04] hover:text-foreground disabled:opacity-50"
                   >
                     {prompt}
@@ -283,6 +284,7 @@ export function Chat({
                   busy={busy}
                   disabled={messages === null}
                   placeholder='Ask anything — start with a "why"…'
+                  draft={draft}
                 />
               </div>
             </div>

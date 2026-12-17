@@ -79,7 +79,7 @@ export function MasteryMap({ nodes = [] }: { nodes?: MasteryNode[] }) {
           <Link
             href={`/dashboard/projects/${target.projectId}?topic=${target.topicId}`}
             title={topic.summary ? `${topic.title} · ${topic.summary}` : topic.title}
-            className="flex h-full w-full items-center gap-2.5 overflow-hidden rounded-2xl border border-emerald-600/35 bg-card px-3.5 pr-8 shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+            className="flex h-full w-full items-center gap-2.5 overflow-hidden rounded-2xl border border-emerald-600/35 bg-card px-3.5 pr-8 shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
           >
             <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white">
               <Check aria-hidden="true" className="size-3" strokeWidth={2.5} />

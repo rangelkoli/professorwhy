@@ -1,4 +1,5 @@
 import { auth } from "@clerk/nextjs/server";
+import type { Metadata } from "next";
 import { ArrowRight } from "lucide-react";
 import { io } from "next/cache";
 import Link from "next/link";
@@ -22,7 +23,7 @@ function RoadmapSources({ topics }: { topics: Project["topics"] }) {
   if (sources.length === 0) return null;
   return (
     <details className="mt-4 rounded-xl border border-border bg-card px-4 py-3 text-sm">
-      <summary className="cursor-pointer font-medium focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
+      <summary className="cursor-pointer font-medium focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none">
         Sources <span className="text-muted-foreground tabular-nums">· {sources.length}</span>
       </summary>
       <ul className="mt-3 space-y-2">
@@ -32,7 +33,7 @@ function RoadmapSources({ topics }: { topics: Project["topics"] }) {
               href={source.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="font-medium break-words underline-offset-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+              className="font-medium break-words underline-offset-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
             >
               {source.title}
             </a>
@@ -50,17 +51,14 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
   const total = project.topics.length;
   const remaining = project.topics.filter((topic) => topic.status !== "done");
   const done = total - remaining.length;
-  const current =
-    project.topics.find((topic) => topic.status === "current") ??
-    remaining[0] ??
-    project.topics[0];
+  const current = remaining[0] ?? project.topics[0];
   const active = concepts ? project.topics.find((topic) => topic.id === concepts) : undefined;
   const percent = total === 0 ? 0 : Math.round((done / total) * 100);
   const focus = active ?? current;
   const due = dueCount(project.review_due);
   const upcoming = nextDue(project.review_due);
   const tab = (on: boolean) =>
-    `rounded-full px-3 py-1 font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${
+    `rounded-full px-3 py-1 font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none ${
       on
         ? "bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
         : "text-muted-foreground hover:text-foreground"
@@ -102,7 +100,7 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
       </div>
 
       <div className="grid items-start gap-6 @5xl:grid-cols-[minmax(0,1fr)_304px]">
-        <aside className="grid gap-4 @xl:grid-cols-2 @5xl:flex @5xl:flex-col @5xl:sticky @5xl:top-6 @5xl:order-last">
+        <aside className="grid items-start justify-items-stretch gap-4 @xl:grid-cols-[repeat(auto-fit,minmax(220px,1fr))] @5xl:flex @5xl:flex-col @5xl:items-stretch @5xl:sticky @5xl:top-6 @5xl:order-last">
           {active || remaining.length > 0 ? (
             focus && (
               <section
@@ -160,7 +158,11 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
                 {due > 0 ? `${due} ${due === 1 ? "topic" : "topics"} due` : "Nothing due yet"}
               </p>
               <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                {due > 0 ? "Retrieve it before it fades. " : "Next revision: "}
+                {due > 0
+                  ? due === 1
+                    ? "Retrieve it before it fades. "
+                    : "Retrieve them before they fade. "
+                  : "Next revision: "}
                 {due === 0 && <DueLabel due={upcoming} />}
               </p>
               {due > 0 && (
@@ -178,7 +180,7 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
             </section>
           )}
           <section aria-label="Progress" className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
-            <p className="flex items-center justify-between text-sm">
+            <p className="flex items-center justify-between gap-3 text-sm">
               <span className="font-medium">{done} done</span>
               <span className="text-muted-foreground tabular-nums">{remaining.length} left</span>
             </p>
@@ -194,7 +196,7 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
               <p className="mb-3 text-sm text-muted-foreground">
                 Pick a topic to see the ideas its lesson teaches.
               </p>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto pr-1 [scrollbar-width:thin]">
                 {project.topics.map((topic) => {
                   const on = topic.id === active.id;
                   return (
@@ -202,7 +204,7 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
                       key={topic.id}
                       href={`/dashboard/projects/${project.id}?concepts=${topic.id}`}
                       aria-current={on ? "page" : undefined}
-                      className={`rounded-full border px-3 py-1 text-xs transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${
+                      className={`rounded-full border px-3 py-1 text-xs transition-colors focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none ${
                         on
                           ? "border-[#5B3FD0] bg-[#5B3FD0] font-medium text-white"
                           : "border-border text-muted-foreground hover:border-foreground/25 hover:text-foreground"
@@ -219,6 +221,7 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
                   projectId={project.id}
                   topicId={active.id}
                   topicTitle={active.title}
+                  known={active.status === "done"}
                   depth={project.depth}
                 />
               </div>
@@ -233,6 +236,26 @@ function ProjectDashboard({ project, concepts }: { project: Project; concepts: s
       </div>
     </div>
   );
+}
+
+export async function generateMetadata({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ topic?: string | string[]; concepts?: string | string[] }>;
+}): Promise<Metadata> {
+  const [{ id }, { topic }] = await Promise.all([params, searchParams]);
+  const active = typeof topic === "string" ? topic : null;
+  try {
+    const projects = await loadProjects();
+    const project = projects.find((item) => item.id === id);
+    if (!project) return {};
+    const opened = active ? project.topics.find((item) => item.id === active) : undefined;
+    return { title: opened ? `${opened.title} · ${project.title}` : project.title };
+  } catch {
+    return {};
+  }
 }
 
 export default async function ProjectPage({
@@ -256,7 +279,9 @@ export default async function ProjectPage({
   if (active) {
     const opened = project.topics.find((item) => item.id === active);
     if (!opened) notFound();
-    const following = project.topics[project.topics.indexOf(opened) + 1];
+    const index = project.topics.indexOf(opened);
+    const preceding = project.topics[index - 1];
+    const following = project.topics[index + 1];
 
     return (
       <ViewTransition key={opened.id} name="lesson" share="auto" enter="auto" default="none">
@@ -269,7 +294,10 @@ export default async function ProjectPage({
               // A minute of slack covers clock skew between this server and the API's.
               ([topicId, due]) => topicId !== opened.id && isDue(due, undefined, 60_000),
             )}
+            prevHref={preceding && `/dashboard/projects/${project.id}?topic=${preceding.id}`}
             nextHref={following && `/dashboard/projects/${project.id}?topic=${following.id}`}
+            prevTitle={preceding?.title}
+            nextTitle={following?.title}
             topic={{
               title: opened.title,
               objective: opened.body || opened.title,

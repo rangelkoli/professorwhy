@@ -1,3 +1,4 @@
+import { TEACHING_VERSION } from "./canvas.ts";
 import type { CanvasDoc, CanvasElement, CanvasOp, CanvasPhase, CanvasState, CanvasObjective } from "@/lib/canvas";
 import type { Scene } from "@/lib/scene";
 
@@ -11,6 +12,7 @@ export type Sublesson = {
   check: LessonCheck[];
 };
 export type Lesson = {
+  teaching_version?: number;
   objective: string;
   misconception: string;
   parts?: LessonPart[];
@@ -434,7 +436,21 @@ export type ReviewQuestion = {
 
 export type ReviewRecall = { section: number; prompt: string };
 
+export type Preparation = { explanation: string; example: string };
+
+export async function loadPreparation(
+  token: string, projectId: string, topicId: string, section: number, signal: AbortSignal,
+): Promise<Preparation> {
+  const res = await fetch(
+    `${API_URL}/api/projects/${projectId}/lessons/${encodeURIComponent(topicId)}/prepare/${section}`,
+    { method: "POST", headers: auth(token), signal },
+  );
+  if (!res.ok) throw new Error("Could not prepare lesson");
+  return res.json();
+}
+
 export type ReviewTopic = {
+  preparation_section?: number | null;
   topic_id: string;
   title: string;
   state: ReviewState;
@@ -445,6 +461,15 @@ export type ReviewTopic = {
 
 export type ReviewQueue = { topics: ReviewTopic[] };
 
+export class ReviewQueueError extends Error {
+  status: number;
+
+  constructor(status: number) {
+    super(`Could not load the review queue (${status})`);
+    this.status = status;
+  }
+}
+
 export async function loadReviewQueue(
   token: string,
   projectId: string,
@@ -454,7 +479,7 @@ export async function loadReviewQueue(
     headers: auth(token),
     cache: "no-store",
   });
-  if (!res.ok) throw new Error(`Could not load the review queue (${res.status})`);
+  if (!res.ok) throw new ReviewQueueError(res.status);
   return (await res.json()) as ReviewQueue;
 }
 
@@ -616,6 +641,19 @@ export async function loadTutor(
   return ((await res.json()) as { messages: TutorMessage[] }).messages;
 }
 
+export function tutorNeedsRecap(
+  doc: CanvasDoc,
+  history: TutorMessage[],
+  complete: boolean,
+): boolean {
+  return (
+    history.length > 0 &&
+    !complete &&
+    doc.phase !== "done" &&
+    (doc.teaching_version ?? 0) < TEACHING_VERSION
+  );
+}
+
 export async function transcribe(token: string, audio: Blob): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 60_000);
@@ -654,7 +692,7 @@ export async function postCanvasOps(
   projectId: string,
   topicId: string,
   ops: CanvasOp[],
-): Promise<{ version: number; elements: CanvasElement[]; phase: CanvasPhase; objectives: CanvasObjective[] }> {
+): Promise<{ version: number; elements: CanvasElement[]; phase: CanvasPhase; objectives: CanvasObjective[]; teaching_version?: number }> {
   const res = await fetch(
     `${API_URL}/api/projects/${projectId}/topics/${encodeURIComponent(topicId)}/canvas/ops`,
     {
@@ -680,12 +718,13 @@ export async function tutorStream(
     onError: (message: string) => void;
   },
   signal: AbortSignal,
+  recap = false,
 ): Promise<void> {
   try {
     for await (const { event, data } of streamEvents(
       token,
       `/api/projects/${projectId}/topics/${encodeURIComponent(topicId)}/tutor/stream`,
-      { message },
+      recap ? { message, recap: true } : { message },
       signal,
     )) {
       const parsed = JSON.parse(data) as {

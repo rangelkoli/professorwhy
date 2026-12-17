@@ -23,7 +23,7 @@ test("applyCanvasOps adds, updates, removes and clears elements", () => {
 test("moveElement clamps inside the board and moves arrows by both ends", () => {
   const text = { id: "a", kind: "text", x: 10, y: 10, text: "hi" };
   assert.deepEqual(moveElement(text, -50, -50), { x: 0, y: 0 });
-  assert.deepEqual(moveElement(text, 999, 999), { x: 520, y: 360 });
+  assert.deepEqual(moveElement(text, 999, 999), { x: 900, y: 1000 });
   const arrow = { id: "b", kind: "arrow", from: [10, 20], to: [110, 120] };
   assert.deepEqual(moveElement(arrow, 5, -5), { from: [15, 15], to: [115, 115] });
   assert.equal(elementBox(arrow).w, 100);

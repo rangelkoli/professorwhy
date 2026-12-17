@@ -17,7 +17,7 @@ import {
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useId } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import type { Project, Topic } from "@/lib/projects";
 import { DueCount } from "@/components/due-label";
@@ -68,7 +68,7 @@ function TopicMark({ status }: { status: Topic["status"] }) {
 }
 
 export function ProjectSidebar({ projects }: { projects: Project[] }) {
-  const { state, isMobile, setOpen, setOpenMobile, toggleSidebar } = useSidebar();
+  const { state, isMobile, openMobile, setOpen, setOpenMobile, toggleSidebar } = useSidebar();
   const { openUserProfile, signOut } = useClerk();
   const sidebarId = useId();
   const isCollapsed = !isMobile && state === "collapsed";
@@ -80,6 +80,38 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
   const isMastery = pathname === "/dashboard/mastery";
   const isNotes = pathname === "/dashboard/notes";
   const isChat = pathname === "/dashboard/chat";
+  const isNew = pathname === "/dashboard/new";
+  const [mounted, setMounted] = useState(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [expandedReady, setExpandedReady] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+    try {
+      const saved = localStorage.getItem("pw_project_groups");
+      if (saved) setExpanded(JSON.parse(saved));
+    } catch {
+      // Ignore a corrupt saved map.
+    }
+    setExpandedReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!expandedReady) return;
+    try {
+      localStorage.setItem("pw_project_groups", JSON.stringify(expanded));
+    } catch {
+      // Storage may be unavailable; grouping still works for this session.
+    }
+  }, [expanded, expandedReady]);
+
+  const wasMobileOpen = useRef(false);
+  useEffect(() => {
+    if (wasMobileOpen.current && !openMobile) {
+      document.getElementById("sidebar-trigger")?.focus();
+    }
+    wasMobileOpen.current = openMobile;
+  }, [openMobile]);
 
   useEffect(() => {
     setOpenMobile(false);
@@ -110,7 +142,6 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
             <SidebarMenuButton
               onClick={toggleSidebar}
               aria-label={toggleLabel}
-              tooltip={{ children: toggleLabel, hidden: isMobile }}
               className="size-8 shrink-0 p-2"
             >
               {isCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
@@ -125,9 +156,10 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
               variant="outline"
               aria-label="New project"
               tooltip="New project"
+              isActive={isNew}
               className="font-medium"
             >
-              <Link href="/dashboard/new">
+              <Link href="/dashboard/new" aria-current={isNew ? "page" : undefined}>
                 <Plus />
                 <span className="group-data-[collapsible=icon]:hidden">
                   New project
@@ -202,14 +234,24 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                   (topic) => topic.status === "done",
                 ).length;
                 const isCurrentProject = currentProjectId === project.id;
+                const nextTopic = project.topics.find(
+                  (topic) => topic.status !== "done",
+                );
+                const isReview =
+                  pathname === `/dashboard/projects/${project.id}/review`;
+                const defaultOpen =
+                  isCurrentProject || (projectIndex === 0 && !currentProjectId);
+                const isOpen = expandedReady
+                  ? (expanded[project.id] ?? defaultOpen)
+                  : defaultOpen;
 
                 return (
                   <Collapsible
-                    key={`${project.id}-${isCurrentProject}`}
+                    key={project.id}
                     asChild
-                    defaultOpen={
-                      isCurrentProject ||
-                      (projectIndex === 0 && !currentProjectId)
+                    open={isOpen}
+                    onOpenChange={(next) =>
+                      setExpanded((prev) => ({ ...prev, [project.id]: next }))
                     }
                     className="group/project"
                   >
@@ -227,6 +269,13 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                           href={`/dashboard/projects/${project.id}`}
                           title={project.title}
                           aria-label={`Open ${project.title} dashboard`}
+                          aria-current={
+                            isCurrentProject &&
+                            !searchParams.get("topic") &&
+                            !isReview
+                              ? "page"
+                              : undefined
+                          }
                           onClick={(event) => {
                             if (isCollapsed) {
                               event.preventDefault();
@@ -266,7 +315,7 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                               <SidebarMenuSubButton
                                 asChild
                                 isActive={
-                                  currentProjectId === project.id &&
+                                  pathname === `/dashboard/projects/${project.id}` &&
                                   searchParams.get("topic") === topic.id
                                 }
                                 className="w-full pr-2"
@@ -275,8 +324,22 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                                   href={`/dashboard/projects/${project.id}?topic=${topic.id}`}
                                   title={topic.title}
                                   aria-label={`Open ${topic.title} on the whiteboard`}
+                                  aria-current={
+                                    pathname === `/dashboard/projects/${project.id}` &&
+                                    searchParams.get("topic") === topic.id
+                                      ? "page"
+                                      : undefined
+                                  }
                                 >
-                                  <TopicMark status={topic.status} />
+                                  <TopicMark
+                                    status={
+                                      topic.status === "done"
+                                        ? "done"
+                                        : topic.id === nextTopic?.id
+                                          ? "current"
+                                          : "todo"
+                                    }
+                                  />
                                   <span className="min-w-0 flex-1 truncate">
                                     {topic.title}
                                   </span>
@@ -288,8 +351,15 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                             </SidebarMenuSubItem>
                           ))}
                           <SidebarMenuSubItem>
-                            <SidebarMenuSubButton asChild className="w-full">
-                              <Link href={`/dashboard/projects/${project.id}/review`}>
+                            <SidebarMenuSubButton asChild isActive={isReview} className="w-full">
+                              <Link
+                                href={`/dashboard/projects/${project.id}/review${
+                                  currentProjectId === project.id && searchParams.get("topic")
+                                    ? `?topic=${encodeURIComponent(searchParams.get("topic") ?? "")}`
+                                    : ""
+                                }`}
+                                aria-current={isReview ? "page" : undefined}
+                              >
                                 <ListChecks className="!text-sidebar-foreground/55" />
                                 <span className="min-w-0 flex-1 truncate">Review quiz</span>
                                 <DueCount
@@ -337,7 +407,11 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                 aria-label="Open account settings"
                 className="flex h-8 min-w-0 flex-1 items-center gap-1 rounded-md px-1 text-left hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
               >
-                <UserAvatar appearance={{ elements: { avatarBox: "size-6!" } }} />
+                {mounted ? (
+                  <UserAvatar appearance={{ elements: { avatarBox: "size-6!" } }} />
+                ) : (
+                  <span aria-hidden="true" className="size-6 shrink-0 rounded-full bg-muted" />
+                )}
                 <span className="truncate text-sm text-sidebar-foreground/70 group-data-[collapsible=icon]:hidden">
                   Account
                 </span>

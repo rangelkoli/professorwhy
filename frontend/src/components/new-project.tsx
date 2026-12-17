@@ -32,7 +32,7 @@ const CONFIDENCE: [value: Confidence, label: string][] = [
   [95, "Certain"],
 ];
 
-const RING = "outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
+const RING = "outline-none focus-visible:ring-3 focus-visible:ring-ring";
 const CHIP = `rounded-full border border-border px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground ${RING}`;
 const TEXT_BUTTON = `rounded-full text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline ${RING}`;
 const ICON_BUTTON = `flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted-foreground ${RING}`;
@@ -119,7 +119,7 @@ function Prose({ text, focusable = true }: { text: string; focusable?: boolean }
         <code
           key={i}
           tabIndex={focusable ? 0 : undefined}
-          className="my-3 block overflow-x-auto rounded-xl bg-muted px-4 py-3 font-mono text-sm font-normal leading-6 tracking-normal text-foreground whitespace-pre outline-none focus-visible:ring-3 focus-visible:ring-ring/50 first:mt-0 last:mb-0"
+          className="my-3 block overflow-x-auto rounded-xl bg-muted px-4 py-3 font-mono text-sm font-normal leading-6 tracking-normal text-foreground whitespace-pre outline-none focus-visible:ring-3 focus-visible:ring-ring first:mt-0 last:mb-0"
         >
           {run[0].text}
         </code>
@@ -455,7 +455,7 @@ function Question({
         {next.options.map((option, index) => (
           <label
             key={index}
-            className="relative flex cursor-pointer items-start gap-3 rounded-2xl border border-border bg-card px-3 py-2.5 text-sm transition-colors hover:border-foreground/25 has-checked:border-foreground/40 has-checked:bg-muted/40 has-focus-visible:ring-3 has-focus-visible:ring-ring/50"
+            className="relative flex cursor-pointer items-start gap-3 rounded-2xl border border-border bg-card px-3 py-2.5 text-sm transition-colors hover:border-foreground/25 has-checked:border-foreground/40 has-checked:bg-muted/40 has-focus-visible:ring-3 has-focus-visible:ring-ring"
           >
             <input
               type="radio"
@@ -509,7 +509,7 @@ function Question({
               {CONFIDENCE.map(([value, label]) => (
                 <label
                   key={value}
-                  className="relative cursor-pointer rounded-full border border-border px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground has-checked:border-primary has-checked:bg-primary has-checked:text-primary-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring/50"
+                  className="relative cursor-pointer rounded-full border border-border px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground has-checked:border-primary has-checked:bg-primary has-checked:text-primary-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring"
                 >
                   <input
                     type="radio"
@@ -959,7 +959,7 @@ function Review({
                           target="_blank"
                           rel="noopener noreferrer"
                           title={source.title}
-                          className="inline-flex max-w-full items-center gap-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                          className="inline-flex max-w-full items-center gap-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
                         >
                           <ExternalLink aria-hidden="true" className="size-3 shrink-0" />
                           <span className="truncate">{host(source.url)}</span>

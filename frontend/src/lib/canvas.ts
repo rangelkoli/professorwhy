@@ -44,6 +44,7 @@ export type CanvasDoc = {
   elements: CanvasElement[];
   phase: CanvasPhase;
   objectives: CanvasObjective[];
+  teaching_version?: number;
 };
 
 export type CanvasState = {
@@ -53,8 +54,9 @@ export type CanvasState = {
   complete?: boolean;
 };
 
-export const BOARD_W = 520;
-export const BOARD_H = 360;
+export const BOARD_W = 900;
+export const BOARD_H = 1000;
+export const TEACHING_VERSION = 1;
 
 export const emptyCanvas = (): CanvasDoc => ({
   version: 0,

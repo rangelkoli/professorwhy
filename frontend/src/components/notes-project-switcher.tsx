@@ -16,8 +16,8 @@ export function NotesProjectSwitcher({ projects, selectedId }: { projects: Proje
               <Link
                 ref={on ? (link) => link?.scrollIntoView({ block: "nearest", inline: "nearest" }) : undefined}
                 href={`/dashboard/notes?project=${item.id}`}
-                aria-current={on ? "page" : undefined}
-                className={`flex min-h-8 max-w-56 items-center gap-1.5 rounded-full py-1.5 pr-3 pl-2 sm:min-h-0 sm:py-1 font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${
+                aria-current={on ? "true" : undefined}
+                className={`flex min-h-8 max-w-56 items-center gap-1.5 rounded-full py-1.5 pr-3 pl-2 sm:min-h-0 sm:py-1 font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none ${
                   on
                     ? "bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
                     : "text-muted-foreground hover:text-foreground"

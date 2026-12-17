@@ -8,6 +8,7 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
+  useNodesInitialized,
   useNodesState,
   useReactFlow,
   type Edge,
@@ -18,7 +19,7 @@ import {
 import "@xyflow/react/style.css";
 import { Check, Network } from "lucide-react";
 import Link from "next/link";
-import { memo, useEffect, useRef } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 import { layered, place, roadmapGraph } from "@/lib/graph";
 import type { Project, Topic, TopicStatus } from "@/lib/projects";
@@ -60,7 +61,7 @@ const STATUS_CLASS: Record<TopicStatus, string> = {
 const STATUS_LABEL: Record<TopicStatus, string> = {
   done: "Done",
   current: "Up next",
-  todo: "Later",
+  todo: "Not started",
 };
 
 function TopicNode({
@@ -108,7 +109,7 @@ function TopicNode({
       <Link
         href={`/dashboard/projects/${projectId}?topic=${topic.id}`}
         aria-current={status === "current" ? "step" : undefined}
-        className="flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-l-2xl pl-3.5 pr-2 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        className="flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-l-2xl pl-3.5 pr-2 focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
       >
         {step !== undefined && (
           <span aria-hidden="true" className="text-xs text-muted-foreground tabular-nums">
@@ -131,7 +132,7 @@ function TopicNode({
         href={`/dashboard/projects/${projectId}?concepts=${topic.id}`}
         aria-label={`Concept map for ${topic.title}`}
         title="Concept map"
-        className="mr-2 flex size-8 shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        className="mr-2 flex size-8 shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
       >
         <Network aria-hidden="true" className="size-4" />
       </Link>
@@ -209,31 +210,26 @@ const edgeTypes = { roadmap: RoadmapEdge };
 function RoadmapCanvas({
   nodes: initialNodes,
   edges,
-  focusId,
 }: {
   nodes: TopicFlowNode[];
   edges: RoadmapFlowEdge[];
-  focusId?: string;
 }) {
   const [nodes, , onNodesChange] = useNodesState(initialNodes);
   const flow = useReactFlow();
   const container = useRef<HTMLDivElement>(null);
+  const initialized = useNodesInitialized();
+  const fitted = useRef(false);
+  const fitOptions = {
+    padding: { top: 48, right: 56, bottom: 24, left: 24 },
+    maxZoom: 0.85,
+  };
   useEffect(() => {
-    const element = container.current;
-    const focus = initialNodes.find((node) => node.id === focusId) ?? initialNodes[0];
-    if (!element || !focus) return;
-    const scale = 0.85;
-    void flow.setViewport(
-      {
-        x: element.clientWidth / 2 - (focus.position.x + NODE.w / 2) * scale,
-        y: 24 - focus.position.y * scale,
-        zoom: scale,
-      },
-      { duration: 0 },
-    );
+    if (!initialized || fitted.current) return;
+    fitted.current = true;
+    void flow.fitView({ ...fitOptions, duration: 0 });
     // ponytail: initial framing only; resize keeps the user's pan and zoom.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [initialized, flow]);
   return (
     <div ref={container} className="h-[70dvh] max-h-[760px] min-h-96 w-full overflow-hidden rounded-xl border border-border">
       <ReactFlow
@@ -244,7 +240,7 @@ function RoadmapCanvas({
         edgeTypes={edgeTypes}
         minZoom={0.2}
         maxZoom={1.5}
-        fitViewOptions={{ padding: 0.15 }}
+        fitViewOptions={fitOptions}
         preventScrolling={false}
         zoomOnScroll={false}
         zoomOnPinch
@@ -256,21 +252,30 @@ function RoadmapCanvas({
         elementsSelectable={false}
       >
         <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--color-border)" />
-        <Controls showInteractive={false} position="top-right" />
+        <Controls showInteractive={false} position="top-right" fitViewOptions={fitOptions} />
       </ReactFlow>
     </div>
   );
 }
 
 export function RoadmapMap({ project }: { project: Project }) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    const element = rootRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => setWidth(element.clientWidth));
+    observer.observe(element);
+    setWidth(element.clientWidth);
+    return () => observer.disconnect();
+  }, []);
+  const narrow = width > 0 && width < 640;
   const { ids, edges } = roadmapGraph(project.topics);
   const layout = layered(ids, edges);
-  const placed = place(layout, NODE);
+  const placed = place(layout, NODE, 4);
   const byId = new Map(project.topics.map((topic) => [topic.id, topic]));
   const position = new Map(project.topics.map((topic, index) => [topic.id, index + 1]));
-  const current =
-    project.topics.find((topic) => topic.status === "current") ??
-    project.topics.find((topic) => topic.status !== "done");
+  const current = project.topics.find((topic) => topic.status !== "done");
   const statusOf = (id: string): TopicStatus => {
     const topic = byId.get(id);
     if (!topic) return "todo";
@@ -289,11 +294,10 @@ export function RoadmapMap({ project }: { project: Project }) {
     return to - from !== 1;
   });
 
-  if (!skips && [...layout.values()].every((pos) => pos.slot === 0)) {
-    const ordered = project.topics
-      .filter((topic) => layout.has(topic.id))
-      .sort((a, b) => layout.get(a.id)!.layer - layout.get(b.id)!.layer);
+  if (narrow || project.topics.length > 20 || (!skips && [...layout.values()].every((pos) => pos.slot === 0))) {
+    const ordered = project.topics.filter((topic) => layout.has(topic.id));
     return (
+      <div ref={rootRef}>
       <ol className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-x-4 gap-y-6 pt-6">
         {ordered.map((topic, index) => (
           <li key={topic.id} className="h-16">
@@ -307,6 +311,7 @@ export function RoadmapMap({ project }: { project: Project }) {
           </li>
         ))}
       </ol>
+      </div>
     );
   }
 
@@ -346,8 +351,10 @@ export function RoadmapMap({ project }: { project: Project }) {
   const signature = project.topics.map((topic) => `${topic.id}:${topic.status}`).join(",");
 
   return (
-    <ReactFlowProvider key={signature}>
-      <RoadmapCanvas nodes={nodes} edges={canvasEdges} focusId={current?.id} />
-    </ReactFlowProvider>
+    <div ref={rootRef}>
+      <ReactFlowProvider key={signature}>
+        <RoadmapCanvas nodes={nodes} edges={canvasEdges} />
+      </ReactFlowProvider>
+    </div>
   );
 }

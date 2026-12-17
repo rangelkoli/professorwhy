@@ -142,10 +142,10 @@ test("a back edge leaves and enters through the gap above its row on a side lane
   const route = edgeRoute(a, b, [a, b]);
   assert.equal(route.side, true);
   assert.equal(route.path, "M 50 100 C 50 84 124 84 124 68 L 124 68 C 124 84 50 84 50 100");
-  assert.deepEqual(route.label, { x: 130, y: 80, anchor: "start" });
+  assert.deepEqual(route.label, { x: 128, y: 80, anchor: "start" });
   const next = edgeRoute(a, b, [a, b], 1);
-  assert.equal(next.path.includes("138"), true);
-  assert.deepEqual(next.label, { x: 144, y: 92, anchor: "start" });
+  assert.equal(next.path.includes("127"), true);
+  assert.deepEqual(next.label, { x: 131, y: 92, anchor: "start" });
 });
 
 test("an edge that skips a layer routes around the side of the nodes between", () => {
@@ -155,7 +155,7 @@ test("an edge that skips a layer routes around the side of the nodes between", (
   const route = edgeRoute(top, bottom, [top, middle, bottom]);
   assert.equal(route.side, true);
   assert.equal(route.path, "M 50 40 C 50 64 124 64 124 88 L 124 92 C 124 116 50 116 50 140");
-  assert.deepEqual(route.label, { x: 130, y: 90, anchor: "start" });
+  assert.deepEqual(route.label, { x: 128, y: 90, anchor: "start" });
   const direct = edgeRoute(top, middle, [top, middle, bottom]);
   assert.equal(direct.side, false);
   assert.equal(direct.path, "M 50 40 C 50 55 50 55 50 70");

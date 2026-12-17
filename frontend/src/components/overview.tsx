@@ -87,7 +87,7 @@ export function Overview({ projects }: { projects: Project[] }) {
           </p>
         </div>
 
-        <div className="inline-flex items-center gap-2 self-start rounded-full border border-border bg-card px-3 py-1.5 text-xs text-muted-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+        <div className="inline-flex items-center gap-2 self-start rounded-full border border-border bg-card px-3 py-1.5 text-xs whitespace-nowrap text-muted-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
           <ProgressRing percent={percent} />
           <span className="font-medium text-foreground tabular-nums">
             {percent}% complete
@@ -165,13 +165,12 @@ export function Overview({ projects }: { projects: Project[] }) {
           </Link>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
           {ordered.map((project) => {
             const total = project.topics.length;
             const done = project.topics.filter((topic) => topic.status === "done").length;
             const remaining = project.topics.filter((topic) => topic.status !== "done");
-            const explicitCurrent = project.topics.find((topic) => topic.status === "current");
-            const next = explicitCurrent ?? remaining[0] ?? null;
+            const next = remaining[0] ?? null;
             const isActive = done > 0 && remaining.length > 0;
             const isComplete = total > 0 && remaining.length === 0;
             const due = dueCount(project.review_due);
@@ -198,9 +197,10 @@ export function Overview({ projects }: { projects: Project[] }) {
                 className="flex flex-col rounded-2xl border border-border bg-card p-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)] transition-[border-color,box-shadow] hover:border-foreground/20 hover:shadow-[0_4px_14px_rgba(0,0,0,0.05)]"
               >
                 <div className="flex items-center justify-between gap-2">
+                  <h3 className="min-w-0 flex-1">
                   <Link
                     href={`/dashboard/projects/${project.id}`}
-                    className="group flex min-w-0 flex-1 items-center gap-2"
+                    className="group flex min-w-0 items-center gap-2"
                   >
                     {isActive && (
                       <span
@@ -214,16 +214,20 @@ export function Overview({ projects }: { projects: Project[] }) {
                         className="size-2 shrink-0 rounded-full bg-emerald-600"
                       />
                     )}
-                    <span className="truncate text-[15px] font-semibold tracking-tight transition-colors group-hover:text-[#5B3FD0]">
+                    <span
+                      title={project.title}
+                      className="line-clamp-2 text-[15px] font-semibold tracking-tight transition-colors group-hover:text-[#5B3FD0]"
+                    >
                       {project.title}
                     </span>
                   </Link>
+                  </h3>
                   <span className="flex shrink-0 items-center gap-1.5">
                     {due > 0 && (
                       <Link
                         href={reviewHref}
                         aria-label={`Review ${due} due ${due === 1 ? "topic" : "topics"} in ${project.title}`}
-                        className="rounded-full bg-[#5B3FD0]/10 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-[#5B3FD0] transition-colors hover:bg-[#5B3FD0]/20 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                        className="rounded-full bg-[#5B3FD0]/10 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-[#5B3FD0] transition-colors hover:bg-[#5B3FD0]/20 focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
                       >
                         {due} due
                       </Link>

@@ -1,6 +1,8 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
+import { ArrowLeft } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { ReviewSession } from "@/components/review-session";
@@ -13,14 +15,20 @@ export function LessonStage({
   topicId,
   topic,
   reviewDue,
+  prevHref,
   nextHref,
+  prevTitle,
+  nextTitle,
 }: {
   projectId: string;
   topicId: string;
   topic: LessonTopic;
   /** Whether a topic other than this one is due, so the review queue is worth a fetch. */
   reviewDue: boolean;
+  prevHref?: string;
   nextHref?: string;
+  prevTitle?: string;
+  nextTitle?: string;
 }) {
   const { getToken } = useAuth();
   // Latched at mount: a refresh mid-lesson must not swap the lesson for a warm-up.
@@ -72,19 +80,39 @@ export function LessonStage({
   }
   if (!warmupDone && warmup && warmup !== "checking") {
     return (
-      <ReviewSession
-        projectId={projectId}
-        topics={[warmup]}
-        onDone={() => setWarmupDone(true)}
-        doneLabel="Start lesson"
-        skipLabel="Skip warm-up"
-        heading="Quick recall before today's lesson"
-        intro="A topic you finished is due. Not a gate."
-      />
+      <div className="flex h-full min-h-0 flex-col overflow-hidden">
+        <div className="mx-auto w-full max-w-2xl px-4 pt-6">
+          <Link
+            href={`/dashboard/projects/${projectId}`}
+            className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+          >
+            <ArrowLeft className="size-4" aria-hidden />
+            Back to project
+          </Link>
+        </div>
+        <ReviewSession
+          projectId={projectId}
+          topics={[warmup]}
+          onDone={() => setWarmupDone(true)}
+          doneLabel="Start lesson"
+          skipLabel="Skip warm-up"
+          heading="Quick recall before today's lesson"
+          intro="A topic you finished is due. Not a gate."
+          showCount={false}
+        />
+      </div>
     );
   }
 
   return (
-    <TutorBoard projectId={projectId} topicId={topicId} topic={topic} nextHref={nextHref} />
+    <TutorBoard
+      projectId={projectId}
+      topicId={topicId}
+      topic={topic}
+      prevHref={prevHref}
+      nextHref={nextHref}
+      prevTitle={prevTitle}
+      nextTitle={nextTitle}
+    />
   );
 }

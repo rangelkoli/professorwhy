@@ -75,6 +75,7 @@ export function layered(ids: string[], edges: { from: string; to: string }[]): M
 export function place(
   layout: Map<string, Position>,
   size: { w: number; h: number; gapX: number; gapY: number },
+  maxCols = Infinity,
 ): { nodes: { id: string; x: number; y: number }[]; width: number; height: number } {
   const { w, h, gapX, gapY } = size;
   let layerCount = 0;
@@ -83,16 +84,23 @@ export function place(
   for (const [id, { layer, slot }] of layout) layers[layer].push({ id, slot });
   for (const group of layers) group.sort((a, b) => a.slot - b.slot);
 
-  const rowWidth = (count: number) => count * w + Math.max(0, count - 1) * gapX;
-  const width = layers.reduce((max, group) => Math.max(max, rowWidth(group.length)), 0);
-  const nodes: { id: string; x: number; y: number }[] = [];
-  layers.forEach((group, layer) => {
-    const x0 = (width - rowWidth(group.length)) / 2;
-    for (const { id, slot } of group) {
-      nodes.push({ id, x: x0 + slot * (w + gapX), y: layer * (h + gapY) });
+  const rows: { id: string; slot: number }[][] = [];
+  for (const group of layers) {
+    for (let index = 0; index < group.length; index += maxCols) {
+      rows.push(group.slice(index, index + maxCols));
     }
+  }
+
+  const rowWidth = (count: number) => count * w + Math.max(0, count - 1) * gapX;
+  const width = rows.reduce((max, group) => Math.max(max, rowWidth(group.length)), 0);
+  const nodes: { id: string; x: number; y: number }[] = [];
+  rows.forEach((group, row) => {
+    const x0 = (width - rowWidth(group.length)) / 2;
+    group.forEach(({ id }, slot) => {
+      nodes.push({ id, x: x0 + slot * (w + gapX), y: row * (h + gapY) });
+    });
   });
-  const height = layerCount * h + Math.max(0, layerCount - 1) * gapY;
+  const height = rows.length * h + Math.max(0, rows.length - 1) * gapY;
   return { nodes, width, height };
 }
 
@@ -114,7 +122,7 @@ export function roadmapGraph(topics: { id: string; requires?: string[] }[]): {
 type Rect = { x: number; y: number; w: number; h: number };
 
 export function edgeRoute(a: Rect, b: Rect, all: Rect[], lane = 0) {
-  const right = Math.max(...all.map((node) => node.x + node.w)) + 24 + lane * 14;
+  const right = Math.max(...all.map((node) => node.x + node.w)) + 24 + lane * 3;
   if (b.y <= a.y) {
     const x1 = a.x + a.w / 2;
     const x2 = b.x + b.w / 2;
@@ -123,7 +131,7 @@ export function edgeRoute(a: Rect, b: Rect, all: Rect[], lane = 0) {
     const entry = top2 - 16;
     return {
       path: `M ${x1} ${a.y} C ${x1} ${top1} ${right} ${top1} ${right} ${top1 - 16} L ${right} ${entry} C ${right} ${top2} ${x2} ${top2} ${x2} ${b.y}`,
-      label: { x: right + 6, y: (a.y + b.y) / 2 - 20 + lane * 12, anchor: "start" as const },
+      label: { x: right + 4, y: (a.y + b.y) / 2 - 20 + lane * 12, anchor: "start" as const },
       side: true,
     };
   }
@@ -140,7 +148,7 @@ export function edgeRoute(a: Rect, b: Rect, all: Rect[], lane = 0) {
     const up = y2 - 24;
     return {
       path: `M ${x1} ${y1} C ${x1} ${down} ${right} ${down} ${right} ${down + 24} L ${right} ${up - 24} C ${right} ${up} ${x2} ${up} ${x2} ${y2}`,
-      label: { x: right + 6, y: (y1 + y2) / 2 + lane * 12, anchor: "start" as const },
+      label: { x: right + 4, y: (y1 + y2) / 2 + lane * 12, anchor: "start" as const },
       side: true,
     };
   }

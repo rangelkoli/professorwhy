@@ -96,8 +96,10 @@ export function ChatComposer({
   listenCycle,
   onFinishListening,
   onInterrupt,
+  draft,
 }: {
   onSubmit: (content: string, attachments: Attachment[]) => Promise<boolean>;
+  draft?: { text: string; seq: number } | null;
   busy?: boolean;
   disabled?: boolean;
   placeholder?: string;
@@ -116,6 +118,7 @@ export function ChatComposer({
   onInterrupt?: () => void;
 }) {
   const [input, setInput] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [files, setFiles] = useState<Attachment[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -152,6 +155,12 @@ export function ChatComposer({
     () => onVoiceLevel((level) => form.current?.style.setProperty("--vc-level", level.toFixed(3))),
     [],
   );
+
+  useEffect(() => {
+    if (!draft) return;
+    setInput(draft.text);
+    textareaRef.current?.focus();
+  }, [draft?.seq]);
 
   useEffect(() => {
     if (mode !== "speaking" || !onInterrupt) return;
@@ -284,6 +293,7 @@ export function ChatComposer({
         )}
         {!replyHidden && (
           <textarea
+            ref={textareaRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
@@ -297,7 +307,7 @@ export function ChatComposer({
             placeholder={mode === "listening" ? "Listening…" : placeholder}
             aria-label="Message"
             disabled={disabled}
-            className="field-sizing-content max-h-[30dvh] min-h-12 w-full resize-none bg-transparent px-2.5 pt-2 pb-1.5 font-marker text-base leading-6 caret-[#5b3fd0] outline-none [scrollbar-width:thin] placeholder:text-muted-foreground/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5b3fd0] disabled:opacity-50 md:max-h-48 dark:caret-[#a897ff] dark:focus-visible:outline-[#a897ff]"
+            className="field-sizing-content max-h-[30dvh] min-h-12 w-full resize-none bg-transparent px-2.5 pt-2 pb-1.5 font-marker text-base leading-6 caret-[#5b3fd0] outline-none [scrollbar-width:thin] placeholder:text-muted-foreground/85 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[#5b3fd0] disabled:opacity-50 md:max-h-48 dark:caret-[#a897ff] dark:focus-visible:outline-[#a897ff]"
           />
         )}
         <div className="voice-toolbar">

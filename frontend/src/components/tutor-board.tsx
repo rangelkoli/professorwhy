@@ -1,7 +1,7 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -22,6 +22,7 @@ import {
   loadTutor,
   postCanvasOps,
   transcribe,
+  tutorNeedsRecap,
   tutorStream,
   type LessonTopic,
 } from "@/lib/lessons";
@@ -65,12 +66,18 @@ export function TutorBoard({
   projectId,
   topicId,
   topic,
+  prevHref,
   nextHref,
+  prevTitle,
+  nextTitle,
 }: {
   projectId: string;
   topicId: string;
   topic: LessonTopic;
+  prevHref?: string;
   nextHref?: string;
+  prevTitle?: string;
+  nextTitle?: string;
 }) {
   const { getToken } = useAuth();
   const router = useRouter();
@@ -80,6 +87,8 @@ export function TutorBoard({
   const logRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
   const [busy, setBusy] = useState(false);
+  const [recapLoading, setRecapLoading] = useState(false);
+  const [recapFailed, setRecapFailed] = useState(false);
   const knownRef = useRef(topic.known);
   const [done, setDone] = useState(topic.known);
   const [voice, setVoice] = useState(false);
@@ -264,9 +273,11 @@ export function TutorBoard({
   }, [enqueueSpeech]);
 
   const runStream = useCallback(
-    async (token: string, message: string) => {
+    async (token: string, message: string, recap = false) => {
       setBusy(true);
       setError(null);
+      setRecapFailed(false);
+      if (recap) setRecapLoading(true);
       pinnedRef.current = true;
       setTurns((prev) => [
         ...prev,
@@ -342,12 +353,24 @@ export function TutorBoard({
           },
         },
         controller.signal,
+        recap,
       );
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) {
+        if (recap) {
+          setRecapLoading(false);
+          setTurns((prev) => (prev.at(-1)?.role === "assistant" ? prev.slice(0, -1) : prev));
+        }
+        return;
+      }
       streamAbortRef.current = null;
       setBusy(false);
+      if (recap) setRecapLoading(false);
       if (failed) {
         setError(errorText ?? "Could not generate a reply");
+        if (recap) {
+          setRecapFailed(true);
+          setTurns((prev) => (prev.at(-1)?.role === "assistant" ? prev.slice(0, -1) : prev));
+        }
         streamDoneRef.current = true;
         if (voiceRef.current) playNextSpeechRef.current();
         return;
@@ -374,6 +397,8 @@ export function TutorBoard({
     setDoc(null);
     setTurns([]);
     setBusy(false);
+    setRecapLoading(false);
+    setRecapFailed(false);
     setDone(knownRef.current);
     completeRef.current = knownRef.current;
     setError(null);
@@ -392,6 +417,8 @@ export function TutorBoard({
         setTurns(history);
         if (history.length === 0) {
           void runStream(token, "");
+        } else if (tutorNeedsRecap(loaded, history, topic.known)) {
+          void runStream(token, "", true);
         }
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -609,6 +636,12 @@ export function TutorBoard({
   }
 
   useEffect(() => {
+    const onPop = () => router.refresh();
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [router]);
+
+  useEffect(() => {
     startListenRef.current = startListening;
     sendRef.current = send;
     playNextSpeechRef.current = playNextSpeech;
@@ -629,10 +662,12 @@ export function TutorBoard({
         const saved = await postCanvasOps(token, projectId, topicId, ops);
         if (saved.version < docRef.current.version) return;
         setDocState({
+          ...docRef.current,
           version: saved.version,
           elements: saved.elements,
           phase: saved.phase,
           objectives: saved.objectives,
+          teaching_version: saved.teaching_version ?? docRef.current.teaching_version,
         });
       } catch (err) {
         setError(errorMessage(err));
@@ -647,11 +682,19 @@ export function TutorBoard({
     [applyUserOps],
   );
 
-  const shown = turns
-    .filter((turn, index) => turn.content || (busy && index === turns.length - 1))
-    .slice(-2);
+  const visible = turns.filter(
+    (turn, index) => turn.content || (busy && index === turns.length - 1),
+  );
+  const tail = visible.slice(-2);
+  const shown =
+    tail.length === 2 && tail[0].role === "assistant" && tail[1].role === "assistant"
+      ? tail.slice(1)
+      : recapFailed && tail.at(-1)?.role === "assistant"
+        ? tail.slice(0, -1)
+        : tail;
   const turnOffset = turns.length - shown.length;
   const objectives = doc?.objectives ?? [];
+  const loadingText = recapLoading ? "Reviewing where we left off…" : "Thinking…";
 
   useEffect(() => {
     const el = logRef.current;
@@ -659,7 +702,8 @@ export function TutorBoard({
   }, [turns, busy]);
 
   return (
-    <div data-tutor-stage className="relative h-full min-h-0 w-full">
+    <div data-tutor-stage id="tutor-board" className="relative h-full min-h-0 w-full">
+      <h1 className="sr-only">{topic.title}</h1>
       <div className="absolute inset-0">
         {doc && (
           <LiveBoard
@@ -667,6 +711,30 @@ export function TutorBoard({
             onOps={handleUserOps}
             follow={follow}
             bottomInset={dockHeight}
+            nav={
+              <nav aria-label="Lesson topics" className="flex items-center gap-1">
+                {prevHref && (
+                  <Link
+                    href={prevHref}
+                    aria-label={prevTitle ? `Previous topic: ${prevTitle}` : "Previous topic"}
+                    title={prevTitle ? `Previous topic: ${prevTitle}` : "Previous topic"}
+                    className="board-player-button"
+                  >
+                    <ChevronLeft size={14} aria-hidden="true" />
+                  </Link>
+                )}
+                {nextHref && (
+                  <Link
+                    href={nextHref}
+                    aria-label={nextTitle ? `Next topic: ${nextTitle}` : "Next topic"}
+                    title={nextTitle ? `Next topic: ${nextTitle}` : "Next topic"}
+                    className="board-player-button"
+                  >
+                    <ChevronRight size={14} aria-hidden="true" />
+                  </Link>
+                )}
+              </nav>
+            }
           />
         )}
       </div>
@@ -680,12 +748,29 @@ export function TutorBoard({
             <Alert variant="destructive">
               <AlertTitle>{error}</AlertTitle>
               <AlertAction>
-                {micSupported && !voice ? (
+                {recapFailed ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => setReload((value) => value + 1)}
+                  >
+                    Retry
+                  </Button>
+                ) : micSupported && !voice ? (
                   <Button type="button" size="xs" variant="outline" onClick={toggleMic}>
                     Try voice
                   </Button>
                 ) : (
-                  <Button type="button" size="xs" variant="outline" onClick={() => setError(null)}>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      setError(null);
+                      setRecapFailed(false);
+                    }}
+                  >
                     Dismiss
                   </Button>
                 )}
@@ -712,7 +797,7 @@ export function TutorBoard({
             className={`flex min-h-0 flex-col rounded-3xl shadow-[0_4px_20px_rgba(0,0,0,0.05)] ${shown.length > 0 || done ? "[&_form]:rounded-t-none" : ""} [&_form]:shadow-none`}
           >
             {(shown.length > 0 || done) && (
-              <div className="min-h-0 rounded-t-3xl border border-b-0 border-border bg-card">
+              <div className="flex min-h-[4.5rem] flex-1 flex-col rounded-t-3xl border border-b-0 border-border bg-card">
                 {done && (
                   <div
                     role="status"
@@ -741,7 +826,7 @@ export function TutorBoard({
                       pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
                     }}
                     aria-busy={busy}
-                    className="flex max-h-[min(15rem,28dvh)] flex-col gap-2.5 overflow-y-auto overscroll-contain px-4 py-3 font-marker text-sm [scrollbar-width:thin]"
+                    className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain px-4 py-3 font-marker text-sm [scrollbar-width:thin]"
                   >
                   {shown.map((turn, index) =>
                     turn.role === "user" ? (
@@ -766,7 +851,7 @@ export function TutorBoard({
                               </div>
                             ))
                           ) : (
-                            <p className="text-muted-foreground">Thinking…</p>
+                            <p className="text-muted-foreground">{loadingText}</p>
                           )
                         ) : turn.content ? (
                           <ChatMarkdown
@@ -774,7 +859,7 @@ export function TutorBoard({
                             streaming={busy && index === shown.length - 1}
                           />
                         ) : (
-                          <p className="text-muted-foreground">Thinking…</p>
+                          <p className="text-muted-foreground">{loadingText}</p>
                         )}
                       </div>
                     ),

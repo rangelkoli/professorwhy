@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Target } from "lucide-react";
+import { Check, Circle, Target } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
 import type { CanvasObjective } from "@/lib/canvas";
@@ -26,7 +26,7 @@ export function ObjectivesPopover({ objectives }: { objectives: CanvasObjective[
     >
       <button
         type="button"
-        aria-label={`Concepts ${mastered} of ${objectives.length} mastered`}
+        aria-label={`Objectives: ${mastered} of ${objectives.length} mastered`}
         aria-expanded={open}
         aria-controls={panelId}
         // A tap focuses the button before it clicks, so toggle from the state at press, not the state focus just set.
@@ -43,7 +43,7 @@ export function ObjectivesPopover({ objectives }: { objectives: CanvasObjective[
       {open && (
         // Padding, not margin, fills the gap so the pointer can cross from the button into the card.
         <div id={panelId} className="absolute bottom-full left-0 z-30 pb-2">
-          <div className="max-h-64 w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-border bg-card p-3 shadow-lg">
+          <div className="max-h-80 w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-border bg-card p-3 shadow-lg">
             <p className="px-1 pb-2 text-xs font-medium text-muted-foreground">Concepts to master</p>
             <ul role="list" className="flex flex-col gap-1.5">
               {objectives.map((item) => (
@@ -56,7 +56,11 @@ export function ObjectivesPopover({ objectives }: { objectives: CanvasObjective[
                   }`}
                 >
                   <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-[#5B3FD0]">
-                    {item.mastered && <Check aria-hidden="true" className="size-4" />}
+                    {item.mastered ? (
+                      <Check aria-hidden="true" className="size-4" />
+                    ) : (
+                      <Circle aria-hidden="true" className="size-3.5 opacity-50" />
+                    )}
                   </span>
                   <span>{item.text}</span>
                   <span className="sr-only">{item.mastered ? "Mastered" : "Not mastered yet"}</span>

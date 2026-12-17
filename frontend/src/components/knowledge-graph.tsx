@@ -38,12 +38,14 @@ export function KnowledgeGraph({
   topicId,
   topicTitle,
   graph,
+  known = false,
   depth = "standard",
 }: {
   projectId: string;
   topicId: string;
   topicTitle: string;
   graph?: TopicGraph | "no-lesson" | "error";
+  known?: boolean;
   depth?: Depth;
 }) {
   const { getToken } = useAuth();
@@ -83,8 +85,9 @@ export function KnowledgeGraph({
     return (
       <div className="rounded-2xl border border-dashed border-border bg-card/50 px-6 py-8 text-center">
         <p className="text-sm text-muted-foreground">
-          This topic has no lesson yet. Open the whiteboard to write it; its concept map appears once
-          it&apos;s saved.
+          {known
+            ? "You marked this topic done without saving a lesson. Open the whiteboard to write one; its concept map appears once it's saved."
+            : "This topic has no lesson yet. Open the whiteboard to write it; its concept map appears once it's saved."}
         </p>
         <Link
           href={`/dashboard/projects/${projectId}?topic=${topicId}`}
@@ -108,7 +111,7 @@ export function KnowledgeGraph({
             setState({ kind: "loading" });
             setAttempt((value) => value + 1);
           }}
-          className="mt-3 inline-flex text-sm font-medium text-[#5B3FD0] underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+          className="mt-3 inline-flex text-sm font-medium text-[#5B3FD0] underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
         >
           Try again
         </button>
@@ -121,7 +124,7 @@ export function KnowledgeGraph({
     ready.ideas.map((idea) => idea.id),
     ready.links,
   );
-  const placed = place(layout, NODE);
+  const placed = place(layout, NODE, 3);
   const byId = new Map(ready.ideas.map((idea) => [idea.id, idea]));
   const outgoing = (id: string) => ready.links.filter((link) => link.from === id);
   const labelOf = (id: string) => byId.get(id)?.label ?? id;
@@ -151,7 +154,7 @@ export function KnowledgeGraph({
             type="button"
             aria-pressed={active}
             onClick={() => setSelected(active ? null : id)}
-            className={`flex h-full w-full flex-col items-center justify-center gap-0.5 rounded-2xl border px-2 text-center text-xs leading-4 font-medium transition-colors hover:border-foreground/25 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${
+            className={`flex h-full w-full flex-col items-center justify-center gap-0.5 rounded-2xl border px-2 text-center text-xs leading-4 font-medium transition-colors hover:border-foreground/25 focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none ${
               KIND_CLASS[idea.kind]
             } ${active ? "border-solid border-foreground/60 bg-card ring-3 ring-foreground/10" : ""}`}
           >
@@ -186,17 +189,13 @@ export function KnowledgeGraph({
       <p className="mb-3 text-xs text-muted-foreground">
         Ideas from {topicTitle}. Pick a node to read its summary and links.
       </p>
-      {(placed.width > 360 || hasSideEdges) && (
-        <p className="mb-2 text-xs text-muted-foreground md:hidden">
-          Scroll sideways to see the whole map.
-        </p>
-      )}
       <GraphCanvas
         width={placed.width}
         height={placed.height}
         nodes={nodes}
         edges={edges}
         idPrefix={`topic-${topicId}`}
+        scrollHint
       />
       <div aria-live="polite">
         {picked && (

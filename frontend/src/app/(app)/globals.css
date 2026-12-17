@@ -68,7 +68,7 @@
   --destructive: oklch(0.577 0.245 27.325);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --ring: oklch(0.45 0.18 285);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
@@ -92,7 +92,7 @@
   --sidebar-accent: oklch(0.97 0 0);
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.556 0 0);
+  --sidebar-ring: oklch(0.45 0.18 285);
 }
 
 .dark {
@@ -113,7 +113,7 @@
   --destructive: oklch(0.704 0.191 22.216);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
+  --ring: oklch(0.75 0.12 285);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
@@ -135,7 +135,7 @@
   --sidebar-accent: oklch(0.269 0 0);
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  --sidebar-ring: oklch(0.75 0.12 285);
 }
 
 .topic-notes {
@@ -590,14 +590,15 @@
 }
 
 .board-verdict {
-  padding-left: 16px;
-  border-left: 3px solid;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: oklch(from var(--marker-ink) l c h / 0.04);
 }
 .board-verdict.is-right {
-  border-color: oklch(from var(--marker-green) l c h / 0.6);
+  background: oklch(from var(--marker-green) l c h / 0.09);
 }
 .board-verdict.is-wrong {
-  border-color: oklch(from var(--marker-red) l c h / 0.6);
+  background: oklch(from var(--marker-red) l c h / 0.08);
 }
 
 /* Where to next: arrows off the board, not answers. */
@@ -709,7 +710,7 @@
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border outline-ring;
   }
   body {
     @apply bg-background text-foreground;
@@ -736,6 +737,49 @@
 @media (prefers-reduced-motion: reduce) {
   .live-board-el {
     animation: none;
+  }
+}
+
+.live-board-node:focus-visible {
+  outline: 2px solid var(--marker-blue);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+.live-board .react-flow__controls {
+  gap: 4px;
+  box-shadow: none;
+  background: transparent;
+}
+
+.live-board .react-flow__controls-button {
+  width: 28px;
+  height: 28px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--background) 82%, transparent);
+  color: var(--muted-foreground);
+  box-shadow: none;
+  transition: color 150ms ease-out;
+}
+
+.live-board .react-flow__controls-button:hover,
+.live-board .react-flow__controls-button:focus-visible {
+  background: color-mix(in oklch, var(--background) 82%, transparent);
+  color: var(--foreground);
+}
+
+.live-board .react-flow__controls-button:focus-visible {
+  outline: 2px solid var(--marker-blue);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .board-player-button,
+  .live-board .react-flow__controls-button {
+    width: 40px;
+    height: 40px;
   }
 }
 

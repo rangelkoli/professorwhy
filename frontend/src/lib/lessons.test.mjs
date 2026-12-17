@@ -6,10 +6,12 @@ import {
   draftLessonStream,
   draftSectionIndex,
   gradeTeachBack,
+  loadPreparation,
   nextAskTarget,
   readDraft,
   sectionsOf,
   suggestions,
+  tutorNeedsRecap,
 } from "./lessons.ts";
 
 const lesson = {
@@ -468,4 +470,32 @@ test("suggestions come from the lesson, or from its title when it has none", () 
   const fallback = suggestions({}, "Vectors");
   assert.equal(fallback.length, 3);
   for (const suggestion of fallback) assert.match(suggestion, /Vectors/);
+});
+
+
+test("an unfinished legacy tutor session asks for one catch-up before showing the new workflow", () => {
+  const doc = { version: 1, elements: [], phase: "teach", objectives: [] };
+  const history = [{ role: "assistant", content: "What is a TTL?" }];
+  assert.equal(tutorNeedsRecap(doc, history, false), true);
+  assert.equal(tutorNeedsRecap({ ...doc, teaching_version: 1 }, history, false), false);
+  assert.equal(tutorNeedsRecap({ ...doc, phase: "done" }, history, false), false);
+  assert.equal(tutorNeedsRecap(doc, history, true), false);
+  assert.equal(tutorNeedsRecap(doc, [], false), false);
+});
+
+test("a legacy saved section loads a worked example from the server", async (t) => {
+  const fetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch; });
+  let request;
+  globalThis.fetch = async (url, init) => {
+    request = { url, init };
+    return Response.json({ explanation: "A TTL limits reuse.", example: "A five-second copy expires after five seconds." });
+  };
+  const signal = new AbortController().signal;
+  const prepared = await loadPreparation("token", "7", "step-2", 1, signal);
+  assert.equal(prepared.example, "A five-second copy expires after five seconds.");
+  assert.equal(request.url.endsWith("/api/projects/7/lessons/step-2/prepare/1"), true);
+  assert.equal(request.init.method, "POST");
+  assert.equal(request.init.headers.Authorization, "Bearer token");
+  assert.equal(request.init.signal, signal);
 });

@@ -17,10 +17,16 @@ export async function AppShell({ children }: { children: ReactNode }) {
         defaultOpen={preferences.get("sidebar_state")?.value !== "false"}
         defaultWidth={Number.isFinite(savedWidth) && savedWidth > 0 ? savedWidth : undefined}
       >
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[100] focus:rounded-full focus:bg-background focus:px-3 focus:py-1.5 focus:text-sm focus:shadow"
+        >
+          Skip to content
+        </a>
         <ProjectSidebar projects={projects} />
-        <SidebarInset className="has-data-[project-canvas]:h-dvh has-data-[project-canvas]:overflow-hidden">
+        <SidebarInset id="main-content" tabIndex={-1} className="has-data-[project-canvas]:h-dvh has-data-[project-canvas]:overflow-hidden">
           <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 md:hidden">
-            <SidebarTrigger className="size-10" />
+            <SidebarTrigger id="sidebar-trigger" className="size-10" />
             <Link href="/dashboard" className="text-sm font-semibold tracking-tight">
               professorwhy
             </Link>

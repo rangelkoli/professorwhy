@@ -4,6 +4,7 @@ import { useAuth } from "@clerk/nextjs";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
+import { LessonPreparation } from "@/components/lesson-preparation";
 import { Button } from "@/components/ui/button";
 import {
   ReviewSubmitError,
@@ -74,6 +75,7 @@ function TopicReview({
 }) {
   const { getToken } = useAuth();
   const router = useRouter();
+  const [prepared, setPrepared] = useState(false);
   const [orders] = useState(() => topic.checks.map((check) => shuffled(check.options.length)));
   const [picks, setPicks] = useState<Pick[]>(() => topic.checks.map(() => ({})));
   const [recall, setRecall] = useState("");
@@ -132,10 +134,23 @@ function TopicReview({
     }
   }
 
+  if (topic.preparation_section != null && !prepared) {
+    return (
+      <LessonPreparation
+        projectId={projectId}
+        topicId={topic.topic_id}
+        section={topic.preparation_section}
+        onReady={() => setPrepared(true)}
+        onSkip={onAdvance}
+        skipLabel={skipLabel}
+      />
+    );
+  }
+
   const rightCount = result ? result.checks.filter((item) => item.correct).length : 0;
 
   return (
-    <section aria-label={topic.title} className="grid gap-4">
+    <section aria-label={topic.title} className="grid gap-4 pb-6">
       <p className="text-xs text-muted-foreground">{topic.title}</p>
 
       {topic.recall && inRecall && !result && (
@@ -151,7 +166,7 @@ function TopicReview({
             maxLength={5000}
             onChange={(event) => setRecall(event.target.value)}
             placeholder="In your own words, without opening the lesson."
-            className="mt-3 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+            className="mt-3 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
           />
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <Button
@@ -297,7 +312,7 @@ function TopicReview({
           <div
             ref={resultRef}
             tabIndex={-1}
-            className="rounded-xl bg-card p-4 ring-1 ring-foreground/10 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+            className="rounded-xl bg-card p-4 ring-1 ring-foreground/10 focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
           >
             <p className="text-sm font-medium">
               {rightCount} of {result.checks.length} right
@@ -337,7 +352,7 @@ function TopicReview({
         )}
       </div>
 
-      <div className="flex items-center justify-between gap-3">
+      <div className="sticky bottom-0 z-10 flex items-center justify-between gap-3 bg-background/95 py-2 backdrop-blur">
         {result ? (
           <span />
         ) : (
@@ -368,6 +383,7 @@ export function ReviewSession({
   skipLabel = "Skip topic",
   heading = "Quick review",
   intro = "Recall first, then a few questions. Not a gate.",
+  showCount = true,
 }: {
   projectId: string;
   topics: ReviewTopic[];
@@ -376,6 +392,7 @@ export function ReviewSession({
   skipLabel?: string;
   heading?: string;
   intro?: string;
+  showCount?: boolean;
 }) {
   const [index, setIndex] = useState(0);
   const topic = topics[index];
@@ -383,12 +400,14 @@ export function ReviewSession({
   const last = index === topics.length - 1;
 
   return (
-    <div className="mx-auto w-full max-w-2xl overflow-y-auto px-4 py-10">
-      <p className="text-xs font-medium text-[#5B3FD0]">
-        Review {index + 1} of {topics.length}
-      </p>
+    <div className="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col overflow-y-auto px-4 pt-10 pb-0">
+      {showCount && (
+        <p className="text-xs font-medium text-[#5B3FD0]">
+          Review {index + 1} of {topics.length}
+        </p>
+      )}
       <h1 className="mt-1 font-marker text-2xl leading-snug">{heading}</h1>
-      <p className="mt-2 mb-6 text-sm text-muted-foreground">{intro}</p>
+      <p className="mt-2 mb-6 text-sm text-muted-foreground">{topic.preparation_section != null ? `Review ${topic.title} with a worked example before you practice.` : intro}</p>
       <TopicReview
         key={topic.topic_id}
         projectId={projectId}

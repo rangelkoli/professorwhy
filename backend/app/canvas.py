@@ -3,14 +3,14 @@
 import json
 import math
 
-BOARD_W = 520
-BOARD_H = 360
+BOARD_W = 900
+BOARD_H = 1000
 MAX_ELEMENTS = 80
 MAX_TEXT = 400
 KINDS = {"text", "box", "circle", "arrow", "icon"}
 TONES = {"muted", 1, 2, 3, 4, 5}
 PHASES = {"teach", "check", "reteach", "mastery", "done"}
-FENCE_LANGS = ("canvas", "state")
+FENCE_LANGS = ("canvas", "state", "json")
 
 
 def empty_doc() -> dict:

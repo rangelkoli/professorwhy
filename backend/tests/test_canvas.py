@@ -18,6 +18,12 @@ def test_drain_fences_keeps_other_backticks_as_text():
     assert rest == ""
 
 
+def test_drain_fences_tags_json_fence_as_json():
+    events, rest = canvas.drain_fences('Hi\n```json\n{"ops": []}\n```\nbye', final=True)
+    assert events == [("delta", "Hi\n"), ("json", '{"ops": []}'), ("delta", "\nbye")]
+    assert rest == ""
+
+
 def test_apply_ops_adds_updates_and_removes():
     doc = canvas.empty_doc()
     doc, applied = canvas.apply_ops(
@@ -29,7 +35,7 @@ def test_apply_ops_adds_updates_and_removes():
         ],
     )
     assert [e["id"] for e in doc["elements"]] == ["a", "b"]
-    assert doc["elements"][1]["to"] == [520, 50]
+    assert doc["elements"][1]["to"] == [900, 50]
     assert len(applied) == 2
     doc, applied = canvas.apply_ops(doc, [{"op": "update", "id": "a", "patch": {"x": 30, "text": "bye"}}])
     assert applied[0]["patch"]["x"] == 30.0 and applied[0]["patch"]["text"] == "bye"
