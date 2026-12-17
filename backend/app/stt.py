@@ -64,11 +64,15 @@ def gemini_transcribe(audio: bytes, mime: str, api_key: str) -> str:
 
 def transcribe(audio: bytes, mime: str = "audio/webm") -> str:
     binary, model = _binary(), _model()
+    api_key = os.getenv("GEMINI_API_KEY")
+    if api_key:
+        try:
+            return gemini_transcribe(audio, mime, api_key)
+        except Exception:
+            if binary is None or model is None:
+                raise
     if binary is None or model is None:
-        api_key = os.getenv("GEMINI_API_KEY")
-        if not api_key:
-            raise RuntimeError("whisper-cli or a ggml model is not installed, and GEMINI_API_KEY is not set")
-        return gemini_transcribe(audio, mime, api_key)
+        raise RuntimeError("whisper-cli or a ggml model is not installed, and GEMINI_API_KEY is not set")
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "input"
         source.write_bytes(audio)

@@ -11,6 +11,7 @@ def test_transcribe_round_trips_a_spoken_line(monkeypatch):
     from app import tts
 
     monkeypatch.setenv("TTS_PROVIDER", "kokoro")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     wav = tts.synthesize("The determinant is six.")
     text = stt.transcribe(wav).lower()
     assert "determinant" in text
@@ -49,3 +50,26 @@ def test_transcribe_uses_gemini_when_whisper_missing(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     monkeypatch.setattr(stt, "gemini_transcribe", lambda _audio, _mime, _key: "hello")
     assert stt.transcribe(b"audio", "audio/wav") == "hello"
+
+
+def test_transcribe_prefers_gemini_over_local_whisper(monkeypatch):
+    monkeypatch.setattr(stt, "_binary", lambda: "whisper-cli")
+    monkeypatch.setattr(stt, "_model", lambda: "model.bin")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(stt, "gemini_transcribe", lambda _audio, _mime, _key: "from gemini")
+    assert stt.transcribe(b"audio", "audio/webm") == "from gemini"
+
+
+def test_transcribe_falls_back_to_whisper_when_gemini_fails(monkeypatch):
+    monkeypatch.setattr(stt, "_binary", lambda: "whisper-cli")
+    monkeypatch.setattr(stt, "_model", lambda: "model.bin")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    def fail(_audio, _mime, _key):
+        raise RuntimeError("gemini down")
+
+    monkeypatch.setattr(stt, "gemini_transcribe", fail)
+    monkeypatch.setattr(stt, "tempfile", stt.tempfile)
+    monkeypatch.setattr(stt.subprocess, "run", lambda *args, **kwargs: type("P", (), {"stdout": "local whisper"})())
+    monkeypatch.setattr(stt.shutil, "which", lambda _name: None)
+    assert stt.transcribe(b"audio", "audio/wav") == "local whisper"
