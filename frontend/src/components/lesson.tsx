@@ -1409,7 +1409,7 @@ export function LessonView({
     return whenIdle(() => {
       if (upcomingScene && hasBeats(upcomingScene)) {
         const scene = isPatternScene(upcomingScene) ? compilePattern(upcomingScene) : upcomingScene;
-        warmBeats(scene.beats, getToken);
+        warmBeats(scene.beats, (refresh) => getToken(refresh ? { skipCache: true } : undefined));
       }
     });
   }, [ready, upcomingScene, getToken]);

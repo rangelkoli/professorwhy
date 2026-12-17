@@ -4902,78 +4902,17 @@ def prefetch_stores(signed_in, monkeypatch):
     return state
 
 
-def test_project_create_prefetches_the_first_three_topics(prefetch_stores, monkeypatch):
+def test_project_create_does_not_prefetch_scripted_lessons(prefetch_stores, monkeypatch):
     async def add_project(user_id, title, goal, roadmap, diagnostic, depth="standard"):
-        prefetch_stores["topics"] = [
-            {"id": topic["id"], "title": topic["title"], "body": "", "status": "todo"}
-            for topic in roadmap
-        ]
         return 1
 
     monkeypatch.setattr(db, "add_project", add_project)
     calls = serve_lessons(monkeypatch, lesson())
-    serve_graphs(monkeypatch, graph())
-    roadmap = [{"id": f"step-{i}", "title": f"Topic {i}"} for i in range(1, 6)]
+    roadmap = [{"id": f"step-{i}", "title": f"Topic {i}"} for i in range(1, 4)]
     res = client.post("/api/projects", json={"title": "Course", "goal": GOAL, "roadmap": roadmap})
     assert res.status_code == 200
-    assert [call[1]["title"] for call in calls] == ["Topic 1", "Topic 2", "Topic 3"]
-    assert ("user", 1, "step-3") in prefetch_stores["lessons"]
-    assert ("user", 1, "step-4") not in prefetch_stores["lessons"]
-    assert main._prefetch_pending == {}
-
-
-def test_project_create_prefetch_starts_at_first_open_topic(prefetch_stores, monkeypatch):
-    async def add_project(user_id, title, goal, roadmap, diagnostic, depth="standard"):
-        prefetch_stores["topics"] = [
-            {
-                "id": topic["id"],
-                "title": topic["title"],
-                "body": "",
-                "status": topic.get("status", "todo"),
-            }
-            for topic in roadmap
-        ]
-        return 1
-
-    monkeypatch.setattr(db, "add_project", add_project)
-    calls = serve_lessons(monkeypatch, lesson())
-    serve_graphs(monkeypatch, graph())
-    roadmap = [
-        {"id": f"step-{i}", "title": f"Topic {i}", "status": status}
-        for i, status in enumerate(["done", "done", "todo", "todo", "todo", "todo"], start=1)
-    ]
-    res = client.post("/api/projects", json={"title": "Course", "goal": GOAL, "roadmap": roadmap})
-    assert res.status_code == 200
-    assert [call[1]["title"] for call in calls] == ["Topic 3", "Topic 4", "Topic 5"]
-    assert ("user", 1, "step-2") not in prefetch_stores["lessons"]
-    assert ("user", 1, "step-3") in prefetch_stores["lessons"]
-    assert main._prefetch_pending == {}
-
-
-def test_project_create_prefetch_falls_back_to_zero_when_all_done(prefetch_stores, monkeypatch):
-    async def add_project(user_id, title, goal, roadmap, diagnostic, depth="standard"):
-        prefetch_stores["topics"] = [
-            {
-                "id": topic["id"],
-                "title": topic["title"],
-                "body": "",
-                "status": topic.get("status", "todo"),
-            }
-            for topic in roadmap
-        ]
-        return 1
-
-    monkeypatch.setattr(db, "add_project", add_project)
-    calls = serve_lessons(monkeypatch, lesson())
-    serve_graphs(monkeypatch, graph())
-    roadmap = [
-        {"id": f"step-{i}", "title": f"Topic {i}", "status": "done"}
-        for i in range(1, 4)
-    ]
-    res = client.post("/api/projects", json={"title": "Course", "goal": GOAL, "roadmap": roadmap})
-    assert res.status_code == 200
-    assert [call[1]["title"] for call in calls] == ["Topic 1", "Topic 2", "Topic 3"]
-    assert main._prefetch_pending == {}
+    assert calls == []
+    assert prefetch_stores["lessons"] == {}
 
 
 def test_prefetch_runs_sequentially_with_graphs_between_lessons(prefetch_stores, monkeypatch):
@@ -6154,7 +6093,7 @@ def test_migrate_sends_the_schema_in_one_round_trip(monkeypatch):
     monkeypatch.setattr(db, "database", database)
     asyncio.run(db.migrate())
     assert sent[0].startswith("SELECT pg_advisory_xact_lock")
-    assert sent[0].count("CREATE TABLE IF NOT EXISTS") == 11
+    assert sent[0].count("CREATE TABLE IF NOT EXISTS") == 13
 
 
 def test_two_followers_each_restart_cleanly_when_the_prefetch_draft_fails(prefetch_stores, monkeypatch):
@@ -6221,3 +6160,334 @@ def test_two_followers_each_restart_cleanly_when_the_prefetch_draft_fails(prefet
         assert all(segment in ("", "{broken") or text.startswith(segment) for segment in segments)
         assert events[-1][0] == "done"
     assert main._inflight == {}
+
+
+@pytest.fixture
+def tutor(signed_in, monkeypatch):
+    state = {"turns": [], "completed": [], "hooks": [], "canvases": {}}
+    project = {
+        "id": "1",
+        "title": "DNS",
+        "goal": GOAL,
+        "topics": [
+            {
+                "id": "step-1",
+                "title": "Names to numbers",
+                "body": "Explain how names become numbers.",
+                "status": "current",
+                "requires": [],
+                "sources": [],
+            },
+            {
+                "id": "step-2",
+                "title": "Caching and TTLs",
+                "body": "Explain TTLs.",
+                "status": "done",
+                "requires": [],
+                "sources": [],
+            },
+        ],
+    }
+
+    async def get_project(user_id, project_id):
+        return project if (user_id, project_id) == ("user", 1) else None
+
+    async def course(user_id, project_id):
+        if (user_id, project_id) != ("user", 1):
+            return None
+        return {
+            "topics": project["topics"],
+            "graphs": {},
+            "taught": [],
+            "depth": "standard",
+            "reviews": {},
+        }
+
+    async def read_turns(user_id, project_id, topic_id):
+        if (user_id, project_id) != ("user", 1):
+            return []
+        return [
+            {"role": turn["role"], "content": turn["content"]}
+            for turn in state["turns"]
+            if turn["topic_id"] == topic_id
+        ]
+
+    async def add_turn(user_id, project_id, topic_id, role, content):
+        if (user_id, project_id) != ("user", 1):
+            return False
+        state["turns"].append(
+            {"topic_id": topic_id, "role": role, "content": content}
+        )
+        return True
+
+    async def complete_topic(user_id, project_id, topic_id):
+        state["completed"].append((user_id, project_id, topic_id))
+        return project
+
+    async def on_topic_completed(*args):
+        state["hooks"].append(args)
+
+    async def read_canvas(user_id, project_id, topic_id):
+        if (user_id, project_id) != ("user", 1):
+            return None
+        stored = state["canvases"].get(topic_id)
+        return {**stored, "version": stored.get("version", 0)} if stored else None
+
+    async def write_canvas(user_id, project_id, topic_id, doc, version):
+        if (user_id, project_id) != ("user", 1):
+            return False
+        state["canvases"][topic_id] = {**doc, "version": version}
+        return True
+
+    async def mutate_canvas(user_id, project_id, topic_id, mutate):
+        if (user_id, project_id) != ("user", 1):
+            return None
+        stored = state["canvases"].get(topic_id)
+        doc = {k: v for k, v in (stored or {}).items() if k != "version"}
+        version = int((stored or {}).get("version", 0))
+        new_doc, new_version, changed = mutate(doc, version)
+        if changed:
+            state["canvases"][topic_id] = {**new_doc, "version": new_version}
+        return {**new_doc, "version": new_version}
+
+    async def remove_turn(user_id, project_id, topic_id, content):
+        if (user_id, project_id) != ("user", 1):
+            return
+        for index in range(len(state["turns"]) - 1, -1, -1):
+            turn = state["turns"][index]
+            if turn["topic_id"] == topic_id and turn["role"] == "user" and turn["content"] == content:
+                state["turns"].pop(index)
+                return
+
+    monkeypatch.setattr(db, "project", get_project)
+    monkeypatch.setattr(db, "course", course)
+    monkeypatch.setattr(db, "read_tutor_turns", read_turns)
+    monkeypatch.setattr(db, "add_tutor_turn", add_turn)
+    monkeypatch.setattr(db, "complete_topic", complete_topic)
+    monkeypatch.setattr(db, "on_topic_completed", on_topic_completed)
+    monkeypatch.setattr(db, "read_canvas", read_canvas)
+    monkeypatch.setattr(db, "write_canvas", write_canvas)
+    monkeypatch.setattr(db, "mutate_canvas", mutate_canvas)
+    monkeypatch.setattr(db, "remove_tutor_turn", remove_turn)
+    return state
+
+
+def serve_tutor(monkeypatch, *chunks, error=None):
+    calls = []
+
+    async def stream(goal, topic, prior=None, history=None, canvas=None, state=None):
+        calls.append((goal, topic, prior, history, canvas, state))
+        for chunk in chunks:
+            yield chunk
+        if error is not None:
+            raise error
+
+    monkeypatch.setattr(main, "tutor_turn_stream", stream)
+    return calls
+
+
+def post_tutor(message="", topic_id="step-1"):
+    return client.post(
+        f"/api/projects/1/topics/{topic_id}/tutor/stream", json={"message": message}
+    )
+
+
+def test_tutor_requires_auth():
+    assert client.get("/api/projects/1/topics/step-1/tutor").status_code == 401
+    assert post_tutor().status_code == 401
+
+
+def test_tutor_history_route(tutor, monkeypatch):
+    tutor["turns"].append({"topic_id": "step-1", "role": "assistant", "content": "Hello"})
+    res = client.get("/api/projects/1/topics/step-1/tutor")
+    assert res.status_code == 200
+    assert res.headers["cache-control"] == "no-store"
+    assert res.json() == {"messages": [{"role": "assistant", "content": "Hello"}]}
+    assert client.get("/api/projects/1/topics/step-9/tutor").status_code == 404
+    assert client.get("/api/projects/2/topics/step-1/tutor").status_code == 404
+
+
+def test_tutor_opens_the_lesson(tutor, monkeypatch):
+    calls = serve_tutor(monkeypatch, "A TTL is a lifetime. ", "What do you think happens when it ends?")
+    res = post_tutor()
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/event-stream")
+    events = read_events(res.text)
+    assert "".join(data["text"] for event, data in events if event == "delta") == (
+        "A TTL is a lifetime. What do you think happens when it ends?"
+    )
+    assert events[-1] == ("done", {"complete": False})
+    assert calls[0][0] == GOAL
+    assert calls[0][1] == {
+        "title": "Names to numbers",
+        "objective": "Explain how names become numbers.",
+        "known": False,
+    }
+    assert calls[0][3] == []
+    assert tutor["turns"] == [
+        {
+            "topic_id": "step-1",
+            "role": "assistant",
+            "content": "A TTL is a lifetime. What do you think happens when it ends?",
+        }
+    ]
+    assert tutor["completed"] == []
+
+
+def test_tutor_saves_the_message_and_passes_history(tutor, monkeypatch):
+    tutor["canvases"]["step-1"] = {"elements": [], "phase": "teach", "objectives": [], "version": 1}
+    tutor["turns"].append({"topic_id": "step-1", "role": "assistant", "content": "What is a TTL?"})
+    calls = serve_tutor(monkeypatch, "It is the time an answer stays fresh.")
+    res = post_tutor("How long a cache keeps it?")
+    assert res.status_code == 200
+    events = read_events(res.text)
+    assert events[-1] == ("done", {"complete": False})
+    assert calls[0][3] == [
+        {"role": "assistant", "content": "What is a TTL?"},
+        {"role": "user", "content": "How long a cache keeps it?"},
+    ]
+    assert [turn["role"] for turn in tutor["turns"]] == ["assistant", "user", "assistant"]
+
+
+def test_tutor_streams_canvas_ops_and_saves_them(tutor, monkeypatch):
+    ops = {"ops": [{"op": "add", "element": {"id": "a", "kind": "text", "x": 40, "y": 30, "text": "TTL"}}]}
+    serve_tutor(
+        monkeypatch,
+        "Watch the board. ",
+        "```canvas\n" + json.dumps(ops) + "\n```",
+        "What is missing?",
+    )
+    res = post_tutor()
+    events = read_events(res.text)
+    text = "".join(data["text"] for event, data in events if event == "delta")
+    assert text == "Watch the board. What is missing?"
+    canvas_events = [data for event, data in events if event == "canvas"]
+    assert canvas_events == [
+        {"version": 1, "ops": [{"op": "add", "element": {"id": "a", "kind": "text", "x": 40.0, "y": 30.0, "text": "TTL"}}]}
+    ]
+    saved = tutor["canvases"]["step-1"]
+    assert [e["id"] for e in saved["elements"]] == ["a"]
+    assert saved["version"] == 1
+    assert events[-1] == ("done", {"complete": False})
+
+
+def test_tutor_completes_only_when_every_objective_is_mastered(tutor, monkeypatch):
+    first = {"objectives": ["Say what TTL means", "Explain expiry"], "phase": "check"}
+    second = {"mastered": ["o1", "o2"], "phase": "done"}
+    serve_tutor(
+        monkeypatch,
+        "Good. ```state\n" + json.dumps(first) + "\n``` ",
+        "Done. ```state\n" + json.dumps(second) + "\n```",
+    )
+    res = post_tutor("It expires and the resolver asks upstream.")
+    events = read_events(res.text)
+    states = [data for event, data in events if event == "state"]
+    assert states[0]["objectives"] == [
+        {"id": "o1", "text": "Say what TTL means", "mastered": False},
+        {"id": "o2", "text": "Explain expiry", "mastered": False},
+    ]
+    assert states[-1]["complete"] is True
+    assert events[-1] == ("done", {"complete": True})
+    assert tutor["completed"] == [("user", 1, "step-1")]
+    assert tutor["hooks"] == [("user", 1, "step-1")]
+
+
+def test_tutor_refuses_done_with_unmastered_objectives(tutor, monkeypatch):
+    first = {"objectives": ["Say what TTL means", "Explain expiry"], "phase": "check"}
+    second = {"mastered": ["o1"], "phase": "done"}
+    serve_tutor(
+        monkeypatch,
+        "Good. ```state\n" + json.dumps(first) + "\n``` ",
+        "Almost. ```state\n" + json.dumps(second) + "\n```",
+    )
+    res = post_tutor("A TTL is a lifetime.")
+    events = read_events(res.text)
+    states = [data for event, data in events if event == "state"]
+    assert states[-1]["phase"] == "mastery"
+    assert events[-1] == ("done", {"complete": False})
+    assert tutor["completed"] == []
+
+
+def test_tutor_does_not_recomplete_a_done_topic(tutor, monkeypatch):
+    tutor["canvases"]["step-2"] = {
+        "elements": [],
+        "phase": "mastery",
+        "objectives": [{"id": "o1", "text": "Explain TTLs", "mastered": False}],
+        "version": 1,
+    }
+    serve_tutor(monkeypatch, "Nice review. ```state\n" + json.dumps({"mastered": ["o1"], "phase": "done"}) + "\n```")
+    res = post_tutor("It expires.", topic_id="step-2")
+    events = read_events(res.text)
+    assert events[-1] == ("done", {"complete": True})
+    assert tutor["completed"] == []
+    assert tutor["hooks"] == []
+
+
+def test_tutor_rejects_an_empty_message_once_started(tutor):
+    tutor["canvases"]["step-1"] = {"elements": [], "phase": "teach", "objectives": [], "version": 1}
+    tutor["turns"].append({"topic_id": "step-1", "role": "assistant", "content": "Hello"})
+    assert post_tutor().status_code == 422
+
+
+def test_tutor_stream_error_leaves_no_assistant_turn(tutor, monkeypatch):
+    serve_tutor(monkeypatch, "partial", error=RuntimeError("model down"))
+    res = post_tutor("hi")
+    events = read_events(res.text)
+    assert events[-1] == ("error", {"message": "Could not generate a reply"})
+    assert tutor["turns"] == []
+
+
+def test_canvas_endpoints_read_and_apply_user_ops(tutor):
+    res = client.get("/api/projects/1/topics/step-1/canvas")
+    assert res.status_code == 200
+    assert res.json()["version"] == 0 and res.json()["elements"] == []
+    ops = [
+        {"op": "add", "element": {"id": "a", "kind": "box", "x": 10, "y": 20, "w": 80, "h": 40, "label": "Box"}},
+        {"op": "add", "element": {"id": "bad", "kind": "nope"}},
+    ]
+    res = client.post("/api/projects/1/topics/step-1/canvas/ops", json={"ops": ops})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["version"] == 1
+    assert [e["id"] for e in body["elements"]] == ["a"]
+    assert len(body["applied"]) == 1
+    res = client.post(
+        "/api/projects/1/topics/step-1/canvas/ops",
+        json={"ops": [{"op": "update", "id": "a", "patch": {"x": 100, "label": "Moved"}}]},
+    )
+    assert res.json()["version"] == 2
+    assert res.json()["elements"][0]["x"] == 100 and res.json()["elements"][0]["label"] == "Moved"
+
+
+def test_tutor_drops_a_truncated_canvas_fence(tutor, monkeypatch):
+    serve_tutor(monkeypatch, "Watch this. ```canvas\n{\"ops\": [{\"op\": \"add\"")
+    res = post_tutor()
+    events = read_events(res.text)
+    text = "".join(data["text"] for event, data in events if event == "delta")
+    assert text.strip() == "Watch this."
+    assert events[-1] == ("done", {"complete": False})
+    assert "```canvas" not in tutor["turns"][-1]["content"]
+
+
+def test_tutor_keeps_history_when_first_reply_draws_nothing(tutor, monkeypatch):
+    serve_tutor(monkeypatch, "Welcome. What do you already know?")
+    post_tutor()
+    calls = serve_tutor(monkeypatch, "Good start.")
+    post_tutor("I know names map to numbers.")
+    assert calls[0][3][0] == {"role": "assistant", "content": "Welcome. What do you already know?"}
+
+
+def test_canvas_ops_ignore_bad_tone_types(tutor):
+    res = client.post(
+        "/api/projects/1/topics/step-1/canvas/ops",
+        json={"ops": [{"op": "add", "element": {"id": "a", "kind": "text", "x": 5, "y": 5, "text": "hi", "tone": [1]}}]},
+    )
+    assert res.status_code == 200
+    assert res.json()["elements"][0]["id"] == "a"
+    assert "tone" not in res.json()["elements"][0]
+
+
+def test_tutor_stream_checks_ownership(tutor, monkeypatch):
+    serve_tutor(monkeypatch, "hi")
+    assert client.post("/api/projects/2/topics/step-1/tutor/stream", json={"message": ""}).status_code == 404
+    assert client.post("/api/projects/1/topics/step-9/tutor/stream", json={"message": ""}).status_code == 404

@@ -21,9 +21,9 @@ test("beatAudioUrl shares one request per say text and clears pending on settle"
     const second = beatAudioUrl(beat, async () => "token");
     release();
     assert.deepEqual(await Promise.all([first, second]), [null, null]);
-    assert.equal(fetches, 1);
-    await beatAudioUrl(beat, async () => "token");
     assert.equal(fetches, 2);
+    await beatAudioUrl(beat, async () => "token");
+    assert.equal(fetches, 4);
   } finally {
     globalThis.fetch = prevFetch;
     URL.createObjectURL = prevCreate;

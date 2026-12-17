@@ -21,9 +21,29 @@ import {
   visibleMoves,
   wordCount,
 } from "./board.ts";
-import { cancelSpeech, speak, speechAvailable } from "./speech.ts";
+import { cancelSpeech, speak, speakable, speechAvailable, takeSentences } from "./speech.ts";
 
 const beat = (say, write) => ({ say, write });
+
+test("takeSentences waits for a whole sentence before speaking it", () => {
+  assert.deepEqual(takeSentences("The value is 3."), { sentences: [], rest: "The value is 3." });
+  assert.deepEqual(takeSentences("The value is 3.14 today. Next", false), {
+    sentences: ["The value is 3.14 today."],
+    rest: "Next",
+  });
+  assert.deepEqual(takeSentences("Line one.\nLine two?", false), {
+    sentences: ["Line one."],
+    rest: "Line two?",
+  });
+  assert.deepEqual(takeSentences("unfinished tail", true), {
+    sentences: ["unfinished tail"],
+    rest: "",
+  });
+});
+
+test("speakable strips math and markdown markup", () => {
+  assert.equal(speakable("Let $x = \\frac{1}{2}$ be **bold**.\n\n# Head"), "Let x = 1 2 be bold . Head");
+});
 
 test("board bounds match the backend coordinate space", () => {
   assert.equal(BOARD_W, 520);

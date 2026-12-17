@@ -28,6 +28,7 @@ from agent import (
     probe_turn,
     run_agent,
     topic_sources,
+    tutor_turn_stream,
 )
 from langchain_core.tools import tool
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
@@ -49,7 +50,7 @@ from pydantic import (
     model_validator,
 )
 
-from app import db, review, tts
+from app import canvas, db, review, stt, tts
 from app.auth import require_auth
 
 logger = logging.getLogger(__name__)
@@ -1746,6 +1747,19 @@ class AskHistory(BaseModel):
     answer: Passage
 
 
+class TutorRequest(BaseModel):
+    message: Annotated[str, StringConstraints(max_length=20_000)] = ""
+
+
+class TutorTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class TutorHistory(BaseModel):
+    messages: list[TutorTurn]
+
+
 class AskRequest(BaseModel):
     project_id: int
     topic_id: Title
@@ -1847,8 +1861,6 @@ async def create_project(
         )
     except Exception as exc:
         logger.warning("Project created hook failed: %s", type(exc).__name__)
-    start = next((i for i, topic in enumerate(req.roadmap) if topic.status != "done"), 0)
-    schedule_prefetch(background_tasks, user_id, project_id, start)
     return Project.model_validate(project)
 
 
@@ -1871,6 +1883,240 @@ async def complete_topic(project_id: int, topic_id: str, user_id: str = Depends(
     except Exception as exc:
         logger.warning("Topic completed hook failed: %s", type(exc).__name__)
     return Project.model_validate(project)
+
+
+def _tutor_topic(project: dict | None, topic_id: str) -> tuple[dict | None, dict | None]:
+    if project is None:
+        return None, None
+    topic = next((item for item in project["topics"] if item.get("id") == topic_id), None)
+    return project, topic
+
+
+@app.get("/api/projects/{project_id}/topics/{topic_id}/tutor")
+async def get_tutor(
+    project_id: int, topic_id: str, response: Response, user_id: str = Depends(chat_owner)
+) -> TutorHistory:
+    project, topic = _tutor_topic(await db.project(user_id, project_id), topic_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    if topic is None:
+        raise HTTPException(status_code=404, detail="No such topic")
+    response.headers["Cache-Control"] = "no-store"
+    return TutorHistory.model_validate(
+        {"messages": await db.read_tutor_turns(user_id, project_id, topic_id)}
+    )
+
+
+class CanvasOpsRequest(BaseModel):
+    ops: Annotated[list[dict], Field(max_length=100)]
+
+
+def _tutor_target(project: dict | None, topic_id: str) -> tuple[dict, dict]:
+    project, topic = _tutor_topic(project, topic_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    if topic is None:
+        raise HTTPException(status_code=404, detail="No such topic")
+    return project, topic
+
+
+async def _load_canvas(user_id: str, project_id: int, topic_id: str) -> tuple[dict, int]:
+    stored = await db.read_canvas(user_id, project_id, topic_id)
+    if stored is None:
+        return canvas.empty_doc(), 0
+    version = int(stored.pop("version", 0))
+    doc = {**canvas.empty_doc(), **stored}
+    return doc, version
+
+
+@app.get("/api/projects/{project_id}/topics/{topic_id}/canvas")
+async def get_canvas(
+    project_id: int, topic_id: str, response: Response, user_id: str = Depends(chat_owner)
+) -> dict:
+    _tutor_target(await db.project(user_id, project_id), topic_id)
+    doc, version = await _load_canvas(user_id, project_id, topic_id)
+    response.headers["Cache-Control"] = "no-store"
+    return {**doc, "version": version}
+
+
+@app.post("/api/projects/{project_id}/topics/{topic_id}/canvas/ops")
+async def post_canvas_ops(
+    project_id: int, topic_id: str, req: CanvasOpsRequest, user_id: str = Depends(chat_owner)
+) -> dict:
+    _tutor_target(await db.project(user_id, project_id), topic_id)
+    applied: list[dict] = []
+
+    def mutate(doc: dict, version: int) -> tuple[dict, int, bool]:
+        base = {**canvas.empty_doc(), **doc}
+        updated, ops = canvas.apply_ops(base, req.ops)
+        if not ops:
+            return base, version, False
+        applied.extend(ops)
+        return updated, version + 1, True
+
+    saved = await db.mutate_canvas(user_id, project_id, topic_id, mutate)
+    if saved is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    return {**saved, "applied": applied}
+
+
+_stt_slots = asyncio.Semaphore(2)
+MAX_AUDIO_BYTES = 8_000_000
+
+
+@app.post("/api/stt")
+async def speech_to_text(request: Request, user_id: str = Depends(chat_owner)) -> dict:
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="Audio is too long")
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_AUDIO_BYTES:
+            raise HTTPException(status_code=413, detail="Audio is too long")
+        chunks.append(chunk)
+    audio = b"".join(chunks)
+    if not audio:
+        raise HTTPException(status_code=422, detail="No audio")
+    try:
+        async with _stt_slots:
+            text = await asyncio.to_thread(stt.transcribe, audio)
+    except Exception as exc:
+        logger.error("STT failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Voice input is not available")
+    return {"text": text}
+
+
+@app.post("/api/projects/{project_id}/topics/{topic_id}/tutor/stream")
+async def stream_tutor(
+    project_id: int, topic_id: str, req: TutorRequest, user_id: str = Depends(chat_owner)
+) -> StreamingResponse:
+    """The tutor's next reply, written out as it arrives. Empty message starts the lesson."""
+    project, topic = _tutor_target(await db.project(user_id, project_id), topic_id)
+    course = await db.course(user_id, project_id)
+    if course is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    message = req.message.strip()
+    history = await db.read_tutor_turns(user_id, project_id, topic_id)
+    fresh = not history
+    doc, _ = await _load_canvas(user_id, project_id, topic_id)
+    if message:
+        if not await db.add_tutor_turn(user_id, project_id, topic_id, "user", message):
+            raise HTTPException(status_code=404, detail="No such project")
+        history = [*history, {"role": "user", "content": message}]
+    elif history:
+        raise HTTPException(status_code=422, detail="Add a message")
+    goal = project.get("goal") or project.get("title", "")
+    prior = prior_knowledge(course, topic_id)
+    was_done = topic.get("status") == "done"
+
+    async def events():
+        pieces: list[str] = []
+        pending = ""
+        complete = False
+
+        async def handle(kind: str, body: str) -> list[str]:
+            nonlocal complete
+            out: list[str] = []
+            if kind == "delta":
+                pieces.append(body)
+                out.append(sse("delta", {"text": body}))
+            elif kind == "canvas":
+                payload = canvas.parse_object(body) or {}
+                ops = payload.get("ops") if isinstance(payload.get("ops"), list) else []
+                if not ops:
+                    return out
+                applied: list[dict] = []
+
+                def mutate(current: dict, version: int) -> tuple[dict, int, bool]:
+                    base = {**canvas.empty_doc(), **current}
+                    updated, taken = canvas.apply_ops(base, ops)
+                    if not taken:
+                        return base, version, False
+                    applied.extend(taken)
+                    return updated, version + 1, True
+
+                saved = await db.mutate_canvas(user_id, project_id, topic_id, mutate)
+                if saved is not None and applied:
+                    out.append(sse("canvas", {"version": saved["version"], "ops": applied}))
+            elif kind == "state":
+                payload = canvas.parse_object(body)
+                if payload is None:
+                    return out
+                result: dict = {}
+
+                def mutate_state(current: dict, version: int) -> tuple[dict, int, bool]:
+                    base = {**canvas.empty_doc(), **current}
+                    updated, done = canvas.apply_state(base, payload)
+                    result["done"] = done
+                    return updated, version + 1, True
+
+                saved = await db.mutate_canvas(user_id, project_id, topic_id, mutate_state)
+                if saved is None:
+                    return out
+                done = bool(result.get("done"))
+                complete = complete or done
+                out.append(
+                    sse(
+                        "state",
+                        {
+                            "version": saved["version"],
+                            "phase": saved.get("phase"),
+                            "objectives": saved.get("objectives", []),
+                            "complete": done,
+                        },
+                    )
+                )
+            return out
+
+        try:
+            async for piece in tutor_turn_stream(
+                goal,
+                lesson_topic(topic),
+                prior,
+                history[-40:],
+                canvas=doc,
+                state={"phase": doc.get("phase"), "objectives": doc.get("objectives")},
+            ):
+                pending += piece
+                drained, pending = canvas.drain_fences(pending)
+                for kind, body in drained:
+                    for line in await handle(kind, body):
+                        yield line
+            drained, pending = canvas.drain_fences(pending, final=True)
+            for kind, body in drained:
+                for line in await handle(kind, body):
+                    yield line
+            reply = "".join(pieces).strip()
+            if not reply:
+                if message:
+                    await db.remove_tutor_turn(user_id, project_id, topic_id, message)
+                yield sse("error", {"message": "Could not generate a reply"})
+                return
+            await db.add_tutor_turn(user_id, project_id, topic_id, "assistant", reply)
+            if complete and not was_done:
+                updated = await db.complete_topic(user_id, project_id, topic_id)
+                if updated is not None:
+                    try:
+                        await db.on_topic_completed(user_id, project_id, topic_id)
+                    except Exception as exc:
+                        logger.warning("Topic completed hook failed: %s", type(exc).__name__)
+            yield sse("done", {"complete": complete})
+        except Exception as exc:
+            logger.error("Tutor stream failed: %s", type(exc).__name__)
+            if message:
+                try:
+                    await db.remove_tutor_turn(user_id, project_id, topic_id, message)
+                except Exception:
+                    pass
+            yield sse("error", {"message": "Could not generate a reply"})
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 def log_unusable(what: str, exc: Exception) -> None:
