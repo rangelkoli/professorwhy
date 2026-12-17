@@ -31,10 +31,14 @@ export const loadProjects = cache(async (): Promise<Project[]> => {
   const token = await getToken();
   if (!token) return [];
 
-  const res = await fetch(`${API_URL}/api/projects`, {
-    headers: { Authorization: `Bearer ${token}` },
-    cache: "no-store",
-  });
+  const request = () =>
+    fetch(`${API_URL}/api/projects`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+  let res = await request();
+  // The API answers 503 when its first database connection after idle fails; the next attempt reconnects.
+  if (res.status === 503) res = await request();
   if (!res.ok) throw new Error(`Could not load projects (${res.status})`);
 
   const data: { projects: Project[] } = await res.json();

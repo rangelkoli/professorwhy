@@ -1,5 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { ArrowRight } from "lucide-react";
+import { io } from "next/cache";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { ViewTransition } from "react";
@@ -245,6 +246,7 @@ export default async function ProjectPage({
   if (!userId) redirect("/sign-in");
 
   const [{ id }, { topic, concepts }] = await Promise.all([params, searchParams]);
+  await io();
   const active = typeof topic === "string" ? topic : null;
 
   const projects = await loadProjects();
