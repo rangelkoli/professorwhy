@@ -780,29 +780,26 @@
     background: var(--vc-glow);
     filter: blur(24px);
     transform-origin: bottom;
-    animation:
-      vc-aurora-drift 14s ease-in-out infinite alternate,
-      vc-aurora-pulse var(--d) ease-in-out var(--delay) infinite;
+    scale: 1 calc(0.8 + var(--vc-level, 0) * var(--k));
+    transition: scale 0.12s ease-out;
+    animation: vc-aurora-drift 14s ease-in-out infinite alternate;
   }
   .voice-aurora i:nth-child(1) {
     left: 0;
     --vc-glow: var(--vc-glow-1);
-    --d: 2.6s;
-    --delay: -0.4s;
+    --k: 0.45;
   }
   .voice-aurora i:nth-child(2) {
     left: 28%;
     --vc-glow: var(--vc-glow-2);
-    --d: 3.1s;
-    --delay: -1.7s;
-    animation-delay: -5s, var(--delay);
+    --k: 0.6;
+    animation-delay: -5s;
   }
   .voice-aurora i:nth-child(3) {
     left: 56%;
     --vc-glow: var(--vc-glow-3);
-    --d: 2.4s;
-    --delay: -0.9s;
-    animation-delay: -9s, var(--delay);
+    --k: 0.5;
+    animation-delay: -9s;
   }
   .voice-composer.is-listening .voice-aurora,
   .voice-composer.is-speaking .voice-aurora {
@@ -1104,15 +1101,6 @@
     translate: 4% 0;
   }
 }
-@keyframes vc-aurora-pulse {
-  0%,
-  100% {
-    scale: 1 0.85;
-  }
-  50% {
-    scale: 1 1.15;
-  }
-}
 @keyframes vc-level {
   0% {
     transform: scaleY(var(--s));
@@ -1183,5 +1171,8 @@
   }
   .voice-ink-env {
     transform: scaleY(0.7);
+  }
+  .voice-aurora i {
+    scale: 1;
   }
 }

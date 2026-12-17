@@ -17,8 +17,60 @@ function detach(utter: SpeechSynthesisUtterance | null): void {
   utter.onerror = null;
 }
 
+type LevelListener = (level: number) => void;
+const levelListeners = new Set<LevelListener>();
+let levelContext: AudioContext | null = null;
+
+/** Subscribes to the live voice level (0 to 1) of the mic or the tutor's reply audio. */
+export function onVoiceLevel(listener: LevelListener): () => void {
+  levelListeners.add(listener);
+  return () => {
+    levelListeners.delete(listener);
+  };
+}
+
+function emitLevel(level: number): void {
+  for (const listener of levelListeners) listener(level);
+}
+
+const rmsToLevel = (rms: number) => Math.min(1, Math.sqrt(rms) * 2);
+
+/** Reports the playback level of `el` until it pauses, ends, or errors. */
+export function trackAudioLevel(el: HTMLAudioElement): void {
+  // A media element routed into a suspended context plays silence, so measure only once it runs.
+  if (!levelContext || levelContext.state !== "running") return;
+  const context = levelContext;
+  const analyser = context.createAnalyser();
+  analyser.fftSize = 1024;
+  const source = context.createMediaElementSource(el);
+  source.connect(analyser);
+  analyser.connect(context.destination);
+  const samples = new Float32Array(analyser.fftSize);
+  let frame = requestAnimationFrame(function tick() {
+    analyser.getFloatTimeDomainData(samples);
+    let sum = 0;
+    for (const sample of samples) sum += sample * sample;
+    emitLevel(rmsToLevel(Math.sqrt(sum / samples.length)));
+    frame = requestAnimationFrame(tick);
+  });
+  const stop = () => {
+    cancelAnimationFrame(frame);
+    el.removeEventListener("pause", stop);
+    el.removeEventListener("ended", stop);
+    el.removeEventListener("error", stop);
+    emitLevel(0);
+  };
+  el.addEventListener("pause", stop);
+  el.addEventListener("ended", stop);
+  el.addEventListener("error", stop);
+}
+
 /** Safari and iOS only speak after a user gesture; call this from the first click. */
 export function unlockSpeech(): void {
+  if (typeof AudioContext !== "undefined") {
+    levelContext ??= new AudioContext();
+    void levelContext.resume().catch(() => {});
+  }
   if (unlocked || !speechAvailable()) return;
   const probe = new SpeechSynthesisUtterance(" ");
   probe.volume = 0;
@@ -100,6 +152,7 @@ export function listen(
   const chunks: Blob[] = [];
 
   const cleanup = () => {
+    emitLevel(0);
     if (timer !== null) window.clearInterval(timer);
     timer = null;
     stream?.getTracks().forEach((track) => track.stop());
@@ -159,6 +212,7 @@ export function listen(
         let sum = 0;
         for (const sample of samples) sum += sample * sample;
         const rms = Math.sqrt(sum / samples.length);
+        emitLevel(rmsToLevel(rms));
         const now = performance.now();
         if (rms > SPEECH_RMS) {
           speechAt ??= now;

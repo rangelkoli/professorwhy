@@ -31,20 +31,13 @@ import {
   listenAvailable,
   speak,
   speakable,
+  trackAudioLevel,
   takeSentences,
   unlockSpeech,
   type ListenHandle,
   type SpeakHandle,
 } from "@/lib/speech";
 import { textAudioUrl } from "@/lib/tts";
-
-const PHASE_LABEL: Record<string, string> = {
-  teach: "Teaching",
-  check: "Your turn",
-  reteach: "Clarifying",
-  mastery: "Show what you know",
-  done: "Topic complete",
-};
 
 type Turn = { role: "user" | "assistant"; content: string };
 
@@ -186,6 +179,7 @@ export function TutorBoard({
       }
       const el = new Audio(url);
       replyAudioRef.current = el;
+      trackAudioLevel(el);
       el.onended = () => {
         if (replyAudioRef.current !== el) return;
         replyAudioRef.current = null;
@@ -551,16 +545,6 @@ export function TutorBoard({
   const lastAssistant =
     [...turns].reverse().find((turn) => turn.role === "assistant" && turn.content)?.content ?? "";
   const objectives = doc?.objectives ?? [];
-  const mastered = objectives.filter((item) => item.mastered).length;
-  const phase = doc?.phase ?? "teach";
-  const label =
-    doc === null
-      ? "Starting your lesson…"
-      : done || phase === "done"
-        ? "Topic complete"
-        : objectives.length > 0
-          ? `${PHASE_LABEL[phase] ?? phase} · ${mastered} of ${objectives.length} mastered`
-          : (PHASE_LABEL[phase] ?? phase);
 
   return (
     <div data-tutor-stage className="relative h-full min-h-0 w-full">
@@ -602,36 +586,31 @@ export function TutorBoard({
           )}
           <div
             data-slot="tutor-panel"
-            className="flex flex-col rounded-3xl shadow-[0_4px_20px_rgba(0,0,0,0.05)] [&_form]:rounded-t-none [&_form]:shadow-none"
+            className={`flex flex-col rounded-3xl shadow-[0_4px_20px_rgba(0,0,0,0.05)] ${shown.length > 0 || (done && nextHref) ? "[&_form]:rounded-t-none" : ""} [&_form]:shadow-none`}
           >
-            <div className="rounded-t-3xl border border-b-0 border-border bg-card">
-              <div className="flex min-h-11 items-center gap-2 py-1.5 pr-1.5 pl-4">
-                <span
-                  role="status"
-                  className="min-w-0 flex-1 truncate text-xs text-muted-foreground tabular-nums"
-                >
-                  {label}
-                </span>
+            {(shown.length > 0 || (done && nextHref)) && (
+              <div className="rounded-t-3xl border border-b-0 border-border bg-card">
                 {done && nextHref && (
-                  <Button asChild size="sm" className="shrink-0 rounded-full px-3.5">
-                    <Link href={nextHref}>
-                      Next topic
-                      <ArrowRight aria-hidden="true" />
-                    </Link>
-                  </Button>
+                  <div className="flex min-h-11 items-center justify-end gap-2 py-1.5 pr-1.5 pl-4">
+                    <Button asChild size="sm" className="shrink-0 rounded-full px-3.5">
+                      <Link href={nextHref}>
+                        Next topic
+                        <ArrowRight aria-hidden="true" />
+                      </Link>
+                    </Button>
+                  </div>
                 )}
-              </div>
-              {shown.length > 0 && (
-                <div
-                  ref={logRef}
-                  role="log"
-                  aria-label="Conversation with your tutor"
-                  onScroll={(event) => {
-                    const el = event.currentTarget;
-                    pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-                  }}
-                  className="flex max-h-[min(15rem,28dvh)] flex-col gap-2.5 overflow-y-auto overscroll-contain border-t border-border/60 px-4 py-3 font-marker text-sm [scrollbar-width:thin]"
-                >
+                {shown.length > 0 && (
+                  <div
+                    ref={logRef}
+                    role="log"
+                    aria-label="Conversation with your tutor"
+                    onScroll={(event) => {
+                      const el = event.currentTarget;
+                      pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+                    }}
+                    className={`flex max-h-[min(15rem,28dvh)] flex-col gap-2.5 overflow-y-auto overscroll-contain px-4 py-3 font-marker text-sm [scrollbar-width:thin] ${done && nextHref ? "border-t border-border/60" : ""}`}
+                  >
                   {shown.map((turn, index) =>
                     turn.role === "user" ? (
                       <p
@@ -656,8 +635,9 @@ export function TutorBoard({
                     ),
                   )}
                 </div>
-              )}
-            </div>
+                )}
+              </div>
+            )}
             <ChatComposer
               objectives={objectives}
               onSubmit={send}
