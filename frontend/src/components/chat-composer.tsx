@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowUp, FileText, Mic, MicOff, Plus, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ObjectivesPopover } from "@/components/objectives-popover";
 import { Alert, AlertTitle } from "@/components/ui/alert";
@@ -20,6 +20,52 @@ function isTextFile(file: File) {
   return file.type.startsWith("text/") || TEXT_FILE.test(file.name);
 }
 
+function formatElapsed(seconds: number) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function ListeningTimer() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setSeconds((value) => value + 1), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  return <>{formatElapsed(seconds)}</>;
+}
+
+function TutorCaption({ text }: { text: string }) {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  const [now, setNow] = useState(0);
+  useEffect(() => {
+    if (words.length < 2) return;
+    const id = window.setInterval(
+      () => setNow((index) => Math.min(index + 1, words.length - 1)),
+      320,
+    );
+    return () => window.clearInterval(id);
+  }, [words.length]);
+
+  if (words.length === 0) {
+    return (
+      <p className="voice-caption voice-enter text-muted-foreground" aria-label="Tutor caption">
+        Professor Why is talking…
+      </p>
+    );
+  }
+  return (
+    <p className="voice-caption voice-enter" aria-label="Tutor caption">
+      {words.map((word, index) => (
+        <span key={index}>
+          {index > 0 && " "}
+          <span className={index < now ? undefined : index === now ? "vc-now" : "vc-later"}>
+            {word}
+          </span>
+        </span>
+      ))}
+    </p>
+  );
+}
+
 export function ChatComposer({
   onSubmit,
   busy,
@@ -29,6 +75,10 @@ export function ChatComposer({
   onMic,
   micDisabled,
   objectives,
+  listening,
+  tutorSpeaking,
+  tutorCaption = "",
+  onInterrupt,
 }: {
   onSubmit: (content: string, attachments: Attachment[]) => Promise<boolean>;
   busy?: boolean;
@@ -38,12 +88,28 @@ export function ChatComposer({
   onMic?: () => void;
   micDisabled?: boolean;
   objectives?: CanvasObjective[];
+  listening?: boolean;
+  tutorSpeaking?: boolean;
+  tutorCaption?: string;
+  onInterrupt?: () => void;
 }) {
   const [input, setInput] = useState("");
   const [attachError, setAttachError] = useState<string | null>(null);
   const [files, setFiles] = useState<Attachment[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   const sending = useRef(false);
+  const mode = listening ? "listening" : tutorSpeaking ? "speaking" : "resting";
+
+  useEffect(() => {
+    if (mode !== "speaking" || !onInterrupt) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      onInterrupt?.();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mode, onInterrupt]);
 
   async function addFiles(selected: FileList | null) {
     if (!selected) return;
@@ -102,6 +168,8 @@ export function ChatComposer({
     }
   }
 
+  const sendDisabled = busy || disabled || (!input.trim() && files.length === 0);
+
   return (
     <>
       {attachError && (
@@ -111,7 +179,9 @@ export function ChatComposer({
       )}
       <form
         onSubmit={send}
-        className="rounded-3xl border border-border bg-card p-2.5 shadow-[0_4px_20px_rgba(0,0,0,0.05)] transition-[border-color,box-shadow] focus-within:border-[#7251FA]/40 focus-within:shadow-[0_6px_24px_rgba(114,81,250,0.08)]"
+        role={mode === "resting" ? undefined : "group"}
+        aria-label={mode === "resting" ? undefined : "Voice conversation"}
+        className={`voice-composer${mode === "listening" ? " is-listening" : ""}`}
       >
         {files.length > 0 && (
           <ul className="flex flex-wrap gap-1.5 px-2 pt-2">
@@ -134,73 +204,129 @@ export function ChatComposer({
             ))}
           </ul>
         )}
-        <textarea
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              e.currentTarget.form?.requestSubmit();
-            }
-          }}
-          rows={1}
-          maxLength={MAX_MESSAGE_CHARS}
-          placeholder={placeholder}
-          aria-label="Message"
-          disabled={disabled}
-          className="field-sizing-content max-h-[30dvh] w-full resize-none bg-transparent px-3 pt-2 pb-1 font-marker text-base leading-6 outline-none [scrollbar-width:thin] placeholder:text-muted-foreground/70 disabled:opacity-50 md:max-h-48 md:text-sm"
-        />
-        <div className="flex items-center justify-between gap-2 px-0.5 pb-0.5">
-          <input
-            ref={fileInput}
-            type="file"
-            multiple
-            accept={TEXT_ACCEPT}
-            className="hidden"
-            onChange={(e) => {
-              void addFiles(e.target.files);
-              e.target.value = "";
+        {mode === "speaking" ? (
+          <TutorCaption key={tutorCaption} text={tutorCaption} />
+        ) : (
+          <textarea
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
+              }
             }}
+            rows={1}
+            maxLength={MAX_MESSAGE_CHARS}
+            placeholder={mode === "listening" ? "Listening…" : placeholder}
+            aria-label="Message"
+            disabled={disabled}
+            className="field-sizing-content max-h-[30dvh] min-h-12 w-full resize-none bg-transparent px-2.5 pt-2 pb-1.5 font-marker text-base leading-6 caret-[#5b3fd0] outline-none [scrollbar-width:thin] placeholder:text-muted-foreground/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5b3fd0] disabled:opacity-50 md:max-h-48 dark:caret-[#a897ff] dark:focus-visible:outline-[#a897ff]"
           />
-          <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => fileInput.current?.click()}
-            disabled={busy || disabled}
-            aria-label="Attach files"
-            title="Attach text files"
-            className="flex size-8 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
-          >
-            <Plus className="size-4" />
-          </button>
-          {objectives && objectives.length > 0 && <ObjectivesPopover objectives={objectives} />}
-          </div>
-          <div className="flex items-center gap-2">
-          {onMic && (
+        )}
+        <div className="voice-toolbar">
+          <div className="voice-side">
+            {mode === "listening" && (
+              <div className="voice-status voice-enter" role="status">
+                <span className="voice-meter" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span className="voice-status-text">
+                  <span className="voice-who">Listening</span>
+                  <span className="voice-meta">
+                    <ListeningTimer />
+                    <span className="voice-meta-long"> · pause to send</span>
+                  </span>
+                </span>
+              </div>
+            )}
+            {mode === "speaking" && (
+              <div className="voice-status voice-enter" role="status">
+                <span className="voice-ink" aria-hidden="true">
+                  <span className="voice-ink-env">
+                    <svg width="88" height="16" aria-hidden="true">
+                      <path
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        vectorEffect="non-scaling-stroke"
+                        d="M0 8C3.6 2 7.4 2 11 8S18.4 14 22 8S29.4 2 33 8S40.4 14 44 8S51.4 2 55 8S62.4 14 66 8S73.4 2 77 8S84.4 14 88 8"
+                      />
+                    </svg>
+                  </span>
+                </span>
+                <span className="voice-status-text voice-can-hide">
+                  <span className="voice-who">Professor Why</span>
+                  <span className="voice-meta">
+                    <span className="voice-meta-long">talk to cut in</span>
+                  </span>
+                </span>
+              </div>
+            )}
+            <input
+              ref={fileInput}
+              type="file"
+              multiple
+              accept={TEXT_ACCEPT}
+              className="hidden"
+              onChange={(e) => {
+                void addFiles(e.target.files);
+                e.target.value = "";
+              }}
+            />
             <button
               type="button"
-              onClick={onMic}
-              disabled={micDisabled}
-              aria-label={voiceActive ? "Stop voice" : "Talk to your tutor"}
-              aria-pressed={Boolean(voiceActive)}
-              title={voiceActive ? "Stop voice" : "Talk to your tutor"}
-              className={`flex size-8 items-center justify-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                voiceActive
-                  ? "border-[#5B3FD0] bg-[#5B3FD0] text-white"
-                  : "border-border text-muted-foreground hover:bg-muted hover:text-foreground"
-              }`}
+              onClick={() => fileInput.current?.click()}
+              disabled={busy || disabled}
+              aria-label="Attach files"
+              title="Attach text files"
+              className="voice-icon-btn"
             >
-              {voiceActive ? <MicOff className="size-4" /> : <Mic className="size-4" />}
+              <Plus className="size-4" />
             </button>
-          )}
-          <button
-            type="submit"
-            aria-label="Send"
-            disabled={busy || disabled || (!input.trim() && files.length === 0)}
-            className="flex size-8 items-center justify-center rounded-full bg-[#5B3FD0] text-white transition-[background-color,transform] hover:bg-[#7251FA] active:scale-95 disabled:bg-muted disabled:text-muted-foreground/60 disabled:active:scale-100"
-          >
-            <ArrowUp className="size-4" />
-          </button>
+            {objectives && objectives.length > 0 && <ObjectivesPopover objectives={objectives} />}
+          </div>
+          <div className="voice-side voice-side-end">
+            {onMic && (
+              <button
+                type="button"
+                onClick={onMic}
+                disabled={micDisabled}
+                aria-label={voiceActive ? "End voice conversation" : "Talk to your tutor"}
+                aria-pressed={Boolean(voiceActive)}
+                title={voiceActive ? "End voice" : "Talk to your tutor"}
+                className="voice-mic"
+              >
+                {voiceActive ? <MicOff className="size-4" /> : <Mic className="size-4" />}
+              </button>
+            )}
+            {mode === "speaking" ? (
+              <button
+                type="button"
+                onClick={onInterrupt}
+                aria-label="Interrupt Professor Why"
+                aria-keyshortcuts="Escape"
+                className="voice-primary is-pill"
+              >
+                <span className="vc-sq" aria-hidden="true" />
+                Interrupt
+              </button>
+            ) : (
+              <button
+                type="submit"
+                aria-label={mode === "listening" ? "Send now" : "Send"}
+                title={mode === "listening" ? "Send now" : undefined}
+                disabled={sendDisabled}
+                className="voice-primary"
+              >
+                <ArrowUp className="size-4" />
+              </button>
+            )}
           </div>
         </div>
       </form>

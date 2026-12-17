@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, ListChecks } from "lucide-react";
+import { Check, Target } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
 import type { CanvasObjective } from "@/lib/canvas";
@@ -34,10 +34,11 @@ export function ObjectivesPopover({ objectives }: { objectives: CanvasObjective[
           openAtPress.current = open;
         }}
         onClick={(e) => setOpen(e.detail === 0 ? !open : !openAtPress.current)}
-        className="flex h-8 items-center gap-1 rounded-full border border-border px-2.5 text-xs tabular-nums text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        className="voice-chip"
       >
-        <ListChecks aria-hidden="true" className="size-4" />
-        {mastered}/{objectives.length}
+        <Target aria-hidden="true" className="size-3.5" />
+        <span className="voice-chip-label">Objectives</span>
+        <span className="voice-chip-dot" aria-hidden="true" />
       </button>
       {open && (
         // Padding, not margin, fills the gap so the pointer can cross from the button into the card.
