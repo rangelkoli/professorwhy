@@ -212,3 +212,28 @@ def test_fix_wav_sizes_repairs_streaming_header():
     assert struct.unpack("<I", fixed[4:8])[0] == len(fixed) - 8
     data_idx = fixed.find(b"data")
     assert struct.unpack("<I", fixed[data_idx + 4 : data_idx + 8])[0] == len(fixed) - data_idx - 8
+
+
+def test_cartesia_failure_falls_back_to_kokoro(monkeypatch, tmp_path):
+    calls = []
+
+    class FakeKokoro:
+        def create(self, text, voice, speed, lang):
+            calls.append(text)
+            return np.array([0.1, -0.1], dtype=np.float32), 24000
+
+    def quota_exceeded(text, api_key):
+        raise RuntimeError("HTTP Error 402: Payment Required")
+
+    monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
+    monkeypatch.delenv("TTS_PROVIDER", raising=False)
+    monkeypatch.setenv("CARTESIA_API_KEY", "test-key")
+    monkeypatch.setattr(tts, "cartesia_synthesize", quota_exceeded)
+    monkeypatch.setattr(tts, "get_kokoro", lambda: FakeKokoro())
+    monkeypatch.setattr(tts, "_cartesia_retry_at", 0.0)
+
+    first = tts.synthesize("hello")
+    second = tts.synthesize("world")
+    assert first[:4] == b"RIFF"
+    assert second[:4] == b"RIFF"
+    assert calls == ["hello", "world"]

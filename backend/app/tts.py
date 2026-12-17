@@ -6,6 +6,7 @@ import os
 import struct
 import tempfile
 import threading
+import time
 import urllib.request
 import wave
 from pathlib import Path
@@ -27,6 +28,27 @@ _lock = threading.RLock()
 _kokoro = None
 _inflight: dict[Path, threading.Event] = {}
 _inflight_lock = threading.Lock()
+_cartesia_retry_at = 0.0
+CARTESIA_COOLDOWN_SECONDS = 60.0
+
+
+def _writable_dir(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".write-test"
+        probe.write_text("")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _writable_or_temp(path: Path, name: str) -> Path:
+    if _writable_dir(path):
+        return path
+    fallback = Path(tempfile.gettempdir()) / name
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback
 
 
 def wav_bytes(samples, sr: int) -> bytes:
@@ -57,7 +79,12 @@ def _download(path: Path, name: str) -> None:
 
 def _model_path(name: str, env: str) -> Path:
     override = os.getenv(env)
-    path = Path(override) if override else MODEL_DIR / name
+    if override:
+        path = Path(override)
+    else:
+        path = MODEL_DIR / name
+        if not path.exists():
+            path = _writable_or_temp(MODEL_DIR, "professorwhy-models") / name
     if not path.exists():
         _download(path, name)
     return path
@@ -70,7 +97,7 @@ def get_kokoro():
             from kokoro_onnx import Kokoro
 
             _kokoro = Kokoro(
-                str(_model_path("kokoro-v1.0.onnx", "KOKORO_MODEL_PATH")),
+                str(_model_path("kokoro-v1.0.int8.onnx", "KOKORO_MODEL_PATH")),
                 str(_model_path("voices-v1.0.bin", "KOKORO_VOICES_PATH")),
             )
         return _kokoro
@@ -78,7 +105,9 @@ def get_kokoro():
 
 def _cache_dir() -> Path:
     override = os.getenv("TTS_CACHE_DIR")
-    return Path(override) if override else CACHE_DIR
+    if override:
+        return Path(override)
+    return _writable_or_temp(CACHE_DIR, "professorwhy-tts-cache")
 
 
 def cartesia_synthesize(text: str, api_key: str) -> bytes:
@@ -139,15 +168,18 @@ def _synthesize_cached(cache_key: str, render) -> bytes:
         if path.exists():
             return path.read_bytes()
         data = render()
-        cache.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=cache, suffix=".wav")
         try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            os.replace(tmp, path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+            cache.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=cache, suffix=".wav")
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                os.replace(tmp, path)
+            except BaseException:
+                Path(tmp).unlink(missing_ok=True)
+                raise
+        except OSError as exc:
+            logger.warning("Could not cache TTS audio: %s", exc)
         return data
     finally:
         with _inflight_lock:
@@ -155,22 +187,7 @@ def _synthesize_cached(cache_key: str, render) -> bytes:
         done.set()
 
 
-def synthesize(text: str) -> bytes:
-    provider = os.getenv("TTS_PROVIDER", "cartesia").strip().lower() or "cartesia"
-    if provider not in ("kokoro", "cartesia"):
-        raise ValueError(f"Unknown TTS_PROVIDER {provider!r}; expected 'kokoro' or 'cartesia'")
-    if provider == "cartesia":
-        api_key = os.getenv("CARTESIA_API_KEY")
-        if not api_key:
-            raise RuntimeError(
-                "CARTESIA_API_KEY is required when TTS_PROVIDER=cartesia. "
-                "Set CARTESIA_API_KEY, or set TTS_PROVIDER=kokoro for local development."
-            )
-        model = os.getenv("CARTESIA_MODEL_ID", CARTESIA_MODEL)
-        voice = os.getenv("CARTESIA_VOICE_ID", CARTESIA_VOICE)
-        speed = float(os.getenv("CARTESIA_SPEED", "1.0"))
-        key = hashlib.sha256(f"cartesia|{model}|{voice}|{speed}|{text}".encode()).hexdigest()
-        return _synthesize_cached(key, lambda: cartesia_synthesize(text, api_key))
+def _synthesize_kokoro(text: str) -> bytes:
     voice = os.getenv("KOKORO_VOICE", "af_heart")
     speed = float(os.getenv("KOKORO_SPEED", "1.0"))
     key = hashlib.sha256(f"{voice}|{speed}|{text}".encode()).hexdigest()
@@ -181,3 +198,28 @@ def synthesize(text: str) -> bytes:
         return wav_bytes(samples, sr)
 
     return _synthesize_cached(key, render)
+
+
+def synthesize(text: str) -> bytes:
+    global _cartesia_retry_at
+    provider = os.getenv("TTS_PROVIDER", "cartesia").strip().lower() or "cartesia"
+    if provider not in ("kokoro", "cartesia"):
+        raise ValueError(f"Unknown TTS_PROVIDER {provider!r}; expected 'kokoro' or 'cartesia'")
+    if provider == "cartesia":
+        api_key = os.getenv("CARTESIA_API_KEY")
+        if not api_key:
+            raise RuntimeError(
+                "CARTESIA_API_KEY is required when TTS_PROVIDER=cartesia. "
+                "Set CARTESIA_API_KEY, or set TTS_PROVIDER=kokoro for local development."
+            )
+        if time.monotonic() >= _cartesia_retry_at:
+            model = os.getenv("CARTESIA_MODEL_ID", CARTESIA_MODEL)
+            voice = os.getenv("CARTESIA_VOICE_ID", CARTESIA_VOICE)
+            speed = float(os.getenv("CARTESIA_SPEED", "1.0"))
+            key = hashlib.sha256(f"cartesia|{model}|{voice}|{speed}|{text}".encode()).hexdigest()
+            try:
+                return _synthesize_cached(key, lambda: cartesia_synthesize(text, api_key))
+            except Exception as exc:
+                _cartesia_retry_at = time.monotonic() + CARTESIA_COOLDOWN_SECONDS
+                logger.warning("Cartesia TTS failed (%s); falling back to Kokoro", exc)
+    return _synthesize_kokoro(text)
