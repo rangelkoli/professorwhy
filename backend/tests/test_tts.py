@@ -230,10 +230,121 @@ def test_cartesia_failure_falls_back_to_kokoro(monkeypatch, tmp_path):
     monkeypatch.setenv("CARTESIA_API_KEY", "test-key")
     monkeypatch.setattr(tts, "cartesia_synthesize", quota_exceeded)
     monkeypatch.setattr(tts, "get_kokoro", lambda: FakeKokoro())
-    monkeypatch.setattr(tts, "_cartesia_retry_at", 0.0)
+    monkeypatch.setattr(tts, "_cooldown_until", {})
 
     first = tts.synthesize("hello")
     second = tts.synthesize("world")
     assert first[:4] == b"RIFF"
     assert second[:4] == b"RIFF"
     assert calls == ["hello", "world"]
+    assert "cartesia" in tts._cooldown_until
+
+
+def test_gemini_synthesize_posts_request_and_caches(monkeypatch, tmp_path):
+    import base64
+    import json
+    from urllib.request import Request
+
+    calls = []
+    wav = tts.wav_bytes(np.zeros(10), 24000)
+    response = {
+        "steps": [
+            {"type": "thought", "content": [{"type": "text", "text": "thinking"}]},
+            {"type": "model_output", "content": [{"type": "audio", "mime_type": "audio/wav", "data": base64.b64encode(wav).decode()}]},
+        ]
+    }
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            return json.dumps(response).encode()
+
+    def fake_urlopen(req, timeout):
+        calls.append(req)
+        return FakeResponse()
+
+    monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("TTS_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+    monkeypatch.delenv("GEMINI_TTS_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_TTS_VOICE", raising=False)
+    monkeypatch.setattr(tts, "_cooldown_until", {})
+    monkeypatch.setattr(tts.urllib.request, "urlopen", fake_urlopen)
+
+    first = tts.synthesize("hello")
+    second = tts.synthesize("hello")
+    assert first == second == wav
+    assert len(calls) == 1
+    req = calls[0]
+    assert isinstance(req, Request)
+    assert req.full_url == tts.GEMINI_TTS_URL
+    assert req.get_header("X-goog-api-key") == "gemini-key"
+    body = json.loads(req.data)
+    assert body["model"] == "gemini-3.8-flash-lite-tts"
+    assert body["input"] == [{"type": "user_input", "content": [{"type": "text", "text": "hello"}]}]
+    assert body["response_format"] == {"type": "audio", "mime_type": "audio/wav", "sample_rate": 24000}
+    assert body["generation_config"] == {"speech_config": [{"voice": "Kore"}]}
+    expected = f"{hashlib.sha256(b'gemini|gemini-3.8-flash-lite-tts|Kore|hello').hexdigest()}.wav"
+    assert [p.name for p in tmp_path.glob("*.wav")] == [expected]
+
+
+def test_gemini_synthesize_raises_without_audio(monkeypatch):
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            return b'{"steps": [{"type": "model_output", "content": []}]}'
+
+    monkeypatch.setattr(tts.urllib.request, "urlopen", lambda req, timeout: FakeResponse())
+    with pytest.raises(RuntimeError, match="Gemini TTS returned no audio"):
+        tts.gemini_synthesize("hello", "key")
+
+
+def test_gemini_without_key_raises_and_never_uses_kokoro(monkeypatch):
+    kokoro_calls = []
+    monkeypatch.setenv("TTS_PROVIDER", "gemini")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(tts, "get_kokoro", lambda: kokoro_calls.append(1))
+
+    with pytest.raises(RuntimeError) as exc:
+        tts.synthesize("hello")
+    assert str(exc.value) == (
+        "GEMINI_API_KEY is required when TTS_PROVIDER=gemini. "
+        "Set GEMINI_API_KEY, or set TTS_PROVIDER=kokoro for local development."
+    )
+    assert kokoro_calls == []
+
+
+def test_gemini_failure_falls_back_to_kokoro(monkeypatch, tmp_path):
+    calls = []
+
+    class FakeKokoro:
+        def create(self, text, voice, speed, lang):
+            calls.append(text)
+            return np.array([0.1, -0.1], dtype=np.float32), 24000
+
+    def boom(text, api_key):
+        raise RuntimeError("Gemini TTS returned no audio")
+
+    monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("TTS_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+    monkeypatch.setattr(tts, "gemini_synthesize", boom)
+    monkeypatch.setattr(tts, "get_kokoro", lambda: FakeKokoro())
+    monkeypatch.setattr(tts, "_cooldown_until", {})
+
+    first = tts.synthesize("hello")
+    second = tts.synthesize("world")
+    assert first[:4] == b"RIFF"
+    assert second[:4] == b"RIFF"
+    assert calls == ["hello", "world"]
+    assert "gemini" in tts._cooldown_until

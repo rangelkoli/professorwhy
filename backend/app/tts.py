@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import io
 import json
@@ -20,6 +21,9 @@ CARTESIA_URL = "https://api.cartesia.ai/tts/bytes"
 CARTESIA_VERSION = "2026-08-14"
 CARTESIA_MODEL = "sonic-3.6"
 CARTESIA_VOICE = "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"  # Skylar
+GEMINI_TTS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
+GEMINI_TTS_VOICE = "Kore"
 MODEL_DIR = Path(__file__).resolve().parent.parent / "models"
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache" / "tts"
 SAMPLE_RATE = 24000
@@ -28,8 +32,8 @@ _lock = threading.RLock()
 _kokoro = None
 _inflight: dict[Path, threading.Event] = {}
 _inflight_lock = threading.Lock()
-_cartesia_retry_at = 0.0
-CARTESIA_COOLDOWN_SECONDS = 60.0
+_cooldown_until: dict[str, float] = {}
+TTS_COOLDOWN_SECONDS = 60.0
 
 
 def _writable_dir(path: Path) -> bool:
@@ -136,6 +140,51 @@ def cartesia_synthesize(text: str, api_key: str) -> bytes:
         return _fix_wav_sizes(res.read())
 
 
+def _find_audio(obj):
+    if isinstance(obj, dict):
+        mime = obj.get("mime_type") or obj.get("mimeType") or ""
+        if obj.get("type") == "audio" or (isinstance(mime, str) and mime.startswith("audio/")):
+            data = obj.get("data")
+            if isinstance(data, str) and data:
+                return data
+        for value in obj.values():
+            found = _find_audio(value)
+            if found:
+                return found
+    elif isinstance(obj, list):
+        for value in obj:
+            found = _find_audio(value)
+            if found:
+                return found
+    return None
+
+
+def gemini_synthesize(text: str, api_key: str) -> bytes:
+    model = os.getenv("GEMINI_TTS_MODEL", GEMINI_TTS_MODEL)
+    voice = os.getenv("GEMINI_TTS_VOICE", GEMINI_TTS_VOICE)
+    payload = {
+        "model": model,
+        "input": [{"type": "user_input", "content": [{"type": "text", "text": text}]}],
+        "response_format": {"type": "audio", "mime_type": "audio/wav", "sample_rate": SAMPLE_RATE},
+        "generation_config": {"speech_config": [{"voice": voice}]},
+    }
+    req = urllib.request.Request(
+        GEMINI_TTS_URL,
+        data=json.dumps(payload).encode(),
+        headers={
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as res:
+        body = json.loads(res.read())
+    data = _find_audio(body.get("steps", []))
+    if not data:
+        raise RuntimeError("Gemini TTS returned no audio")
+    return base64.b64decode(data)
+
+
 def _fix_wav_sizes(data: bytes) -> bytes:
     if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
         return data
@@ -200,26 +249,39 @@ def _synthesize_kokoro(text: str) -> bytes:
     return _synthesize_cached(key, render)
 
 
-def synthesize(text: str) -> bytes:
-    global _cartesia_retry_at
-    provider = os.getenv("TTS_PROVIDER", "cartesia").strip().lower() or "cartesia"
-    if provider not in ("kokoro", "cartesia"):
-        raise ValueError(f"Unknown TTS_PROVIDER {provider!r}; expected 'kokoro' or 'cartesia'")
+def _synthesize_cloud(provider: str, text: str, api_key: str) -> bytes:
     if provider == "cartesia":
-        api_key = os.getenv("CARTESIA_API_KEY")
-        if not api_key:
-            raise RuntimeError(
-                "CARTESIA_API_KEY is required when TTS_PROVIDER=cartesia. "
-                "Set CARTESIA_API_KEY, or set TTS_PROVIDER=kokoro for local development."
-            )
-        if time.monotonic() >= _cartesia_retry_at:
-            model = os.getenv("CARTESIA_MODEL_ID", CARTESIA_MODEL)
-            voice = os.getenv("CARTESIA_VOICE_ID", CARTESIA_VOICE)
-            speed = float(os.getenv("CARTESIA_SPEED", "1.0"))
-            key = hashlib.sha256(f"cartesia|{model}|{voice}|{speed}|{text}".encode()).hexdigest()
-            try:
-                return _synthesize_cached(key, lambda: cartesia_synthesize(text, api_key))
-            except Exception as exc:
-                _cartesia_retry_at = time.monotonic() + CARTESIA_COOLDOWN_SECONDS
-                logger.warning("Cartesia TTS failed (%s); falling back to Kokoro", exc)
+        model = os.getenv("CARTESIA_MODEL_ID", CARTESIA_MODEL)
+        voice = os.getenv("CARTESIA_VOICE_ID", CARTESIA_VOICE)
+        speed = float(os.getenv("CARTESIA_SPEED", "1.0"))
+        key = hashlib.sha256(f"cartesia|{model}|{voice}|{speed}|{text}".encode()).hexdigest()
+        render = cartesia_synthesize
+    else:
+        model = os.getenv("GEMINI_TTS_MODEL", GEMINI_TTS_MODEL)
+        voice = os.getenv("GEMINI_TTS_VOICE", GEMINI_TTS_VOICE)
+        key = hashlib.sha256(f"gemini|{model}|{voice}|{text}".encode()).hexdigest()
+        render = gemini_synthesize
+    return _synthesize_cached(key, lambda: render(text, api_key))
+
+
+def synthesize(text: str) -> bytes:
+    provider = os.getenv("TTS_PROVIDER", "cartesia").strip().lower() or "cartesia"
+    if provider not in ("kokoro", "cartesia", "gemini"):
+        raise ValueError(f"Unknown TTS_PROVIDER {provider!r}; expected 'kokoro', 'cartesia', or 'gemini'")
+    if provider == "kokoro":
+        return _synthesize_kokoro(text)
+    env_key = "CARTESIA_API_KEY" if provider == "cartesia" else "GEMINI_API_KEY"
+    api_key = os.getenv(env_key)
+    if not api_key:
+        raise RuntimeError(
+            f"{env_key} is required when TTS_PROVIDER={provider}. "
+            f"Set {env_key}, or set TTS_PROVIDER=kokoro for local development."
+        )
+    if time.monotonic() < _cooldown_until.get(provider, 0.0):
+        return _synthesize_kokoro(text)
+    try:
+        return _synthesize_cloud(provider, text, api_key)
+    except Exception as exc:
+        _cooldown_until[provider] = time.monotonic() + TTS_COOLDOWN_SECONDS
+        logger.warning("%s TTS failed (%s); falling back to Kokoro", provider.capitalize(), exc)
     return _synthesize_kokoro(text)
