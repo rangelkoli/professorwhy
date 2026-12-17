@@ -21,7 +21,14 @@ import {
   visibleMoves,
   wordCount,
 } from "./board.ts";
-import { cancelSpeech, speak, speakable, speechAvailable, takeSentences } from "./speech.ts";
+import {
+  cancelSpeech,
+  speak,
+  speakable,
+  speechAvailable,
+  takeParagraphs,
+  takeSentences,
+} from "./speech.ts";
 
 const beat = (say, write) => ({ say, write });
 
@@ -39,6 +46,16 @@ test("takeSentences waits for a whole sentence before speaking it", () => {
     sentences: ["unfinished tail"],
     rest: "",
   });
+});
+
+test("takeParagraphs splits streamed prose on blank lines", () => {
+  assert.deepEqual(takeParagraphs("Only one paragraph."), {
+    paragraphs: [],
+    rest: "Only one paragraph.",
+  });
+  assert.deepEqual(takeParagraphs("One.\n\nTwo"), { paragraphs: ["One."], rest: "Two" });
+  assert.deepEqual(takeParagraphs("One.\n\nTwo.\n\n"), { paragraphs: ["One.", "Two."], rest: "" });
+  assert.deepEqual(takeParagraphs("tail", true), { paragraphs: ["tail"], rest: "" });
 });
 
 test("speakable strips math and markdown markup", () => {

@@ -32,7 +32,7 @@ import {
   speak,
   speakable,
   trackAudioLevel,
-  takeSentences,
+  takeParagraphs,
   unlockSpeech,
   type ListenHandle,
   type SpeakHandle,
@@ -45,6 +45,21 @@ const ChatMarkdown = dynamic(() => import("@/components/chat-markdown"));
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Request failed";
+}
+
+function chunkSpeech(text: string, max = 500): string[] {
+  const chunks: string[] = [];
+  let rest = text;
+  while (rest.length > max) {
+    const sentence = rest.slice(0, max + 1).match(/^[\s\S]*[.?!](?=\s)/);
+    let cut = sentence && sentence[0].length <= max ? sentence[0].length : rest.slice(0, max).lastIndexOf(" ");
+    if (cut <= 0) cut = max;
+    const chunk = rest.slice(0, cut).trim();
+    if (chunk) chunks.push(chunk);
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) chunks.push(rest);
+  return chunks;
 }
 
 export function TutorBoard({
@@ -93,6 +108,7 @@ export function TutorBoard({
   const speakingRef = useRef(false);
   const [speaking, setSpeaking] = useState(false);
   const [speechCaption, setSpeechCaption] = useState("");
+  const [speechAudio, setSpeechAudio] = useState<HTMLAudioElement | null>(null);
   const streamDoneRef = useRef(true);
   const speechBufferRef = useRef("");
   const tokenRef = useRef<string | null>(null);
@@ -120,6 +136,8 @@ export function TutorBoard({
 
   const speakFallback = useCallback((spoken: string, onEnd: () => void) => {
     cancelSpeech();
+    setSpeechCaption(spoken);
+    setSpeechAudio(null);
     let finished = false;
     const finish = () => {
       if (finished) return;
@@ -144,11 +162,19 @@ export function TutorBoard({
     if (!next) {
       currentSpeechRef.current = null;
       setSpeechCaption("");
+      setSpeechAudio(null);
       if (streamDoneRef.current && voiceRef.current) startListenRef.current();
       return;
     }
     currentSpeechRef.current = next;
-    setSpeechCaption(next.text);
+    setSpeechCaption("");
+    setSpeechAudio(null);
+    const following = speechQueueRef.current[0];
+    if (following) {
+      void textAudioUrl(following.text, (refresh) =>
+        getToken(refresh ? { skipCache: true } : undefined),
+      );
+    }
     if (next.ops) {
       const updated = applyCanvasOps(docRef.current, next.ops);
       setDocState({ ...updated, version: next.version ?? docRef.current.version });
@@ -180,6 +206,11 @@ export function TutorBoard({
       const el = new Audio(url);
       replyAudioRef.current = el;
       trackAudioLevel(el);
+      el.onplaying = () => {
+        if (replyAudioRef.current !== el) return;
+        setSpeechCaption(next.text);
+        setSpeechAudio(el);
+      };
       el.onended = () => {
         if (replyAudioRef.current !== el) return;
         replyAudioRef.current = null;
@@ -201,16 +232,16 @@ export function TutorBoard({
     (chunk: string) => {
       const spoken = speakable(chunk);
       if (!spoken) return;
-      speechQueueRef.current.push({ text: spoken });
+      for (const text of chunkSpeech(spoken)) speechQueueRef.current.push({ text });
       playNextSpeechRef.current();
     },
     [],
   );
 
   const flushSpeechBuffer = useCallback(() => {
-    const { sentences } = takeSentences(speechBufferRef.current, true);
+    const { paragraphs } = takeParagraphs(speechBufferRef.current, true);
     speechBufferRef.current = "";
-    for (const sentence of sentences) enqueueSpeech(sentence);
+    for (const paragraph of paragraphs) enqueueSpeech(paragraph);
   }, [enqueueSpeech]);
 
   const runStream = useCallback(
@@ -244,9 +275,9 @@ export function TutorBoard({
             setTurns((prev) => [...prev.slice(0, -1), { role: "assistant", content: text }]);
             if (!voiceRef.current) return;
             speechBufferRef.current += delta;
-            const { sentences, rest } = takeSentences(speechBufferRef.current);
+            const { paragraphs, rest } = takeParagraphs(speechBufferRef.current);
             speechBufferRef.current = rest;
-            for (const sentence of sentences) enqueueSpeech(sentence);
+            for (const paragraph of paragraphs) enqueueSpeech(paragraph);
           },
           onCanvas: (ops, version) => {
             if (!voiceRef.current) {
@@ -365,6 +396,7 @@ export function TutorBoard({
       speakingRef.current = false;
       setSpeaking(false);
       setSpeechCaption("");
+      setSpeechAudio(null);
       if (started.current === key) started.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -447,6 +479,7 @@ export function TutorBoard({
     speakingRef.current = false;
     setSpeaking(false);
     setSpeechCaption("");
+    setSpeechAudio(null);
     streamDoneRef.current = true;
     stopReplyAudio();
     speakRef.current?.stop();
@@ -542,8 +575,6 @@ export function TutorBoard({
   const shown = turns
     .filter((turn, index) => turn.content || (busy && index === turns.length - 1))
     .slice(-2);
-  const lastAssistant =
-    [...turns].reverse().find((turn) => turn.role === "assistant" && turn.content)?.content ?? "";
   const objectives = doc?.objectives ?? [];
 
   return (
@@ -649,7 +680,8 @@ export function TutorBoard({
               micDisabled={doc === null || Boolean(loadError)}
               listening={listening}
               tutorSpeaking={speaking}
-              tutorCaption={speechCaption || lastAssistant}
+              tutorCaption={speechCaption}
+              tutorAudio={speechAudio}
               onInterrupt={interrupt}
             />
           </div>

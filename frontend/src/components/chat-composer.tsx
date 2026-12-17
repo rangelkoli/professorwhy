@@ -34,17 +34,26 @@ function ListeningTimer() {
   return <>{formatElapsed(seconds)}</>;
 }
 
-function TutorCaption({ text }: { text: string }) {
+function TutorCaption({ text, audio }: { text: string; audio?: HTMLAudioElement | null }) {
   const words = text.trim().split(/\s+/).filter(Boolean);
   const [now, setNow] = useState(0);
   useEffect(() => {
     if (words.length < 2) return;
+    if (audio) {
+      const id = window.setInterval(() => {
+        const duration = audio.duration;
+        const fraction =
+          Number.isFinite(duration) && duration > 0 ? audio.currentTime / duration : 0;
+        setNow(Math.min(words.length - 1, Math.max(0, Math.floor(fraction * words.length))));
+      }, 80);
+      return () => window.clearInterval(id);
+    }
     const id = window.setInterval(
       () => setNow((index) => Math.min(index + 1, words.length - 1)),
       320,
     );
     return () => window.clearInterval(id);
-  }, [words.length]);
+  }, [words.length, audio]);
 
   if (words.length === 0) {
     return (
@@ -79,6 +88,7 @@ export function ChatComposer({
   listening,
   tutorSpeaking,
   tutorCaption = "",
+  tutorAudio,
   onInterrupt,
 }: {
   onSubmit: (content: string, attachments: Attachment[]) => Promise<boolean>;
@@ -92,6 +102,7 @@ export function ChatComposer({
   listening?: boolean;
   tutorSpeaking?: boolean;
   tutorCaption?: string;
+  tutorAudio?: HTMLAudioElement | null;
   onInterrupt?: () => void;
 }) {
   const [input, setInput] = useState("");
@@ -218,7 +229,7 @@ export function ChatComposer({
           </ul>
         )}
         {mode === "speaking" ? (
-          <TutorCaption key={tutorCaption} text={tutorCaption} />
+          <TutorCaption key={tutorCaption} text={tutorCaption} audio={tutorAudio} />
         ) : (
           <textarea
             value={input}

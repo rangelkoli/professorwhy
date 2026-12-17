@@ -121,6 +121,23 @@ export function takeSentences(buffer: string, final = false): { sentences: strin
   return { sentences, rest };
 }
 
+export function takeParagraphs(buffer: string, final = false): { paragraphs: string[]; rest: string } {
+  const paragraphs: string[] = [];
+  let rest = buffer;
+  for (;;) {
+    const match = rest.match(/\n\s*\n/);
+    if (!match || match.index === undefined) break;
+    const paragraph = rest.slice(0, match.index).trim();
+    if (paragraph) paragraphs.push(paragraph);
+    rest = rest.slice(match.index + match[0].length);
+  }
+  if (final && rest.trim()) {
+    paragraphs.push(rest.trim());
+    rest = "";
+  }
+  return { paragraphs, rest };
+}
+
 export const listenAvailable = (): boolean =>
   typeof window !== "undefined" &&
   typeof MediaRecorder !== "undefined" &&
