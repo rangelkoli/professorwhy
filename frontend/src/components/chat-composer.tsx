@@ -181,8 +181,13 @@ export function ChatComposer({
         onSubmit={send}
         role={mode === "resting" ? undefined : "group"}
         aria-label={mode === "resting" ? undefined : "Voice conversation"}
-        className={`voice-composer${mode === "listening" ? " is-listening" : ""}`}
+        className={`voice-composer${mode === "resting" ? "" : ` is-${mode}`}`}
       >
+        <span className="voice-aurora" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+        </span>
         {files.length > 0 && (
           <ul className="flex flex-wrap gap-1.5 px-2 pt-2">
             {files.map((file) => (
