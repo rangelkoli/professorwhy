@@ -36,7 +36,7 @@ _inflight_lock = threading.Lock()
 _cooldown_until: dict[str, float] = {}
 TTS_COOLDOWN_SECONDS = 60.0
 RATE_LIMIT_RETRIES = 2
-RATE_LIMIT_WAIT_LIMIT = 10.0
+RATE_LIMIT_WAIT_LIMIT = 15.0
 
 
 def _writable_dir(path: Path) -> bool:
