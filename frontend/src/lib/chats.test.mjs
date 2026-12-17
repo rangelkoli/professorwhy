@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { fallbackChatTitle } from "./chats.ts";
+import { fallbackChatTitle, listChats } from "./chats.ts";
+
+test("listChats uses the configured API URL or the IPv4 loopback default", async (t) => {
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => Response.json({ chats: [] }));
+  const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
+
+  await listChats("test-token");
+
+  assert.equal(fetchMock.mock.calls[0].arguments[0], `${apiUrl}/api/chats`);
+});
 
 test("fallbackChatTitle collapses whitespace and trims", () => {
   assert.equal(fallbackChatTitle("  Why   is\n the sky blue?  "), "Why is the sky blue?");
