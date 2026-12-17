@@ -2106,12 +2106,14 @@ async def stream_tutor(
         except Exception as exc:
             body = getattr(exc, "body", None)
             error = body.get("error", {}) if isinstance(body, dict) else {}
+            response = getattr(exc, "response", None)
             logger.error(
-                "Tutor stream failed: %s status=%s code=%s message=%s",
+                "Tutor stream failed: %s status=%s code=%s message=%s body=%s",
                 type(exc).__name__,
                 getattr(exc, "status_code", None),
                 error.get("code"),
                 error.get("message"),
+                getattr(response, "text", "")[:300],
             )
             if message:
                 try:
