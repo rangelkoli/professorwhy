@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { ObjectivesPopover } from "@/components/objectives-popover";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import type { CanvasObjective } from "@/lib/canvas";
+import { onVoiceLevel } from "@/lib/speech";
 
 export type Attachment = { name: string; content: string };
 
@@ -98,7 +99,13 @@ export function ChatComposer({
   const [files, setFiles] = useState<Attachment[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   const sending = useRef(false);
+  const form = useRef<HTMLFormElement>(null);
   const mode = listening ? "listening" : tutorSpeaking ? "speaking" : "resting";
+
+  useEffect(
+    () => onVoiceLevel((level) => form.current?.style.setProperty("--vc-level", level.toFixed(3))),
+    [],
+  );
 
   useEffect(() => {
     if (mode !== "speaking" || !onInterrupt) return;
@@ -178,11 +185,17 @@ export function ChatComposer({
         </Alert>
       )}
       <form
+        ref={form}
         onSubmit={send}
         role={mode === "resting" ? undefined : "group"}
         aria-label={mode === "resting" ? undefined : "Voice conversation"}
-        className={`voice-composer${mode === "listening" ? " is-listening" : ""}`}
+        className={`voice-composer${mode === "resting" ? "" : ` is-${mode}`}`}
       >
+        <span className="voice-aurora" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+        </span>
         {files.length > 0 && (
           <ul className="flex flex-wrap gap-1.5 px-2 pt-2">
             {files.map((file) => (

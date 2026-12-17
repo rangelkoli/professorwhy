@@ -754,9 +754,70 @@
     border: 1px solid var(--border);
     border-radius: 28px;
     background: var(--card);
+    position: relative;
+    isolation: isolate;
     padding: 12px 12px 10px;
     box-shadow: var(--vc-shadow);
     transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  }
+  /* Paints above the card background and below content; the composer itself stays unclipped so focus rings show. */
+  .voice-aurora {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    overflow: hidden;
+    border-radius: inherit;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.5s ease;
+  }
+  .voice-aurora i {
+    position: absolute;
+    bottom: -30px;
+    width: 44%;
+    height: 52px;
+    border-radius: 50% 50% 0 0;
+    background: var(--vc-glow);
+    filter: blur(24px);
+    transform-origin: bottom;
+    scale: 1 calc(0.8 + var(--vc-level, 0) * var(--k));
+    transition: scale 0.12s ease-out;
+    animation: vc-aurora-drift 14s ease-in-out infinite alternate;
+  }
+  .voice-aurora i:nth-child(1) {
+    left: 0;
+    --vc-glow: var(--vc-glow-1);
+    --k: 0.45;
+  }
+  .voice-aurora i:nth-child(2) {
+    left: 28%;
+    --vc-glow: var(--vc-glow-2);
+    --k: 0.6;
+    animation-delay: -5s;
+  }
+  .voice-aurora i:nth-child(3) {
+    left: 56%;
+    --vc-glow: var(--vc-glow-3);
+    --k: 0.5;
+    animation-delay: -9s;
+  }
+  .voice-composer.is-listening .voice-aurora,
+  .voice-composer.is-speaking .voice-aurora {
+    opacity: 0.26;
+  }
+  .dark .voice-composer.is-listening .voice-aurora,
+  .dark .voice-composer.is-speaking .voice-aurora {
+    opacity: 0.34;
+  }
+  .voice-composer.is-listening {
+    --vc-glow-1: #7dd3fc;
+    --vc-glow-2: #60a5fa;
+    --vc-glow-3: #a5b4fc;
+  }
+  .voice-composer.is-speaking {
+    --vc-glow-1: #7251fa;
+    --vc-glow-2: #f472b6;
+    --vc-glow-3: #8b5cf6;
   }
   .dark .voice-composer {
     --vc-upcoming: #77748a;
@@ -1032,6 +1093,14 @@
   }
 }
 
+@keyframes vc-aurora-drift {
+  from {
+    translate: -3% 0;
+  }
+  to {
+    translate: 4% 0;
+  }
+}
 @keyframes vc-level {
   0% {
     transform: scaleY(var(--s));
@@ -1102,5 +1171,8 @@
   }
   .voice-ink-env {
     transform: scaleY(0.7);
+  }
+  .voice-aurora i {
+    scale: 1;
   }
 }
