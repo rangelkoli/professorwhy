@@ -5,6 +5,7 @@ import {
   actionCost,
   actionProgress,
   actionSpans,
+  audioAdvanceMs,
   beatDurationMs,
   beatHoldMs,
   beatWriteMs,
@@ -15,8 +16,10 @@ import {
   easeOutCubic,
   MAX_BEAT_MS,
   MIN_BEAT_MS,
+  pathPointAt,
   speechMs,
   SPEAKING_RATE_WPS,
+  visibleFocusFrame,
   visibleMarks,
   visibleMoves,
   wordCount,
@@ -228,6 +231,14 @@ test("a single action spans the whole beat", () => {
   assert.deepEqual(actionSpans(plain, 2000), [{ start: 0, end: 1 }]);
 });
 
+test("audio advance waits for the writing window to finish after a short clip", () => {
+  assert.equal(audioAdvanceMs(1200, 600, 0), 600);
+  assert.equal(audioAdvanceMs(1200, 1200, 0), 0);
+  assert.equal(audioAdvanceMs(1200, 600, 400), 600);
+  assert.equal(audioAdvanceMs(1200, 1200, 400), 400);
+  assert.equal(audioAdvanceMs(1200, 1800, 0), 0);
+});
+
 test("action progress maps a beat fraction onto its span", () => {
   const span = { start: 0.25, end: 0.75 };
   assert.equal(actionProgress(span, 0.1), 0);
@@ -253,9 +264,10 @@ test("speech wrapper ignores stale callbacks and falls back on blocked speech", 
 
     let firstEnded = 0;
     let secondEnded = 0;
-    speak("first", () => firstEnded++);
+    speak("first", () => firstEnded++, 1.5);
     speak("second", () => secondEnded++);
     const [first, second] = spoken;
+    assert.equal(first.rate, 1.5);
     first.onend?.();
     assert.equal(firstEnded, 0, "replaced utterance must not end the new beat");
     const endSecond = second.onend;
@@ -302,6 +314,16 @@ test("visible marks follow beat progress directly when a beat has a hold", () =>
   assert.equal(held[0].progress, 1);
 });
 
+test("path point follows each segment by distance and clamps to the path", () => {
+  const path = [[0, 0], [10, 0], [10, 30]];
+  assert.deepEqual(pathPointAt(path, 0), [0, 0]);
+  assert.deepEqual(pathPointAt(path, 0.25), [10, 0]);
+  assert.deepEqual(pathPointAt(path, 0.625), [10, 15]);
+  assert.deepEqual(pathPointAt(path, 2), [10, 30]);
+  assert.equal(pathPointAt([], 0.5), null);
+  assert.deepEqual(pathPointAt([[4, 8], [4, 8]], 0.5), [4, 8]);
+});
+
 test("focus dims only when at least one visible mark matches", () => {
   const beat = (id, focus) => ({
     say: "x",
@@ -338,6 +360,18 @@ test("moves animate from the previous position without snapping back", () => {
   assert.equal(done[0].dx, 120);
 });
 
+test("focus frame travels between consecutive focused marks and honors reduced motion", () => {
+  const beats = [
+    { say: "First item.", write: [{ op: "box", id: "first", at: [40, 100], w: 40, h: 30 }], focus: ["first"] },
+    { say: "Compare it to the second.", write: [{ op: "box", id: "second", at: [200, 100], w: 40, h: 30 }], focus: ["second"] },
+  ];
+  assert.equal(visibleFocusFrame(beats, 1, 0, false, [null, null]).x, 32);
+  assert.equal(visibleFocusFrame(beats, 1, 0.5, false, [null, null]).x, 112);
+  assert.equal(visibleFocusFrame(beats, 1, 1, false, [null, null]).x, 192);
+  assert.equal(visibleFocusFrame(beats, 1, 0.5, true, [null, null]), null);
+  assert.equal(visibleFocusFrame(beats, 0, 0.5, false, [null]), null);
+});
+
 test("clear resets move offsets and anchors for reused ids", () => {
   const beats = [
     { say: "one", write: [{ op: "circle", id: "p", at: [40, 40], r: 5 }, { op: "move", target: "p", to: [200, 200] }] },
@@ -345,4 +379,17 @@ test("clear resets move offsets and anchors for reused ids", () => {
   ];
   const moves = visibleMoves(beats, 1, 1, false, []);
   assert.deepEqual(moves, []);
+});
+
+test("clear fades existing marks before removing them", () => {
+  const beats = [
+    { say: "one", write: [{ op: "box", id: "a", at: [10, 10], w: 40, h: 30 }] },
+    { say: "two", write: [{ op: "clear" }, { op: "circle", id: "b", at: [100, 100], r: 20 }] },
+  ];
+  const half = visibleMarks(beats, 1, 0.25, false, []);
+  assert.equal(half.length, 1);
+  assert.ok(half[0].fade > 0 && half[0].fade < 1);
+  const done = visibleMarks(beats, 1, 1, false, []);
+  assert.equal(done.length, 1);
+  assert.equal(done[0].action.id, "b");
 });

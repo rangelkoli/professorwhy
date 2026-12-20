@@ -127,15 +127,46 @@ export const actionProgress = (span: ActionSpan, beatProgress: number): number =
   return (beatProgress - span.start) / Math.max(1e-6, span.end - span.start);
 };
 
+/** Wait after audio ends until the writing window and hold have both finished. */
+export const audioAdvanceMs = (writeMs: number, audioElapsedMs: number, holdMs: number): number =>
+  Math.max(holdMs, Math.max(0, writeMs - audioElapsedMs));
+
+export const pathPointAt = (points: readonly Point[], progress: number): Point | null => {
+  if (points.length === 0) return null;
+  if (points.length === 1) return points[0];
+
+  const lengths = points.slice(1).map((point, index) => {
+    const previous = points[index];
+    return Math.hypot(point[0] - previous[0], point[1] - previous[1]);
+  });
+  const total = lengths.reduce((sum, length) => sum + length, 0);
+  if (total === 0) return points[0];
+
+  let remaining = Math.min(1, Math.max(0, progress)) * total;
+  for (let i = 0; i < lengths.length; i++) {
+    const length = lengths[i];
+    if (remaining <= length || i === lengths.length - 1) {
+      const t = length === 0 ? 0 : Math.min(1, remaining / length);
+      const from = points[i];
+      const to = points[i + 1];
+      return [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
+    }
+    remaining -= length;
+  }
+  return points.at(-1) ?? null;
+};
+
 export type Shown = {
   action: Exclude<BoardAction, { op: "clear" | "move" }>;
   progress: number;
   key: string;
   dimmed: boolean;
   focused: boolean;
+  fade?: number;
 };
 
 export type MoveShown = { key: string; target: string; dx: number; dy: number };
+export type FocusFrame = { x: number; y: number; width: number; height: number; radius: number };
 
 const anchorOf = (action: Exclude<BoardAction, { op: "clear" | "move" }>): Point | null => {
   switch (action.op) {
@@ -164,6 +195,7 @@ export function visibleMarks(
     key: string;
     id?: string;
     focused: boolean;
+    fade?: number;
   }[] = [];
   const current = beatIndex < beats.length ? beats[beatIndex] : undefined;
   const focus = new Set(current?.focus ?? []);
@@ -177,6 +209,9 @@ export function visibleMarks(
       const progress = done || reduced ? 1 : actionProgress(spans[i], beatProgress);
       if (action.op === "clear") {
         if (progress >= 1) raw.length = 0;
+        else if (progress > 0) {
+          for (const mark of raw) mark.fade = Math.min(mark.fade ?? 1, 1 - progress);
+        }
         return;
       }
       if (action.op === "move") return;
@@ -251,4 +286,97 @@ export function visibleMoves(
     target,
     ...offset,
   }));
+}
+
+const focusTarget = (beat: Beat): string | null => {
+  const focus = new Set(beat.focus ?? []);
+  for (let i = beat.write.length - 1; i >= 0; i--) {
+    const action = beat.write[i];
+    if (action.op === "clear") continue;
+    const id = action.op === "move" ? null : action.id;
+    if (id && focus.has(id)) return id;
+  }
+  return (beat.focus ?? []).find((id) => id !== "pointer:label") ?? null;
+};
+
+const focusFrameFor = (action: Exclude<BoardAction, { op: "clear" | "move" }>): FocusFrame | null => {
+  switch (action.op) {
+    case "box":
+      return { x: action.at[0] - 8, y: action.at[1] - 8, width: action.w + 16, height: action.h + 16, radius: 13 };
+    case "circle":
+      return {
+        x: action.at[0] - action.r - 8,
+        y: action.at[1] - action.r - 8,
+        width: action.r * 2 + 16,
+        height: action.r * 2 + 16,
+        radius: action.r + 8,
+      };
+    case "icon": {
+      const size = action.size ?? 28;
+      return {
+        x: action.at[0] - size / 2 - 9,
+        y: action.at[1] - size / 2 - 9,
+        width: size + 18,
+        height: size + 18,
+        radius: 12,
+      };
+    }
+    case "text": {
+      const size = action.small ? 12 : 16;
+      return {
+        x: action.at[0] - 7,
+        y: action.at[1] - 6,
+        width: Math.max(24, action.text.length * size * 0.58 + 14),
+        height: size + 12,
+        radius: 10,
+      };
+    }
+    default:
+      return null;
+  }
+};
+
+export function visibleFocusFrame(
+  beats: Beat[],
+  beatIndex: number,
+  beatProgress: number,
+  reduced: boolean,
+  durations: (number | null)[],
+): FocusFrame | null {
+  if (reduced || beatIndex <= 0 || beatIndex >= beats.length) return null;
+
+  const fromId = focusTarget(beats[beatIndex - 1]);
+  const toId = focusTarget(beats[beatIndex]);
+  if (!fromId || !toId || fromId === toId) return null;
+  const moves = visibleMoves(beats, beatIndex, beatProgress, false, durations);
+
+  const frameFor = (id: string): FocusFrame | null => {
+    let action: Exclude<BoardAction, { op: "clear" | "move" }> | undefined;
+    for (let b = 0; b <= beatIndex; b++) {
+      for (const candidate of beats[b].write) {
+        if (candidate.op === "clear") {
+          action = undefined;
+        } else if (candidate.op !== "move" && candidate.id === id && anchorOf(candidate)) {
+          action = candidate;
+        }
+      }
+    }
+    const frame = action ? focusFrameFor(action) : null;
+    if (!frame) return null;
+    const move = moves.find((item) => item.target === id);
+    return move ? { ...frame, x: frame.x + move.dx, y: frame.y + move.dy } : frame;
+  };
+
+  const from = frameFor(fromId);
+  const to = frameFor(toId);
+  if (!from || !to) return null;
+
+  const progress = easeInOutCubic(beatProgress);
+  return {
+    x: from.x + (to.x - from.x) * progress,
+    y: from.y + (to.y - from.y) * progress,
+    width: from.width + (to.width - from.width) * progress,
+    height: from.height + (to.height - from.height) * progress,
+    radius: from.radius + (to.radius - from.radius) * progress,
+  };
 }

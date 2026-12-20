@@ -27,7 +27,6 @@ import {
   type LessonTopic,
 } from "@/lib/lessons";
 import {
-  cancelSpeech,
   listen,
   listenAvailable,
   speak,
@@ -97,13 +96,12 @@ export function TutorBoard({
   const [reload, setReload] = useState(0);
   const started = useRef<string | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
-  const [listening, setListening] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
-  const [preparing, setPreparing] = useState(false);
+  const [micPhase, setMicPhase] = useState<"armed" | "capturing" | "transcribing">("armed");
   const [listenCycle, setListenCycle] = useState(0);
   const [speechCaption, setSpeechCaption] = useState("");
   const [speechAudio, setSpeechAudio] = useState<VoicePlayback | null>(null);
   const [spokenSentences, setSpokenSentences] = useState<string[]>([]);
+  const [voiceTurn, setVoiceTurn] = useState(false);
   const [follow, setFollow] = useState<{ ids: string[]; seq: number }>({ ids: [], seq: 0 });
   const dockRef = useRef<HTMLDivElement>(null);
   const [dockHeight, setDockHeight] = useState(0);
@@ -119,19 +117,20 @@ export function TutorBoard({
   type SpeechItem = { text: string; display: string; ops?: CanvasOp[]; version?: number };
   const speechQueueRef = useRef<SpeechItem[]>([]);
   const currentSpeechRef = useRef<SpeechItem | null>(null);
-  const speakingRef = useRef(false);
-  const [speaking, setSpeaking] = useState(false);
-  const streamDoneRef = useRef(true);
+  const [output, setOutput] = useState<"idle" | "preparing" | "playing">("idle");
+  const outputRef = useRef<typeof output>("idle");
+  const updateOutput = useCallback((phase: typeof output) => {
+    outputRef.current = phase;
+    setOutput(phase);
+  }, []);
   const speechBufferRef = useRef("");
-  const tokenRef = useRef<string | null>(null);
   const listenRef = useRef<ListenHandle | null>(null);
   const speakRef = useRef<SpeakHandle | null>(null);
   const fallbackTimerRef = useRef<number | null>(null);
-  const transcribeGenRef = useRef(0);
-  const idleRestartsRef = useRef(0);
-  const completeRef = useRef(topic.known);
-  const sendRef = useRef<(content: string) => Promise<boolean>>(async () => false);
-  const startListenRef = useRef<() => void>(() => {});
+  const listenGenRef = useRef(0);
+  const sendGenRef = useRef(0);
+  const canvasQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const canvasEditSeqRef = useRef(0);
   const micSupported = useSyncExternalStore(
     () => () => {},
     listenAvailable,
@@ -151,13 +150,10 @@ export function TutorBoard({
   }, []);
 
   const speakFallback = useCallback((spoken: string, display: string, onEnd: () => void) => {
-    cancelSpeech();
     setSpeechCaption(display || spoken);
     setSpeechAudio(null);
-    let finished = false;
     const finish = () => {
-      if (finished) return;
-      finished = true;
+      if (speakRef.current !== handle) return;
       if (fallbackTimerRef.current !== null) window.clearTimeout(fallbackTimerRef.current);
       fallbackTimerRef.current = null;
       speakRef.current = null;
@@ -174,19 +170,13 @@ export function TutorBoard({
   const playNextSpeechRef = useRef<() => void>(() => {});
 
   const playNextSpeech = useCallback(() => {
-    if (speakingRef.current || !voiceRef.current || listenRef.current) return;
+    if (outputRef.current !== "idle" || !voiceRef.current) return;
     const next = speechQueueRef.current.shift();
     if (!next) {
       currentSpeechRef.current = null;
       setSpeechCaption("");
       setSpeechAudio(null);
-      if (completeRef.current && voiceRef.current) {
-        voiceRef.current = false;
-        setVoice(false);
-        setListening(false);
-        return;
-      }
-      if (streamDoneRef.current && voiceRef.current) startListenRef.current();
+      if (!streamAbortRef.current) setVoiceTurn(false);
       return;
     }
     currentSpeechRef.current = next;
@@ -197,13 +187,11 @@ export function TutorBoard({
       followOps(next.ops);
       next.ops = undefined;
     }
-    speakingRef.current = true;
-    setPreparing(true);
+    updateOutput("preparing");
     const after = () => {
-      if (currentSpeechRef.current === next) currentSpeechRef.current = null;
-      speakingRef.current = false;
-      setSpeaking(false);
-      setPreparing(false);
+      if (currentSpeechRef.current !== next) return;
+      currentSpeechRef.current = null;
+      updateOutput("idle");
       setSpeechCaption("");
       setSpeechAudio(null);
       const display = next.display || next.text;
@@ -213,11 +201,8 @@ export function TutorBoard({
     const fallback = () => {
       if (currentSpeechRef.current !== next) return;
       playbackRef.current = null;
-      setPreparing(false);
-      setSpeaking(true);
-      speakFallback(next.text, next.display || next.text, () => {
-        if (currentSpeechRef.current === next) after();
-      });
+      updateOutput("playing");
+      speakFallback(next.text, next.display || next.text, after);
     };
     const playback = streamSpeech(
       next.text,
@@ -225,8 +210,7 @@ export function TutorBoard({
       {
         onStart: () => {
           if (currentSpeechRef.current !== next) return;
-          setPreparing(false);
-          setSpeaking(true);
+          updateOutput("playing");
           setSpeechCaption(next.display || next.text);
           setSpeechAudio(playbackRef.current);
         },
@@ -243,7 +227,7 @@ export function TutorBoard({
       },
     );
     playbackRef.current = playback;
-  }, [speakFallback, getToken, followOps, setDocState]);
+  }, [speakFallback, getToken, followOps, setDocState, updateOutput]);
 
   const enqueueSpeech = useCallback(
     (chunk: string) => {
@@ -286,11 +270,11 @@ export function TutorBoard({
       ]);
       const controller = new AbortController();
       streamAbortRef.current = controller;
-      tokenRef.current = token;
-      streamDoneRef.current = false;
+      const live = () => streamAbortRef.current === controller && !controller.signal.aborted;
       speechBufferRef.current = "";
       speechQueueRef.current = [];
       setSpokenSentences([]);
+      setVoiceTurn(voiceRef.current);
       setSpeechCaption("");
       setSpeechAudio(null);
       let complete = false;
@@ -304,8 +288,10 @@ export function TutorBoard({
         message,
         {
           onDelta: (delta) => {
+            if (!live()) return;
             text += delta;
-            setTurns((prev) => [...prev.slice(0, -1), { role: "assistant", content: text }]);
+            const content = text;
+            setTurns((prev) => [...prev.slice(0, -1), { role: "assistant", content }]);
             if (!voiceRef.current) return;
             speechBufferRef.current += delta;
             const { sentences, rest } = takeSentences(speechBufferRef.current);
@@ -313,6 +299,7 @@ export function TutorBoard({
             for (const sentence of sentences) enqueueSpeech(sentence);
           },
           onCanvas: (ops, version) => {
+            if (!live()) return;
             if (!voiceRef.current) {
               const next = applyCanvasOps(docRef.current, ops);
               setDocState({ ...next, version });
@@ -331,6 +318,7 @@ export function TutorBoard({
             followOps(ops);
           },
           onState: (state) => {
+            if (!live()) return;
             const current = docRef.current;
             setDocState({
               ...current,
@@ -340,14 +328,15 @@ export function TutorBoard({
             });
             if (state.complete) {
               complete = true;
-              completeRef.current = true;
               setDone(true);
             }
           },
           onDone: (finished) => {
+            if (!live()) return;
             complete = complete || finished;
           },
           onError: (message) => {
+            if (!live()) return;
             failed = true;
             errorText = message;
           },
@@ -355,13 +344,7 @@ export function TutorBoard({
         controller.signal,
         recap,
       );
-      if (controller.signal.aborted) {
-        if (recap) {
-          setRecapLoading(false);
-          setTurns((prev) => (prev.at(-1)?.role === "assistant" ? prev.slice(0, -1) : prev));
-        }
-        return;
-      }
+      if (!live()) return;
       streamAbortRef.current = null;
       setBusy(false);
       if (recap) setRecapLoading(false);
@@ -371,16 +354,13 @@ export function TutorBoard({
           setRecapFailed(true);
           setTurns((prev) => (prev.at(-1)?.role === "assistant" ? prev.slice(0, -1) : prev));
         }
-        streamDoneRef.current = true;
         if (voiceRef.current) playNextSpeechRef.current();
         return;
       }
       if (complete) {
-        completeRef.current = true;
         setDone(true);
         router.refresh();
       }
-      streamDoneRef.current = true;
       if (voiceRef.current) {
         flushSpeechBuffer();
         playNextSpeechRef.current();
@@ -388,6 +368,36 @@ export function TutorBoard({
     },
     [projectId, topicId, router, enqueueSpeech, flushSpeechBuffer, followOps, setDocState],
   );
+
+  const abortTurn = useCallback(() => {
+    sendGenRef.current++;
+    const controller = streamAbortRef.current;
+    streamAbortRef.current = null;
+    controller?.abort();
+  }, []);
+
+  const stopListening = useCallback(() => {
+    listenGenRef.current++;
+    listenRef.current?.stop();
+    listenRef.current = null;
+    setMicPhase("armed");
+  }, []);
+
+  const resetSpeech = useCallback(() => {
+    currentSpeechRef.current = null;
+    speechQueueRef.current = [];
+    speechBufferRef.current = "";
+    updateOutput("idle");
+    setVoiceTurn(false);
+    setSpeechCaption("");
+    setSpeechAudio(null);
+    if (fallbackTimerRef.current !== null) window.clearTimeout(fallbackTimerRef.current);
+    fallbackTimerRef.current = null;
+    playbackRef.current?.stop();
+    playbackRef.current = null;
+    speakRef.current?.stop();
+    speakRef.current = null;
+  }, [updateOutput]);
 
   useEffect(() => {
     const key = `${projectId}:${topicId}:${reload}`;
@@ -400,7 +410,6 @@ export function TutorBoard({
     setRecapLoading(false);
     setRecapFailed(false);
     setDone(knownRef.current);
-    completeRef.current = knownRef.current;
     setError(null);
     setLoadError(null);
 
@@ -429,126 +438,72 @@ export function TutorBoard({
 
     return () => {
       controller.abort();
-      streamAbortRef.current?.abort();
-      streamAbortRef.current = null;
+      abortTurn();
       voiceRef.current = false;
-      // Invalidate any transcription still in flight for this lesson.
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-      transcribeGenRef.current++;
-      playbackRef.current?.stop();
-      playbackRef.current = null;
-      listenRef.current?.stop();
-      listenRef.current = null;
-      speakRef.current?.stop();
-      speakRef.current = null;
-      if (fallbackTimerRef.current !== null) window.clearTimeout(fallbackTimerRef.current);
-      fallbackTimerRef.current = null;
-      speechQueueRef.current = [];
-      currentSpeechRef.current = null;
-      speechBufferRef.current = "";
-      speakingRef.current = false;
-      setSpeaking(false);
-      setPreparing(false);
-      setTranscribing(false);
-      setListening(false);
+      stopListening();
+      resetSpeech();
       setVoice(false);
-      setSpeechCaption("");
-      setSpeechAudio(null);
       setSpokenSentences([]);
       if (started.current === key) started.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, topicId, reload, getToken, runStream]);
-
-  function stopReplyAudio() {
-    const playback = playbackRef.current;
-    if (!playback) return;
-    playbackRef.current = null;
-    playback.stop();
-  }
-
-  function stopListening() {
-    transcribeGenRef.current++;
-    listenRef.current?.stop();
-    listenRef.current = null;
-    setListening(false);
-    setTranscribing(false);
-  }
+  }, [projectId, topicId, reload, getToken, runStream, abortTurn, stopListening, resetSpeech]);
 
   function startListening() {
-    if (!voiceRef.current || listenRef.current || completeRef.current) return;
+    if (!voiceRef.current || listenRef.current) return;
+    const gen = ++listenGenRef.current;
+    const live = () => voiceRef.current && listenGenRef.current === gen;
+    const fail = (message: string) => {
+      if (!live()) return;
+      voiceRef.current = false;
+      setVoice(false);
+      stopListening();
+      stopSpeech();
+      setError(message);
+    };
     let heard = false;
-    setListenCycle((value) => value + 1);
-    setListening(true);
-    listenRef.current = listen(
+    setMicPhase("armed");
+    const handle = listen(
       (audio) => {
+        if (!live()) return;
         heard = true;
-        idleRestartsRef.current = 0;
         listenRef.current = null;
-        setListening(false);
-        const gen = transcribeGenRef.current;
-        setTranscribing(true);
+        setMicPhase("transcribing");
         void (async () => {
-          let token: string | null = null;
           try {
-            token = await getToken();
-          } catch {
-            token = null;
-          }
-          if (!token) {
-            if (transcribeGenRef.current !== gen) return;
-            setTranscribing(false);
-            voiceRef.current = false;
-            setVoice(false);
-            setError("Sign in to use voice");
-            return;
-          }
-          try {
-            const text = await transcribe(token, audio);
-            if (!voiceRef.current || transcribeGenRef.current !== gen) return;
-            setTranscribing(false);
-            if (text) {
-              const ok = await sendRef.current(text);
-              if (!ok && voiceRef.current) {
-                setError("Could not send that — try again.");
-                startListenRef.current();
-              }
-            } else if (voiceRef.current) {
-              startListenRef.current();
+            const token = await getToken();
+            if (!live()) return;
+            if (!token) {
+              fail("Sign in to use voice");
+              return;
             }
+            const text = (await transcribe(token, audio)).trim();
+            if (!live()) return;
+            if (text) void runStream(token, text);
+            startListening();
           } catch (err) {
-            if (transcribeGenRef.current !== gen) return;
-            setTranscribing(false);
-            if (!voiceRef.current) return;
-            voiceRef.current = false;
-            setVoice(false);
-            setError(errorMessage(err));
+            fail(errorMessage(err));
           }
         })();
       },
       () => {
-        if (heard) return;
+        if (!live() || heard) return;
         listenRef.current = null;
-        setListening(false);
-        if (!voiceRef.current) return;
-        if (++idleRestartsRef.current > 3) {
-          voiceRef.current = false;
-          setVoice(false);
-          setError("No speech heard. Tap Talk to try again.");
-          return;
-        }
-        startListenRef.current();
+        startListening();
       },
-      (message) => {
-        heard = true;
-        listenRef.current = null;
-        setListening(false);
-        setTranscribing(false);
-        voiceRef.current = false;
-        setVoice(false);
-        setError(message);
+      fail,
+      {
+        isPlaybackActive: () => outputRef.current === "playing",
+        onVoiceStart: () => {
+          if (!live()) return;
+          interrupt();
+          setError(null);
+          setListenCycle((value) => value + 1);
+          setMicPhase("capturing");
+        },
       },
     );
+    if (live()) listenRef.current = handle;
   }
 
   function stopSpeech() {
@@ -558,20 +513,7 @@ export function TutorBoard({
       setDocState({ ...updated, version: Math.max(item.version ?? 0, docRef.current.version) });
       followOps(item.ops);
     }
-    currentSpeechRef.current = null;
-    speechQueueRef.current = [];
-    speechBufferRef.current = "";
-    speakingRef.current = false;
-    setSpeaking(false);
-    setPreparing(false);
-    setSpeechCaption("");
-    setSpeechAudio(null);
-    if (fallbackTimerRef.current !== null) window.clearTimeout(fallbackTimerRef.current);
-    fallbackTimerRef.current = null;
-    stopReplyAudio();
-    speakRef.current?.stop();
-    speakRef.current = null;
-    cancelSpeech();
+    resetSpeech();
   }
 
   function toggleMic() {
@@ -583,7 +525,6 @@ export function TutorBoard({
       return;
     }
     voiceRef.current = true;
-    idleRestartsRef.current = 0;
     setVoice(true);
     setError(null);
     unlockSpeech();
@@ -592,23 +533,14 @@ export function TutorBoard({
     )
       .play()
       .catch(() => {});
-    if (
-      streamDoneRef.current &&
-      speechQueueRef.current.length === 0 &&
-      !currentSpeechRef.current &&
-      !speakingRef.current
-    ) {
-      startListening();
-    }
+    startListening();
   }
 
   function interrupt() {
-    streamAbortRef.current?.abort();
-    streamAbortRef.current = null;
-    streamDoneRef.current = true;
+    abortTurn();
     setBusy(false);
+    setRecapLoading(false);
     stopSpeech();
-    if (voiceRef.current) startListenRef.current();
   }
 
   function finishListening() {
@@ -616,22 +548,25 @@ export function TutorBoard({
   }
 
   async function send(content: string) {
-    if (busy) return false;
     const message = content.trim();
     if (!message) return false;
     stopListening();
-    stopSpeech();
+    interrupt();
+    const gen = sendGenRef.current;
     let token: string | null = null;
     try {
       token = await getToken();
     } catch {
       token = null;
     }
+    if (sendGenRef.current !== gen) return false;
     if (!token) {
       setError("Sign in to continue this lesson");
+      startListening();
       return false;
     }
     void runStream(token, message);
+    startListening();
     return true;
   }
 
@@ -642,36 +577,38 @@ export function TutorBoard({
   }, [router]);
 
   useEffect(() => {
-    startListenRef.current = startListening;
-    sendRef.current = send;
     playNextSpeechRef.current = playNextSpeech;
   });
 
   const applyUserOps = useCallback(
-    async (ops: CanvasOp[]) => {
-      const next = applyCanvasOps(docRef.current, ops);
-      setDocState(next);
-      let token: string | null = null;
-      try {
-        token = await getToken();
-      } catch {
-        token = null;
-      }
-      if (!token) return;
-      try {
-        const saved = await postCanvasOps(token, projectId, topicId, ops);
-        if (saved.version < docRef.current.version) return;
-        setDocState({
-          ...docRef.current,
-          version: saved.version,
-          elements: saved.elements,
-          phase: saved.phase,
-          objectives: saved.objectives,
-          teaching_version: saved.teaching_version ?? docRef.current.teaching_version,
-        });
-      } catch (err) {
-        setError(errorMessage(err));
-      }
+    (ops: CanvasOp[]) => {
+      setDocState(applyCanvasOps(docRef.current, ops));
+      const seq = ++canvasEditSeqRef.current;
+      const run = canvasQueueRef.current.then(async () => {
+        let token: string | null = null;
+        try {
+          token = await getToken();
+        } catch {
+          token = null;
+        }
+        if (!token) return;
+        try {
+          const saved = await postCanvasOps(token, projectId, topicId, ops);
+          if (seq !== canvasEditSeqRef.current || saved.version < docRef.current.version) return;
+          setDocState({
+            ...docRef.current,
+            version: saved.version,
+            elements: saved.elements,
+            phase: saved.phase,
+            objectives: saved.objectives,
+            teaching_version: saved.teaching_version ?? docRef.current.teaching_version,
+          });
+        } catch (err) {
+          setError(errorMessage(err));
+        }
+      });
+      canvasQueueRef.current = run;
+      return run;
     },
     [getToken, projectId, topicId, setDocState],
   );
@@ -840,7 +777,7 @@ export function TutorBoard({
                     ) : (
                       <div key={turnOffset + index} className="tutor-turn wrap-anywhere">
                         <span className="sr-only">Your tutor said: </span>
-                        {voice && index === shown.length - 1 ? (
+                        {voiceTurn && index === shown.length - 1 ? (
                           spokenSentences.length > 0 ? (
                             spokenSentences.map((sentence, sentenceIndex) => (
                               <div
@@ -871,20 +808,20 @@ export function TutorBoard({
             <ChatComposer
               objectives={objectives}
               onSubmit={send}
-              busy={busy}
               disabled={doc === null || Boolean(loadError)}
               placeholder="Reply to your tutor…"
+              allowAttachments={false}
               voiceActive={voice}
               onMic={micSupported ? toggleMic : undefined}
               micDisabled={doc === null || Boolean(loadError)}
-              listening={listening}
-              transcribing={transcribing}
-              tutorPreparing={preparing}
-              tutorSpeaking={speaking}
+              listening={voice && output === "idle" && !busy && micPhase !== "transcribing"}
+              transcribing={micPhase === "transcribing"}
+              tutorPreparing={output === "preparing"}
+              tutorSpeaking={output === "playing"}
               tutorCaption={speechCaption}
               tutorAudio={speechAudio}
               listenCycle={listenCycle}
-              onFinishListening={finishListening}
+              onFinishListening={micPhase === "capturing" ? finishListening : undefined}
               onInterrupt={interrupt}
             />
           </div>

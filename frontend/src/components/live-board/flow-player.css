@@ -1,0 +1,116 @@
+.flow-player {
+  --signal: #146cff;
+  --accent: #92c4ff;
+  --step: 1.75s;
+  pointer-events: none;
+}
+.flow-player .warm, .flow-player.warm {
+  --signal: #ef4055;
+  --accent: #ff9eab;
+}
+.flow-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+.flow-step {
+  fill: none;
+  stroke: var(--signal);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  animation: travel var(--step) linear both;
+}
+/* Dash offsets are fractions of each path, so long and short routes arrive together. */
+@keyframes travel {
+  0%, 12% { stroke-dashoffset: 0; }
+  84%, 100% { stroke-dashoffset: -1; }
+}
+.flow-step.reverse { animation-direction: reverse; }
+.flow-dot, .flow-tail {
+  stroke: var(--signal);
+  animation: signal-opacity var(--step) linear both;
+}
+@keyframes signal-opacity {
+  0%, 100% { opacity: 0; }
+  12%, 84% { opacity: 1; }
+}
+.flow-tail {
+  stroke-width: 6;
+  stroke-opacity: 0.75;
+  animation-name: signal-opacity, signal-tail;
+}
+@keyframes signal-tail {
+  0%, 12% { stroke-dashoffset: 0.17; }
+  84%, 100% { stroke-dashoffset: -0.83; }
+}
+.flow-step.reverse .flow-tail { animation-name: signal-opacity; }
+.flow-node {
+  stroke-width: 5;
+  fill: var(--signal);
+  fill-opacity: 0.16;
+  animation: activate-node var(--step) ease-out both;
+}
+.flow-node.arriving { animation-direction: reverse; }
+@keyframes activate-node {
+  0% { opacity: 0.65; }
+  12% { opacity: 1; }
+  41%, 100% { opacity: 0; }
+}
+.flow-player.paused .flow-step, .flow-player.paused .flow-step * {
+  animation-play-state: paused;
+}
+.flow-panel {
+  pointer-events: auto;
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  background: #202127;
+  color: #fff;
+  border-radius: 13px;
+  padding: 5px;
+  box-shadow: 0 3px 12px #11182726;
+  font: 500 12px/1.3 ui-sans-serif, system-ui, sans-serif;
+  white-space: nowrap;
+}
+.flow-panel button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.flow-panel button:hover { background: #ffffff20; }
+.flow-panel button svg { width: 17px; height: 17px; }
+.flow-panel select {
+  font: inherit;
+  padding: 6px 4px;
+  cursor: pointer;
+  width: auto;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.flow-phase {
+  color: var(--accent);
+  min-width: 102px;
+  padding-inline: 8px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+@media (max-width: 930px) {
+  .flow-panel { top: 50px; }
+}
+@media (min-width: 660px) and (max-width: 930px) {
+  .flow-panel { left: calc(50% - 55px); }
+}

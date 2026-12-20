@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowRight, Circle, Square, Type } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   Controls,
   ReactFlow,
@@ -30,6 +30,8 @@ import {
 import { easeOutCubic } from "@/lib/board";
 import type { BoardAction, IconName } from "@/lib/scene";
 import { ICONS } from "@/components/board";
+
+export const LiveBoardIntro = createContext<ReactNode>(null);
 
 const TONES: CanvasTone[] = ["muted", 1, 2, 3, 4, 5];
 const PAD = 24;
@@ -72,23 +74,32 @@ function Markers({ markers }: { markers: string }) {
         <marker
           key={tone}
           id={`${markers}-${tone}`}
-          viewBox="0 0 8 8"
-          refX={7}
-          refY={4}
-          markerWidth={7}
-          markerHeight={7}
+          viewBox="0 0 10 10"
+          refX={9}
+          refY={5}
+          markerWidth={9}
+          markerHeight={9}
+          markerUnits="userSpaceOnUse"
           orient="auto-start-reverse"
         >
-          <path d="M0 0 8 4 0 8z" fill={toneColor(tone)} />
+          <path d="M0 0 10 5 0 10z" fill={toneColor(tone)} />
         </marker>
       ))}
     </defs>
   );
 }
 
+function subscribeReduced(onChange: () => void) {
+  const query = window.matchMedia(REDUCED);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+}
+
 function AnimatedMark({ action, markers }: { action: Action; markers: string }) {
-  const [reduced] = useState(
-    () => typeof window !== "undefined" && window.matchMedia(REDUCED).matches,
+  const reduced = useSyncExternalStore(
+    subscribeReduced,
+    () => window.matchMedia(REDUCED).matches,
+    () => false,
   );
   const [progress, setProgress] = useState(reduced ? 1 : 0);
   useEffect(() => {
@@ -103,7 +114,13 @@ function AnimatedMark({ action, markers }: { action: Action; markers: string }) 
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
   }, [reduced]);
-  const mark: Shown = { action, progress, key: markers, dimmed: false, focused: false };
+  const mark: Shown = {
+    action,
+    progress: reduced ? 1 : progress,
+    key: markers,
+    dimmed: false,
+    focused: false,
+  };
   return <Mark mark={mark} markers={markers} />;
 }
 
@@ -143,10 +160,15 @@ function CanvasNode({ id, data, selected }: NodeProps<CanvasNode>) {
     <div
       className="live-board-node"
       tabIndex={0}
-      role="img"
+      role={editing ? "group" : "img"}
       aria-label={describe(element)}
       onDoubleClick={(event) => {
         event.stopPropagation();
+        startEdit();
+      }}
+      onKeyDown={(event) => {
+        if (editing || (event.key !== "Enter" && event.key !== "F2")) return;
+        event.preventDefault();
         startEdit();
       }}
     >
@@ -178,7 +200,7 @@ function CanvasNode({ id, data, selected }: NodeProps<CanvasNode>) {
         </svg>
       )}
       {selected && (
-        <div className="pointer-events-none absolute inset-0 rounded-xl border border-dashed border-[#7251FA]" />
+        <div className="pointer-events-none absolute inset-0 rounded-xl border border-dashed border-brand" />
       )}
     </div>
   );
@@ -199,6 +221,7 @@ function Board({
   bottomInset?: number;
   nav?: ReactNode;
 }) {
+  const intro = useContext(LiveBoardIntro);
   const flow = useReactFlow<CanvasNode>();
   const rootRef = useRef<HTMLDivElement>(null);
   const userMoved = useRef(false);
@@ -237,17 +260,19 @@ function Board({
     });
   }, [flow, elements, onEdit]);
 
-  const fitOptions = {
-    padding: { top: 56, right: 64, bottom: bottomInset + 24, left: 24 },
-    minZoom: 0.3,
-    maxZoom: 1.6,
-  };
+  const fitOptions = useMemo(
+    () => ({
+      padding: { top: 56, right: 64, bottom: bottomInset + 24, left: 24 },
+      minZoom: 0.3,
+      maxZoom: 1.6,
+    }),
+    [bottomInset],
+  );
   useEffect(() => {
     if (!pendingFit.current || !elements.some((element) => element.id === pendingFit.current)) return;
     pendingFit.current = null;
     requestAnimationFrame(() => void flow.fitView({ ...fitOptions, duration: 300 }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [elements, flow, bottomInset]);
+  }, [elements, flow, fitOptions]);
 
   const initialized = useNodesInitialized();
   const fitted = useRef(false);
@@ -255,7 +280,7 @@ function Board({
     if (fitted.current || !initialized || elements.length === 0) return;
     fitted.current = true;
     void flow.fitView({ ...fitOptions, duration: 0 });
-  }, [flow, elements, initialized, bottomInset]);
+  }, [flow, elements, initialized, fitOptions]);
 
   const lastInset = useRef(bottomInset);
   useEffect(() => {
@@ -264,7 +289,7 @@ function Board({
     lastInset.current = bottomInset;
     if (userMoved.current) return;
     void flow.fitView({ ...fitOptions, duration: 200 });
-  }, [bottomInset, flow, elements.length]);
+  }, [bottomInset, flow, elements.length, fitOptions]);
 
   useEffect(() => {
     const element = rootRef.current;
@@ -413,6 +438,14 @@ function Board({
           {nav}
         </div>
       </div>
+      {elements.length === 0 && intro && (
+        <div
+          className="pointer-events-none absolute inset-x-0 top-14 z-10 flex items-center justify-center overflow-hidden"
+          style={{ bottom: bottomInset + 24 }}
+        >
+          {intro}
+        </div>
+      )}
       <ReactFlow
         defaultNodes={[]}
         edges={[]}
