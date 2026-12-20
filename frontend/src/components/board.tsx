@@ -1237,6 +1237,7 @@ function Player({
           type="button"
           className="board-player-button"
           aria-label={playing ? "Pause" : finished ? "Play again" : "Play"}
+          title={playing ? "Pause" : finished ? "Play again" : "Play"}
           onClick={toggle}
         >
           {playing ? (
@@ -1247,13 +1248,14 @@ function Player({
             <Play size={14} aria-hidden="true" />
           )}
         </button>
-        <button type="button" className="board-player-button" aria-label="Replay from start" onClick={replay}>
+        <button type="button" className="board-player-button" aria-label="Replay from start" title="Replay from start" onClick={replay}>
           <SkipBack size={14} aria-hidden="true" />
         </button>
         <button
           type="button"
           className="board-player-button"
           aria-label="Previous step"
+          title="Previous step"
           disabled={beatIndex <= 0}
           onClick={() => seek(Math.max(0, beatIndex - 1))}
         >
@@ -1263,6 +1265,7 @@ function Player({
           type="button"
           className="board-player-button"
           aria-label="Next step"
+          title="Next step"
           disabled={beatIndex >= beats.length - 1}
           onClick={() => seek(Math.min(beats.length - 1, beatIndex + 1))}
         >

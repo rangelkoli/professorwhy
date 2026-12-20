@@ -424,16 +424,16 @@ function Board({
       <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center gap-1 p-3">
         <div className="pointer-events-auto flex items-center gap-1">
           <button type="button" className="board-player-button" aria-label="Add text" title="Add text" onClick={() => add("text")}>
-            <Type size={14} />
+            <Type size={14} aria-hidden="true" />
           </button>
           <button type="button" className="board-player-button" aria-label="Add box" title="Add box" onClick={() => add("box")}>
-            <Square size={14} />
+            <Square size={14} aria-hidden="true" />
           </button>
           <button type="button" className="board-player-button" aria-label="Add circle" title="Add circle" onClick={() => add("circle")}>
-            <Circle size={14} />
+            <Circle size={14} aria-hidden="true" />
           </button>
           <button type="button" className="board-player-button" aria-label="Add arrow" title="Add arrow" onClick={() => add("arrow")}>
-            <ArrowRight size={14} />
+            <ArrowRight size={14} aria-hidden="true" />
           </button>
           {nav}
         </div>

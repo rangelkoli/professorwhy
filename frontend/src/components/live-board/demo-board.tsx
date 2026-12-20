@@ -90,7 +90,7 @@ export function DemoBoard() {
   return (
     <LiveCanvas boardRef={boardRef} onMount={onMount}>
       {error && (
-        <p role="alert" className="text-center text-xs text-destructive">
+        <p role="alert" className="mx-auto w-fit max-w-full rounded-full bg-background/90 px-3 py-1 text-center text-xs text-destructive shadow-sm">
           {error}
         </p>
       )}

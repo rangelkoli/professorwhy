@@ -77,6 +77,7 @@ export function WhiteboardPanel({
             type="button"
             className="board-player-button"
             aria-label={playing ? "Pause" : finished ? "Play again" : "Play"}
+            title={playing ? "Pause" : finished ? "Play again" : "Play"}
             onClick={() => {
               if (playing) {
                 setPlaying(false);
@@ -99,6 +100,7 @@ export function WhiteboardPanel({
             type="button"
             className="board-player-button"
             aria-label="Replay from start"
+            title="Replay from start"
             onClick={() => seekTo(0)}
           >
             <SkipBack size={14} aria-hidden />
@@ -107,6 +109,7 @@ export function WhiteboardPanel({
             type="button"
             className="board-player-button"
             aria-label="Previous step"
+            title="Previous step"
             disabled={beat <= 0}
             onClick={() => seekTo(Math.max(0, beat - 1))}
           >
@@ -116,6 +119,7 @@ export function WhiteboardPanel({
             type="button"
             className="board-player-button"
             aria-label="Next step"
+            title="Next step"
             disabled={beat >= beats.length - 1}
             onClick={() => seekTo(Math.min(beats.length - 1, beat + 1))}
           >

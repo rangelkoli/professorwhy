@@ -120,13 +120,19 @@ export function ArtifactBlock({ kind, code }: { kind: ArtifactKind; code: string
   const scene = useMemo(() => (kind === "scene" ? parseSceneCode(code) : null), [kind, code]);
   const [view, setView] = useState<"preview" | "code">("preview");
   const [expanded, setExpanded] = useState(false);
+  const expandRef = useRef<HTMLButtonElement>(null);
   const label =
     kind === "scene" ? "Animated diagram" : kind === "html" ? "Interactive component" : "Animated SVG";
+
+  function collapse() {
+    setExpanded(false);
+    expandRef.current?.focus();
+  }
 
   useEffect(() => {
     if (!expanded) return;
     function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") setExpanded(false);
+      if (event.key === "Escape") collapse();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -155,6 +161,7 @@ export function ArtifactBlock({ kind, code }: { kind: ArtifactKind; code: string
             {view === "preview" ? "Code" : "Preview"}
           </button>
           <button
+            ref={expandRef}
             type="button"
             onClick={() => setExpanded(true)}
             aria-label={`Expand ${label}`}
@@ -181,7 +188,8 @@ export function ArtifactBlock({ kind, code }: { kind: ArtifactKind; code: string
               <span className="text-sm font-medium">{label}</span>
               <button
                 type="button"
-                onClick={() => setExpanded(false)}
+                autoFocus
+                onClick={collapse}
                 aria-label="Close full screen preview"
                 title="Close"
                 className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"

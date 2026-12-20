@@ -317,7 +317,7 @@ export function ChatComposer({
         onSubmit={send}
         role={mode === "resting" ? undefined : "group"}
         aria-label={mode === "resting" ? undefined : "Voice conversation"}
-        className={`voice-composer${mode === "resting" ? "" : ` is-${mode}`}${voiceActive ? " is-voice" : ""}${live ? " is-live" : ""}${compact ? " is-compact" : ""}`}
+        className={`voice-composer${mode === "resting" ? "" : ` is-${mode}`}${voiceActive ? " is-voice" : ""}${live ? " is-live" : " has-[textarea:focus-visible]:border-ring"}${compact ? " is-compact" : ""}`}
       >
         <p role="status" aria-live="polite" className="sr-only">
           {statusText}
@@ -340,7 +340,7 @@ export function ChatComposer({
                   type="button"
                   onClick={() => removeFile(file.name)}
                   aria-label={`Remove ${file.name}`}
-                  className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+                  className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
                 >
                   <X className="size-3.5" />
                 </button>
@@ -382,7 +382,7 @@ export function ChatComposer({
           aria-label="Message"
           aria-keyshortcuts={canInterrupt ? "Escape" : undefined}
           disabled={disabled}
-          className={live ? "voice-input" : "field-sizing-content max-h-[30dvh] min-h-12 w-full resize-none bg-transparent px-2.5 pt-2 pb-1.5 font-marker text-base leading-6 caret-[#5b3fd0] outline-none [scrollbar-width:thin] placeholder:text-muted-foreground/85 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[#5b3fd0] disabled:opacity-50 md:max-h-48 dark:caret-[#a897ff] dark:focus-visible:outline-[#a897ff]"}
+          className={live ? "voice-input" : "field-sizing-content max-h-[30dvh] min-h-12 w-full resize-none bg-transparent px-2.5 pt-2 pb-1.5 font-marker text-base leading-6 caret-brand outline-none [scrollbar-width:thin] placeholder:text-muted-foreground/85 disabled:opacity-50 md:max-h-48"}
         />
         <div className="voice-toolbar">
           <div className="voice-side">
