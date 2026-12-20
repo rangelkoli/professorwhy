@@ -556,7 +556,7 @@ def short_reply(assesses, prompt, rubric):
     return {"assesses": assesses, "prompt": prompt, "rubric": rubric}
 
 
-def test_draft_lesson_stores_pretest_and_chunk_one_short(v3, monkeypatch):
+def test_draft_lesson_stores_pretest_and_drops_chunk_one_short(v3, monkeypatch):
     short = short_reply(["c1"], "Explain a TTL in your own words.", ["An answer is trusted until its TTL runs out."])
     reply = {**plan_reply(), "pretest": "How long do you think a saved answer lasts?", "short": short}
 
@@ -571,14 +571,12 @@ def test_draft_lesson_stores_pretest_and_chunk_one_short(v3, monkeypatch):
     assert res.status_code == 200
     body = res.json()
     assert body["pretest"] == "How long do you think a saved answer lasts?"
-    assert [item["kind"] for item in body["timeline"]] == ["segment", "check", "short"]
-    assert body["timeline"][2] == {"assesses": ["c1"], "prompt": short["prompt"], "kind": "short", "chunk": "k1"}
-    assert "rubric" not in body["timeline"][2]
+    assert [item["kind"] for item in body["timeline"]] == ["segment", "check"]
     assert "pretest" not in main.PLAN_KEYS
     assert main.lesson_rev(v3["t1"]) == main.lesson_rev({**v3["t1"], "pretest": "Different?"})
 
 
-def test_chunk_route_appends_short_before_teachback(v3, monkeypatch):
+def test_chunk_route_drops_short_before_teachback(v3, monkeypatch):
     async def plan_turn(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style="", feedback=""):
         return plan_reply()
 
@@ -598,9 +596,7 @@ def test_chunk_route_appends_short_before_teachback(v3, monkeypatch):
     assert res.status_code == 200
     body = res.json()
     assert [item["kind"] for item in body["episode"]["timeline"]] == [
-        "segment", "check", "segment", "check", "short", "teachback"]
-    assert body["episode"]["timeline"][4] == {"assesses": ["c2"], "prompt": short["prompt"], "kind": "short", "chunk": "k2"}
-    assert "rubric" not in body["episode"]["timeline"][4]
+        "segment", "check", "segment", "check", "teachback"]
     assert body["lesson_rev"] == rev
 
 

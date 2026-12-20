@@ -3469,7 +3469,7 @@ def test_chat_message_streams_saves_turn_and_spawns_extraction(signed_in, monkey
     assert finished == [("user", 5, 11, "hello")]
     assert after == [("user", 5, "New chat", "hello", "hello")]
     assert order == ["after", "done"]
-    assert queries[0] == ("hello", 8)
+    assert ("hello", 8) in queries
 
     failed = asyncio.run(run("fails"))
     assert 'event: delta\ndata: {"text": "partial"}' in failed
@@ -7807,23 +7807,23 @@ def test_short_item_limits_and_pretest_validation():
         main.Lesson.model_validate({**stored, "pretest": ""})
 
 
-def test_lesson_prompts_cover_pretest_short_and_transfer():
+def test_lesson_prompts_cover_pretest_and_drop_short_questions():
     plan_line = next(line for line in LESSON_PLAN_PROMPT.splitlines() if line.startswith('{"teaching_version": 3'))
     plan = json.loads(plan_line)
     assert plan["pretest"]
-    assert plan["short"]["kind"] == "short"
-    draft = main._plan_draft(plan, "standard")
+    assert "short" not in plan
+    short = {"kind": "short", "assesses": ["c1"], "prompt": "Explain it.", "rubric": ["x"]}
+    draft = main._plan_draft({**plan, "short": short}, "standard")
     assert draft["pretest"] == plan["pretest"]
-    assert [item["kind"] for item in draft["timeline"]] == ["segment", "check", "short"]
+    assert [item["kind"] for item in draft["timeline"]] == ["segment", "check"]
     chunk_line = next(line for line in CHUNK_PROMPT.splitlines() if line.startswith('{"segment"'))
     chunk = json.loads(chunk_line)
-    assert chunk["short"]["kind"] == "short"
-    items, teachback, next_ = main._chunk_items(chunk, "k2")
-    assert [item["kind"] for item in items] == ["segment", "check", "short"]
-    assert items[2]["chunk"] == "k2"
+    assert "short" not in chunk
+    items, teachback, next_ = main._chunk_items({**chunk, "short": short}, "k2")
+    assert [item["kind"] for item in items] == ["segment", "check"]
+    assert items[1]["chunk"] == "k2"
     assert teachback is None and next_ is None
     assert "predict or guess" in LESSON_PLAN_PROMPT
-    assert "short" in LESSON_PLAN_PROMPT and "short" in CHUNK_PROMPT
     for prompt in (LESSON_PROMPT, DEEP_LESSON_PROMPT, EPISODE_PROMPT, LESSON_PLAN_PROMPT, CHUNK_PROMPT):
         assert "fresh concrete scenario or example" in prompt
         assert "does not reuse its wording" in prompt

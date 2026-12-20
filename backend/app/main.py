@@ -4187,7 +4187,7 @@ def _plan_draft(reply: dict, depth: str, allowed_prior: list[str] | None = None)
     data = dict(reply)
     segment = data.pop("segment", None)
     check = data.pop("check", None)
-    short = data.pop("short", None)
+    data.pop("short", None)
     if not isinstance(segment, dict) or not isinstance(check, dict):
         raise ValueError("a plan needs chunk 1")
     if allowed_prior is not None:
@@ -4200,8 +4200,6 @@ def _plan_draft(reply: dict, depth: str, allowed_prior: list[str] | None = None)
         {**segment, "kind": "segment", "chunk": chunk_id},
         {**check, "kind": "check", "chunk": chunk_id},
     ]
-    if isinstance(short, dict):
-        data["timeline"].append({**short, "kind": "short", "chunk": chunk_id})
     draft = usable_lesson(data, depth, True).new_draft()
     episode.check_chunk_count(draft, depth)
     return draft
@@ -4263,9 +4261,6 @@ def _chunk_items(
         {**segment, "kind": "segment", "chunk": chunk_id},
         {**reply["check"], "kind": "check", "chunk": chunk_id},
     ]
-    short = reply.get("short")
-    if isinstance(short, dict):
-        items.append({**short, "kind": "short", "chunk": chunk_id})
     if not last:
         return items, None, None
     teachback = reply.get("teachback")
