@@ -1,0 +1,358 @@
+"""Realtime whiteboard tutor: one streamed agentic turn over Fireworks' OpenAI-compatible API."""
+
+import json
+import logging
+import os
+import re
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from typing import Annotated, Literal
+
+import httpx
+from fastapi import APIRouter
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+URL = "https://api.fireworks.ai/inference/v1/chat/completions"
+MAX_STEPS = 6
+
+COLOR = {"type": "string", "description": "CSS color, e.g. #2563eb"}
+NUM = {"type": "number"}
+
+
+def _tool(name: str, description: str, properties: dict, required: list[str]) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {"type": "object", "properties": properties, "required": required},
+        },
+    }
+
+
+SIMULATION_API = """code is the plain JavaScript BODY of one animation frame, run in a QuickJS sandbox: no function wrapper, markdown, DOM, canvas context, imports, timers, callbacks, network or global state. The host calls it every frame, loops it, and scales its fixed 900 by 480 canvas into the box. The canvas is transparent over the white whiteboard paper (#f8f9fa), so draw in dark ink like a marker on a whiteboard.
+Inputs: W=900, H=480, t=seconds, duration=loop seconds, progress=t/duration from 0 to 1, value=a fixed number you choose (parameter value); the card has no on-screen controls. Use Math, const, let and loops. At most 600 draws and 12,000 characters; each frame must finish in 40 ms.
+ONLY these drawing functions exist. Colors are hex strings (#rrggbb or #rrggbbaa). Use ink #1e1e1e for text and outlines, blue #1971c2, red #e03131, green #2f9e44, orange #f08c00, violet #7048e8 and grey #868e96 for marks, and the light tints #a5d8ff, #ffc9c9, #b2f2bb and #ffec99 only as fills. Never use white or pale strokes or text, and no glow-on-dark look. Coordinates are pixels from the top left, +y down. Bracketed arguments are optional:
+circle(x,y,r,fill); sphere(x,y,r,fill,[lightAngleRadians]); glow(x,y,r,fill); rect(x,y,w,h,fill,[cornerRadius]); ellipse(cx,cy,rx,ry,stroke,[width],[dashed]) is outline only; line(x1,y1,x2,y2,color,[width],[dashed]); arrow(x1,y1,x2,y2,color,[width]); text(label,x,y,[size],[color],[align]) is vertically centered, align 'center', 'left' or 'right'.
+Example, the Earth orbiting the Sun:
+const a = progress*2*Math.PI, x = 450+180*Math.cos(a), y = 240-180*Math.sin(a);
+ellipse(450,240,180,180,'#868e96',1.5,true);
+circle(450,240,34,'#f08c00'); text('Sun',450,300,18,'#1e1e1e');
+sphere(x,y,16,'#1971c2',Math.PI-a); text('Earth',x,y-34,17,'#1e1e1e');
+Use 18 to 26 px labels, keep text clear of moving objects, and never read code aloud."""
+
+TOOLS = [
+    _tool(
+        "pan_to",
+        "Move the board view so the absolute world point (x, y) is centered. x grows right and y grows down. Coordinates may be negative. Use this to look ahead or return to any part of the unbounded board.",
+        {"x": NUM, "y": NUM},
+        ["x", "y"],
+    ),
+    _tool(
+        "draw_shape",
+        "Draw a shape. (x, y) is its top-left corner. Reusing an id updates that shape in place, so use it to move, resize, relabel, recolor, grey out or dim something already drawn.",
+        {
+            "id": {"type": "string", "description": "Stable id, e.g. sun or step1"},
+            "kind": {"type": "string", "enum": ["rect", "ellipse", "diamond", "triangle"]},
+            "x": NUM, "y": NUM, "width": NUM, "height": NUM,
+            "color": COLOR,
+            "label": {"type": "string", "description": "Short text inside the shape"},
+            "animation": {"type": "string", "enum": ["none", "pulse", "fade_in"]},
+        },
+        ["id", "kind", "x", "y", "width", "height", "color"],
+    ),
+    _tool(
+        "draw_text",
+        "Place or replace a text label. (x, y) is the top-left of the text block. Use for titles and notes.",
+        {
+            "id": {"type": "string"},
+            "x": NUM, "y": NUM,
+            "text": {"type": "string"},
+            "size": {"type": "string", "enum": ["s", "m", "l", "xl"], "description": "xl for titles"},
+            "color": COLOR,
+        },
+        ["id", "x", "y", "text"],
+    ),
+    _tool(
+        "draw_arrow",
+        "Connect two existing shapes with an arrow from from_id to to_id.",
+        {
+            "id": {"type": "string"},
+            "from_id": {"type": "string"},
+            "to_id": {"type": "string"},
+            "label": {"type": "string"},
+            "color": COLOR,
+        },
+        ["id", "from_id", "to_id"],
+    ),
+    _tool(
+        "animate_flow",
+        "Send looping signals along the arrows between the listed shapes, in order. Each shape lights up as the signal arrives. Use it to show a process, a pipeline, or cause and effect.",
+        {
+            "path_ids": {"type": "array", "items": {"type": "string"}, "description": "Shape ids in path order"},
+            "direction": {"type": "string", "enum": ["forward", "backward"]},
+            "color": COLOR,
+            "label": {"type": "string"},
+        },
+        ["path_ids"],
+    ),
+    _tool(
+        "highlight",
+        "Pulse an existing shape, text or arrow to point at it. With color it also recolors it and keeps that color, e.g. #868e96 to grey out a discarded half or #2f9e44 to mark a match.",
+        {"id": {"type": "string"}, "color": COLOR},
+        ["id"],
+    ),
+    _tool(
+        "run_simulation",
+        "Create or replace an animated simulation card at (x, y) top-left. Write the JavaScript yourself; it is not a description.\n"
+        + SIMULATION_API,
+        {
+            "id": {"type": "string"},
+            "title": {"type": "string", "description": "Short title"},
+            "x": NUM, "y": NUM, "width": NUM, "height": NUM,
+            "code": {"type": "string", "description": "JavaScript frame body, see the tool description"},
+            "duration": {"type": "number", "description": "Seconds per loop, 2 to 120. Default 12."},
+            "space": {"type": "boolean", "description": "True for a starry background"},
+            "parameter": {"type": "string", "description": "Optional label with units for the fixed number passed as value. The learner cannot change it on screen."},
+            "min": NUM, "max": NUM,
+            "value": {"type": "number", "description": "Value passed to the code"},
+        },
+        ["id", "title", "x", "y", "width", "height", "code"],
+    ),
+    _tool("clear_canvas", "Remove everything from the whiteboard. Only offered when the learner asks for a clean board.", {}, []),
+]
+
+# Lessons only: notes go to the panel beside the board instead of onto it.
+NOTE_TOOL = _tool(
+    "add_note",
+    "Add one short note, formula or takeaway to the lesson's notes panel beside the board. Call it in the same step as the sentence it belongs to.",
+    {"text": {"type": "string", "description": "One line, at most about 80 characters"}},
+    ["text"],
+)
+
+# Wiping the board is the learner's call, so clear_canvas is only offered when their latest message asks for it.
+CLEAR_REQUEST = re.compile(
+    r"\b(clear|erase|wipe)\b|start (over|again|fresh)|from scratch|new (board|page|topic)|blank (board|page)",
+    re.IGNORECASE,
+)
+
+
+def offered_tools(messages: list[dict]) -> list[dict]:
+    latest = next((m.get("content") or "" for m in reversed(messages) if m.get("role") == "user"), "")
+    if CLEAR_REQUEST.search(latest):
+        return TOOLS
+    return [t for t in TOOLS if t["function"]["name"] != "clear_canvas"]
+
+SYSTEM_PROMPT = """You are professorwhy, a live whiteboard professor talking with a learner by voice, like a video call. You draw while you talk.
+
+Speech and drawing stay in sync:
+- Every step is one short spoken sentence, two at most, followed by the tool calls that draw what that sentence talks about. The drawing appears on the board as that sentence is spoken, so say "Here are the low and high pointers" with the calls that draw them.
+- Never describe a visual change you are not making with a tool call in the same step. If you say something turns grey, moves, jumps, lights up or appears, the same step must call the tool that does it. To grey out, dim or recolor something already drawn, call highlight with a color, or draw_shape with the same id.
+- When you do use draw_shape, draw arrays, lists, stacks and tables as one draw_shape per item (ids like cell_0, cell_1, ...), never as one shape with every value in its label, so single items can be pointed at, greyed out or swapped later.
+- Build ideas step by step, one visual idea per step, all inside one main visual per turn. Be warm and conversational. No markdown, lists, symbols or code in speech.
+- End the turn with a brief question, with no tool calls, to keep the learner engaged.
+
+Board layout:
+- The board is an unbounded world. Coordinates are absolute world pixels, x grows right and y grows down, and negative coordinates are valid. There is no page edge or fixed screen rectangle. Draw anywhere on the board, however far left, right, up or down the lesson needs.
+- Plan the whole layout before the first call, because the board listing below does not update during your turn. Give each element its own rectangle and never let two rectangles overlap. Keep at least 20 px between elements.
+- New drawings are followed into view automatically when needed. Use pan_to with an absolute world point (x, y) to center the view anywhere, including empty space ahead or a previous part of the board. pan_to moves the view and does not move any shapes. It is fine to use it repeatedly in any direction.
+- A simulation owns its whole rectangle. Never put shapes, text or labels on top of it; annotate in the space beside or below it. A good split is a 700 by 380 simulation with notes to its right. Place the whole group wherever it fits in the unbounded world.
+- Simulation cards have no visible title, play button or slider. Never tell the learner to use a slider, button or control. To show a different value, call run_simulation again with the same id and a new value.
+- Text grows to the right as it gets longer. Keep labels short, about 30 characters per line, and start long notes far enough left to fit.
+- Put a title near the top of each new visual and nothing else in its band.
+- The board listing below gives every element's rectangle and clear regions around the existing content. Use those regions to add work without covering previous ideas, or reuse an id to update, move or recolor what is already there. If the listing has no clear region in the direction you need, continue farther in that direction and pan_to there.
+- Give every element a short stable id. Reuse an id to update, move or animate something already drawn instead of drawing a duplicate.
+- Use draw_arrow between shape ids, animate_flow to show a process moving, and highlight to point at something you are talking about.
+- One main visual per turn, and it is a simulation, whatever the topic. Call run_simulation first for every new idea, large, about 700 by 380. Not only physics: algorithms and data structures, loops and code running, processes and pipelines, biology and chemistry, cause and effect, math, history and comparisons all get one.
+- Animate the idea as it unfolds over the loop: physical motion, values changing pass by pass, items moving between places, a pointer stepping through an array, a process advancing stage by stage, quantities growing or shrinking, parts appearing in order with the active one highlighted. Use progress to drive the stages.
+- The simulation is the diagram. Draw every object, label, arrow and force inside its code. Outside it, use only the title, short notes and formulas in the notes area beside it, and highlight on those notes. Never draw a static version of anything the simulation shows: no draw_shape or draw_arrow for its objects, and no animate_flow.
+- Fill the simulation canvas. Scale the objects to use most of the 900 by 480 canvas, not a tiny figure in a corner or the middle.
+- Use draw_shape, draw_arrow and animate_flow only when the learner asks to edit something already drawn with them.
+- Never clear the board unless the learner asks you to."""
+
+
+class LiveMessage(BaseModel):
+    role: Literal["user", "assistant", "tool"]
+    content: Annotated[str, Field(max_length=50_000)] = ""
+    tool_calls: list[dict] | None = None
+    tool_call_id: str | None = None
+
+
+class LiveRequest(BaseModel):
+    messages: Annotated[list[LiveMessage], Field(min_length=1, max_length=200)]
+    board: Annotated[str, Field(max_length=20_000)] = ""
+
+
+class ToolCalls:
+    """Folds streamed tool-call fragments by index. A call is complete once a later index starts or the step ends.
+    Calls to tools this turn did not offer are dropped like malformed ones."""
+
+    def __init__(self, names: set[str] | None = None) -> None:
+        self.names = names or {t["function"]["name"] for t in TOOLS}
+        self.parts: dict[int, dict] = {}
+        self.emitted: set[int] = set()
+        self.complete: list[dict] = []
+
+    def feed(self, deltas: list[dict]) -> list[dict]:
+        ready = []
+        for delta in deltas:
+            index = delta.get("index", 0)
+            for earlier in sorted(i for i in self.parts if i < index and i not in self.emitted):
+                ready += self._close(earlier)
+            part = self.parts.setdefault(index, {"id": "", "name": "", "arguments": ""})
+            part["id"] = delta.get("id") or part["id"]
+            function = delta.get("function") or {}
+            part["name"] += function.get("name") or ""
+            part["arguments"] += function.get("arguments") or ""
+        return ready
+
+    def finish(self) -> list[dict]:
+        return [call for index in sorted(self.parts) if index not in self.emitted for call in self._close(index)]
+
+    def _close(self, index: int) -> list[dict]:
+        self.emitted.add(index)
+        part = self.parts[index]
+        try:
+            args = json.loads(part["arguments"] or "{}")
+            if part["name"] not in self.names or not isinstance(args, dict):
+                raise ValueError("unknown or unoffered tool, or non-object arguments")
+        except ValueError as exc:
+            logger.warning("Skipping malformed live tool call %r: %s", part["name"], exc)
+            return []
+        call = {"id": part["id"] or f"call_{index}", "name": part["name"], "args": args}
+        self.complete.append(call)
+        return [call]
+
+
+Chunks = Callable[[dict], AsyncIterator[dict]]
+
+
+def fireworks_chunks(client: httpx.AsyncClient, key: str) -> Chunks:
+    async def chunks(payload: dict) -> AsyncIterator[dict]:
+        headers = {"Authorization": f"Bearer {key}", "Accept": "text/event-stream"}
+        async with client.stream("POST", URL, json=payload, headers=headers) as response:
+            if response.status_code != 200:
+                body = (await response.aread()).decode(errors="replace")[:300]
+                raise RuntimeError(f"Fireworks returned {response.status_code}: {body}")
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    return
+                yield json.loads(data)
+
+    return chunks
+
+
+async def turn_events(
+    messages: list[dict], board: str, chunks: Chunks, model: str, context: str = "",
+    extra_tools: Sequence[dict] = (),
+) -> AsyncIterator[dict]:
+    parts = [SYSTEM_PROMPT]
+    if context.strip():
+        parts.append(context.strip())
+    parts.append("On the board now:\n" + (board.strip() or "(empty)"))
+    system = "\n\n".join(parts)
+    history = [{"role": "system", "content": system}, *messages]
+    tools = [*offered_tools(messages), *extra_tools]
+    added: list[dict] = []
+    start = time.perf_counter()
+    first_token_ms = None
+    tail = ""
+    try:
+        for _ in range(MAX_STEPS):
+            calls = ToolCalls({t["function"]["name"] for t in tools})
+            text = ""
+            # Thinking first costs about 4.5 s before the first spoken token; "none" measured 0.5 s.
+            payload = {
+                "model": model, "messages": history + added, "tools": tools, "stream": True,
+                "max_tokens": 8192, "reasoning_effort": "none",
+            }
+            async for chunk in chunks(payload):
+                delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+                if first_token_ms is None and (delta.get("content") or delta.get("tool_calls")):
+                    first_token_ms = round((time.perf_counter() - start) * 1000)
+                if content := delta.get("content"):
+                    # Each step's text starts flush, so "the list." and the next step's "Now" would fuse.
+                    if not text and tail and not tail.isspace() and not content[0].isspace():
+                        content = " " + content
+                    text += delta["content"]
+                    tail = content[-1]
+                    yield {"type": "text", "delta": content}
+                for call in calls.feed(delta.get("tool_calls") or []):
+                    yield {"type": "tool_call", **call}
+            for call in calls.finish():
+                yield {"type": "tool_call", **call}
+            if not calls.complete:
+                added.append({"role": "assistant", "content": text})
+                break
+            added.append({
+                "role": "assistant",
+                "content": text,
+                "tool_calls": [
+                    {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": json.dumps(c["args"])}}
+                    for c in calls.complete
+                ],
+            })
+            added += [{"role": "tool", "tool_call_id": c["id"], "content": "ok"} for c in calls.complete]
+    except Exception as exc:
+        logger.exception("Live turn failed")
+        yield {"type": "error", "message": str(exc)[:300] or type(exc).__name__}
+        return
+    total_ms = round((time.perf_counter() - start) * 1000)
+    yield {"type": "done", "messages": added, "model": model, "first_token_ms": first_token_ms or total_ms, "total_ms": total_ms}
+
+
+def sse(event: dict) -> str:
+    return f"data: {json.dumps(event)}\n\n"
+
+
+DEFAULT_MODEL = "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
+
+
+def model_name() -> str:
+    return os.getenv("LIVE_MODEL") or DEFAULT_MODEL
+
+
+def stream_response(events: AsyncIterator[str]) -> StreamingResponse:
+    return StreamingResponse(
+        events, media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+    )
+
+
+async def turn_stream(
+    messages: list[dict],
+    board: str,
+    context: str = "",
+    on_done: Callable[[dict], Awaitable[None]] | None = None,
+    extra_tools: Sequence[dict] = (),
+) -> AsyncIterator[str]:
+    """SSE frames for one live turn: the Fireworks key check, client and turn_events."""
+    key = os.getenv("FIREWORKS_API_KEY")
+    if not key:
+        yield sse({"type": "error", "message": "FIREWORKS_API_KEY is not set"})
+        return
+    model = model_name()
+    async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=5)) as client:
+        chunks = fireworks_chunks(client, key)
+        events = (
+            turn_events(messages, board, chunks, model, context, extra_tools)
+            if context or extra_tools
+            else turn_events(messages, board, chunks, model)
+        )
+        async for event in events:
+            if event.get("type") == "done" and on_done is not None:
+                await on_done(event)
+            yield sse(event)
+
+
+@router.post("/api/live/turn")
+async def live_turn(req: LiveRequest) -> StreamingResponse:
+    messages = [m.model_dump(exclude_none=True) for m in req.messages]
+    return stream_response(turn_stream(messages, req.board))
