@@ -7,17 +7,19 @@ import { Button } from "@/components/ui/button";
 
 export function ProjectNotesDrawer({
   projectId,
+  topicId,
   title,
   onClose,
 }: {
   projectId: string;
+  topicId: string;
   title: string;
   onClose: () => void;
 }) {
   return (
     <aside
       aria-label="Notes"
-      className="topic-notes pointer-events-auto absolute inset-y-0 right-0 z-30 flex w-full flex-col border-l border-border bg-card shadow-2xl sm:w-[480px]"
+      className="topic-notes pointer-events-auto absolute inset-y-0 right-0 z-30 flex w-full flex-col border-l border-border bg-card shadow-2xl sm:relative sm:inset-auto sm:z-auto sm:w-[480px] sm:shrink-0 sm:shadow-none"
       onKeyDown={(event) => {
         if (event.key === "Escape" && !document.getElementById("bn-suggestion-menu")) {
           event.stopPropagation();
@@ -34,7 +36,7 @@ export function ProjectNotesDrawer({
           <X aria-hidden="true" />
         </Button>
       </header>
-      <ProjectNotes projectId={projectId} flush />
+      <ProjectNotes key={projectId} projectId={projectId} topicId={topicId} flush />
     </aside>
   );
 }

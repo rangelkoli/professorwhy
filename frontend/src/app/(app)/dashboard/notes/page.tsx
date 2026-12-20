@@ -40,14 +40,14 @@ export default async function NotesPage({
 
       {!selected ? (
         <div className="flex flex-col items-center rounded-xl bg-card px-6 py-14 text-center ring-1 ring-foreground/10">
-          <span className="flex size-11 items-center justify-center rounded-full bg-[#7251FA]/10 text-[#5B3FD0]">
+          <span className="flex size-11 items-center justify-center rounded-full bg-brand/10 text-brand">
             <NotebookPen aria-hidden="true" className="size-5" />
           </span>
           <p className="mt-4 font-marker text-lg leading-snug">Nothing to take notes on yet</p>
           <p className="mt-1 max-w-sm text-sm text-muted-foreground">
             Start a project and its notes appear here, already split into a section for every lesson.
           </p>
-          <Button asChild size="lg" className="mt-5 bg-[#5B3FD0] text-white hover:bg-[#7251FA]">
+          <Button asChild size="lg" className="mt-5 bg-brand-solid text-white hover:bg-brand-solid-hover">
             <Link href="/dashboard/new">
               Start a project
               <ArrowRight />
@@ -80,7 +80,7 @@ export default async function NotesPage({
                     <p className="mt-2 text-xs text-muted-foreground tabular-nums">
                       {total} {total === 1 ? "lesson" : "lessons"}
                       <span aria-hidden="true"> · </span>
-                      <span className="text-emerald-700">{done} done</span>
+                      <span className="text-emerald-700 dark:text-emerald-400">{done} done</span>
                     </p>
                   )}
                 </div>

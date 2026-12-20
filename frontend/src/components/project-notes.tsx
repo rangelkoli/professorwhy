@@ -2,14 +2,14 @@
 
 import { useAuth } from "@clerk/nextjs";
 import type { Block } from "@blocknote/core";
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, Sparkles } from "lucide-react";
 import dynamic from "next/dynamic";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { SaveStatus } from "@/components/project-note-editor";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { loadProjectNote } from "@/lib/notes";
+import { generateProjectNote, loadProjectNote } from "@/lib/notes";
 
 export const loadNoteEditor = () => import("@/components/project-note-editor");
 export const preloadNoteEditor = () => void loadNoteEditor().catch(() => {});
@@ -23,7 +23,7 @@ type Load =
 const dot: Record<SaveStatus | "loading", string> = {
   loading: "bg-muted-foreground/40",
   saved: "bg-emerald-600",
-  saving: "bg-[#7251FA] motion-safe:animate-pulse",
+  saving: "bg-brand-solid motion-safe:animate-pulse",
   error: "bg-destructive",
 };
 
@@ -36,10 +36,12 @@ const label: Record<SaveStatus | "loading", string> = {
 
 export function ProjectNotes({
   projectId,
+  topicId,
   heading,
   flush = false,
 }: {
   projectId: string;
+  topicId?: string;
   heading?: ReactNode;
   flush?: boolean;
 }) {
@@ -48,6 +50,34 @@ export function ProjectNotes({
   const [attempt, setAttempt] = useState(0);
   const [save, setSave] = useState<SaveStatus>("saved");
   const [retry, setRetry] = useState(0);
+  const [generating, setGenerating] = useState(false);
+  const [generateError, setGenerateError] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
+  const flushNote = useRef<(() => Promise<boolean>) | null>(null);
+  const registerFlush = useCallback((flush: (() => Promise<boolean>) | null) => {
+    flushNote.current = flush;
+  }, []);
+
+  async function generate() {
+    if (!topicId || generating) return;
+    setGenerating(true);
+    setGenerateError(null);
+    try {
+      if (flushNote.current && !(await flushNote.current())) {
+        setGenerateError("Could not save your current edits before generating auto notes");
+        return;
+      }
+      const token = await getToken();
+      if (!token) throw new Error("Sign in to generate notes");
+      const blocks = await generateProjectNote(token, projectId, topicId);
+      setLoad({ kind: "ready", blocks });
+      setRevision((n) => n + 1);
+    } catch (error) {
+      setGenerateError(error instanceof Error ? error.message : "Could not generate notes");
+    } finally {
+      setGenerating(false);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -103,15 +133,33 @@ export function ProjectNotes({
               {state === "error" ? "Couldn't save your notes. Use Retry to try again." : ""}
             </span>
           </div>
-          {load.kind === "ready" && (
-            <p className="hidden items-center gap-1.5 sm:flex">
-              <kbd className="rounded border border-border bg-muted/60 px-1.5 font-mono text-[11px] leading-4 text-foreground">
-                /
-              </kbd>
-              for blocks
-            </p>
-          )}
+          <div className="flex items-center gap-3">
+            {topicId && load.kind === "ready" && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={generating}
+                onClick={() => void generate()}
+              >
+                <Sparkles aria-hidden="true" />
+                {generating ? "Generating…" : "Auto notes"}
+              </Button>
+            )}
+            {load.kind === "ready" && (
+              <p className="hidden items-center gap-1.5 sm:flex">
+                <kbd className="rounded border border-border bg-muted/60 px-1.5 font-mono text-[11px] leading-4 text-foreground">
+                  /
+                </kbd>
+                for blocks
+              </p>
+            )}
+          </div>
         </div>
+      )}
+      {generateError && (
+        <p role="alert" className="border-b border-border px-5 py-2 text-xs text-destructive">
+          {generateError}
+        </p>
       )}
 
       {load.kind === "loading" ? (
@@ -145,10 +193,14 @@ export function ProjectNotes({
       ) : (
         <div className={flush ? "min-h-0 flex-1 overflow-y-auto" : undefined}>
           <ProjectNoteEditor
+            key={projectId}
             projectId={projectId}
             blocks={load.blocks}
+            revision={revision}
             retry={retry}
+            editable={!generating}
             onStatus={setSave}
+            onRegisterFlush={registerFlush}
           />
         </div>
       )}
