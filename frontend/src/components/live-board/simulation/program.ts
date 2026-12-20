@@ -1,13 +1,14 @@
 import variant from '@jitl/quickjs-singlefile-browser-release-sync'
 import { newQuickJSWASMModuleFromVariant, type QuickJSHandle } from 'quickjs-emscripten-core'
+import { MAX_DRAWS } from './paint'
 
 const engine = newQuickJSWASMModuleFromVariant(variant)
-const primitives = ['line', 'arrow', 'rect', 'circle', 'ellipse', 'sphere', 'glow', 'text']
+const primitives = ['line', 'arrow', 'rect', 'circle', 'ellipse', 'sphere', 'glow', 'text', 'path', 'arc']
 
 // No JS objects, functions or worker APIs cross into the guest. Even the drawing
 // helpers are guest code. Treat the resulting string as untrusted input.
 export async function compileProgram(code: string) {
-  if (!code.trim() || code.length > 12_000) throw new Error('Supply 1–12,000 characters of JavaScript.')
+  if (!code.trim() || code.length > 20_000) throw new Error('Supply 1–20,000 characters of JavaScript.')
   const vm = (await engine).newContext()
   vm.runtime.setMemoryLimit(8 * 1024 * 1024)
   vm.runtime.setMaxStackSize(256 * 1024)
@@ -28,7 +29,7 @@ export async function compileProgram(code: string) {
       'use strict';
       const W = 900, H = 480, progress = t / duration, commands = [];
       function emit(...args) {
-        if (commands.length >= 600) throw Error('Use at most 600 draws per frame.');
+        if (commands.length >= ${MAX_DRAWS}) throw Error('Use at most ${MAX_DRAWS} draws per frame.');
         commands.push(args);
       }
       ${primitives.map(name => `const ${name} = (...args) => emit('${name}', ...args);`).join('\n')}
@@ -48,7 +49,7 @@ export async function compileProgram(code: string) {
           if (vm.typeof(handle) !== 'string') throw new Error('Invalid frame output.')
           return vm.getString(handle)
         })
-        if (json.length > 64_000) throw new Error('Reduce the complexity of the drawing.')
+        if (json.length > 400_000) throw new Error('Reduce the complexity of the drawing.')
         return JSON.parse(json)
       } finally {
         args.forEach(arg => arg.dispose())

@@ -36,14 +36,24 @@ def _tool(name: str, description: str, properties: dict, required: list[str]) ->
 
 
 SIMULATION_API = """code is the plain JavaScript BODY of one animation frame, run in a QuickJS sandbox: no function wrapper, markdown, DOM, canvas context, imports, timers, callbacks, network or global state. The host calls it every frame, loops it, and scales its fixed 900 by 480 canvas into the box. The canvas is transparent over the white whiteboard paper (#f8f9fa), so draw in dark ink like a marker on a whiteboard.
-Inputs: W=900, H=480, t=seconds, duration=loop seconds, progress=t/duration from 0 to 1, value=a fixed number you choose (parameter value); the card has no on-screen controls. Use Math, const, let and loops. At most 600 draws and 12,000 characters; each frame must finish in 40 ms.
-ONLY these drawing functions exist. Colors are hex strings (#rrggbb or #rrggbbaa). Use ink #1e1e1e for text and outlines, blue #1971c2, red #e03131, green #2f9e44, orange #f08c00, violet #7048e8 and grey #868e96 for marks, and the light tints #a5d8ff, #ffc9c9, #b2f2bb and #ffec99 only as fills. Never use white or pale strokes or text, and no glow-on-dark look. Coordinates are pixels from the top left, +y down. Bracketed arguments are optional:
-circle(x,y,r,fill); sphere(x,y,r,fill,[lightAngleRadians]); glow(x,y,r,fill); rect(x,y,w,h,fill,[cornerRadius]); ellipse(cx,cy,rx,ry,stroke,[width],[dashed]) is outline only; line(x1,y1,x2,y2,color,[width],[dashed]); arrow(x1,y1,x2,y2,color,[width]); text(label,x,y,[size],[color],[align]) is vertically centered, align 'center', 'left' or 'right'.
-Example, the Earth orbiting the Sun:
-const a = progress*2*Math.PI, x = 450+180*Math.cos(a), y = 240-180*Math.sin(a);
-ellipse(450,240,180,180,'#868e96',1.5,true);
-circle(450,240,34,'#f08c00'); text('Sun',450,300,18,'#1e1e1e');
+Inputs: W=900, H=480, t=seconds, duration=loop seconds, progress=t/duration from 0 to 1, value=a fixed number you choose (parameter value); the card has no on-screen controls. Use Math, const, let, arrays, helper functions and loops. At most 1500 draws and 20,000 characters; each frame must finish in 40 ms.
+ONLY these drawing functions exist. Colors are hex strings (#rrggbb or #rrggbbaa). Use ink #1e1e1e for text and outlines, blue #1971c2, red #e03131, green #2f9e44, orange #f08c00, violet #7048e8 and grey #868e96 for marks, and the light tints #a5d8ff, #ffc9c9, #b2f2bb and #ffec99 only as fills. Never use white or pale strokes or text, and no glow-on-dark look. Coordinates are pixels from the top left, +y down, angles in radians clockwise from +x. Bracketed arguments are optional; pass null to skip one:
+circle(x,y,r,fill,[stroke],[width]); sphere(x,y,r,fill,[lightAngle]); glow(x,y,r,fill); rect(x,y,w,h,[fill],[cornerRadius],[stroke],[width]); ellipse(cx,cy,rx,ry,[stroke],[width],[dashed]) is outline only; line(x1,y1,x2,y2,[color],[width],[dashed]); arrow(x1,y1,x2,y2,[color],[width]) has a filled head; arc(cx,cy,r,start,end,[stroke],[width],[fill]) where fill makes a pie wedge, good for angle markers, gauges and pie charts; path([x1,y1,x2,y2,...],[stroke],[width],[fill],[closed],[dashed],[smooth]) draws up to 800 points as a polyline or filled polygon, smooth=true curves through them, good for graphs, waves, trails, irregular shapes, cells, molecules and terrain; text(label,x,y,[size],[color],[align],[bold]) is vertically centered, align 'center', 'left' or 'right'.
+Make it rich and detailed, like a polished textbook animation, not a bare sketch:
+- Build real objects from several parts: outlined bodies with tinted fills, joints, wheels, pivots, nuclei, membranes, labelled parts.
+- Plot live data: axes with ticks and units, a curve drawn with path up to the current time, and a dot riding its tip.
+- Show motion with fading trails (path or shrinking circles), velocity and force arrows scaled to their values, and ease stages with smooth curves such as 0.5-0.5*Math.cos(Math.PI*s) instead of linear jumps.
+- Show state with live numeric readouts, a stage caption that changes with progress, and the active part highlighted while others are dimmed.
+Example, the Earth orbiting the Sun with a trail and a live angle readout:
+const a = progress*2*Math.PI, x = 330+170*Math.cos(a), y = 240-170*Math.sin(a);
+ellipse(330,240,170,170,'#868e96',1.5,true);
+const trail = []; for (let i = 0; i <= 40; i++) { const b = a-i*0.02; trail.push(330+170*Math.cos(b), 240-170*Math.sin(b)); }
+path(trail,'#1971c2',3,null,false,false,true);
+glow(330,240,70,'#ffec99'); circle(330,240,34,'#ffd43b','#f08c00',2.5); text('Sun',330,296,18,'#1e1e1e');
+arc(330,240,60,-a,0,'#f08c00',2,'#ffec9988');
 sphere(x,y,16,'#1971c2',Math.PI-a); text('Earth',x,y-34,17,'#1e1e1e');
+rect(600,170,230,110,'#a5d8ff55',12,'#1971c2',1.5);
+text('Angle',715,200,18,'#868e96'); text(Math.round(progress*360)+'°',715,245,34,'#1971c2',null,true);
 Use 18 to 26 px labels, keep text clear of moving objects, and never read code aloud."""
 
 TOOLS = [

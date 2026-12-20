@@ -120,6 +120,73 @@ text('Small swings are simple harmonic motion.', gx, 420, 15, ink, 'left');
 text('A longer string swings slower; mass doesn’t matter.', gx, 444, 15, muted, 'left');`,
 }
 
+const pendulumEnergy = {
+  ...box,
+  title: 'Pendulum: forces and energy', space: false, duration: 8.51,
+  parameter: 'Length (m)', min: 0.5, max: 3, value: 2,
+  code: `// Three periods of a 2 m pendulum per loop. Energy trades between height and speed.
+const { PI, sin, cos, sqrt, abs, min } = Math;
+const ink = '#1e1e1e', blue = '#1971c2', red = '#e03131', green = '#2f9e44', orange = '#f08c00', grey = '#868e96', violet = '#7048e8';
+const g = 9.81, L = value, w = sqrt(g / L), A = 0.5, T = 2 * PI / w;
+const th = s => A * cos(w * s), om = s => -A * w * sin(w * s);
+const px = 220, py = 60, len = 80 + L * 55;
+const a = th(t), bx = px + len * sin(a), by = py + len * cos(a);
+
+rect(120, 40, 200, 14, '#868e9655', 4, grey, 1.5);
+for (let i = 0; i < 10; i++) line(128 + i * 20, 40, 140 + i * 20, 28, grey, 1.2);
+line(px, py, px, py + len + 30, '#1e1e1e33', 1, true);
+arc(px, py, 64, PI / 2, PI / 2 - a, violet, 2, '#7048e822');
+if (abs(a) > 0.08) text('θ', px + 84 * cos(PI / 2 - a / 2), py + 84 * sin(PI / 2 - a / 2), 20, violet, null, true);
+
+const trail = [];
+for (let i = 0; i <= 30; i++) { const b = th(t - i * 0.02); trail.push(px + len * sin(b), py + len * cos(b)); }
+path(trail, '#1971c255', 7, null, false, false, true);
+line(px, py, bx, by, ink, 3);
+circle(px, py, 6, ink);
+sphere(bx, by, 22, blue, -2.4);
+const v = om(t) * len * 0.35;
+if (abs(v) > 6) { arrow(bx, by, bx + cos(a) * v, by - sin(a) * v, green, 3); text('v', bx + cos(a) * v * 1.25, by - sin(a) * v * 1.25 - 4, 18, green, null, true); }
+arrow(bx, by + 26, bx, by + 74, red, 2.5);
+text('mg', bx + 14, by + 58, 16, red, 'left');
+
+const gx = 480, gw = 380, gy = 140, gh = 70, X = s => gx + gw * s / duration, Y = th2 => gy - gh * th2 / A;
+text('Angle over time', gx, 52, 20, ink, 'left', true);
+line(gx, gy, gx + gw + 10, gy, grey, 1);
+line(gx, gy - gh - 14, gx, gy + gh + 14, grey, 1);
+for (let s = 0; s <= duration; s++) line(X(s), gy - 4, X(s), gy + 4, grey, 1);
+text('+θ', gx - 8, gy - gh, 14, grey, 'right');
+text('−θ', gx - 8, gy + gh, 14, grey, 'right');
+text('time (s)', gx + gw + 10, gy + 22, 14, grey, 'right');
+const ghost = [], traced = [];
+for (let i = 0; i <= 160; i++) {
+  const s = duration * i / 160;
+  ghost.push(X(s), Y(th(s)));
+  if (s <= t) traced.push(X(s), Y(th(s)));
+}
+path(ghost, '#868e9666', 1.5, null, false, true, true);
+traced.push(X(t), Y(a));
+if (traced.length >= 4) path(traced, blue, 3, null, false, false, true);
+line(X(t), gy - gh - 10, X(t), gy + gh + 10, '#1971c244', 1);
+circle(X(t), Y(a), 6, blue, ink, 1.5);
+
+const E = g * L * (1 - cos(A)), ke = 0.5 * (L * om(t)) ** 2, pe = g * L * (1 - cos(a));
+const base = 420, hmax = 120;
+text('Energy', gx, 262, 20, ink, 'left', true);
+[['Kinetic', ke, green, '#b2f2bb'], ['Potential', pe, orange, '#ffec99'], ['Total', E, ink, '#1e1e1e22']].forEach(([name, e, c, fill], i) => {
+  const x = gx + 20 + i * 120, h = hmax * min(1, e / E);
+  rect(x, base - hmax, 70, hmax, null, 8, '#868e9655', 1);
+  if (h > 1) rect(x, base - h, 70, h, fill, 8, c, 2);
+  text(name, x + 35, base + 18, 16, c);
+});
+line(gx, base, gx + 360, base, grey, 1);
+
+text('θ = ' + (a * 180 / PI).toFixed(1) + '°', 40, 420, 22, violet, 'left', true);
+text('Period T = 2π√(L/g) = ' + T.toFixed(2) + ' s', 40, 452, 17, grey, 'left');
+const phase = abs(a) / A;
+const caption = phase > 0.92 ? 'Turning point: all potential energy' : phase < 0.15 ? 'Bottom: fastest, all kinetic' : 'Trading height for speed';
+text(caption, 640, 462, 18, ink);`,
+}
+
 const bubbleSort = {
   ...box,
   title: 'Bubble sort, one comparison at a time', space: false, duration: 30,
@@ -368,6 +435,7 @@ text('Frequency ' + f.toFixed(2) + ' Hz = turns per second. Period ' + (1 / f).t
 export const lessons = {
   'solar system': solar,
   pendulum,
+  'pendulum energy': pendulumEnergy,
   'bubble sort': bubbleSort,
   projectile,
   'wave interference': waves,
