@@ -161,17 +161,57 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-function screenNodeRadius(kind: NodeKind, degree: number, zoom: number): number {
-  const base =
-    kind === "topic"
-      ? 10.2 + Math.min(3.4, degree * 0.45)
-      : kind === "misconception"
-        ? 7.8
-        : kind === "note"
-          ? 7.2 + Math.min(2.4, degree * 0.35)
-          : 6.4 + Math.min(3.4, degree * 0.42);
-  const scaled = base * Math.pow(Math.max(zoom, 0.2), 0.42);
-  return Math.min(22, Math.max(4.5, scaled));
+// A project hub is a topic nothing else contains; roadmap topics are "part of" something.
+type Tier = "hub" | "topic" | "leaf";
+
+type RelationStyle = {
+  dash: number[];
+  width: number;
+  alpha: number;
+  arrow: boolean;
+  tinted: boolean;
+};
+
+const RELATION_STYLES: Record<string, RelationStyle> = {
+  "part of": { dash: [], width: 1.25, alpha: 0.5, arrow: false, tinted: true },
+  requires: { dash: [], width: 1.7, alpha: 0.78, arrow: true, tinted: false },
+  "leads to": { dash: [], width: 1.3, alpha: 0.6, arrow: true, tinted: false },
+  "contrasts with": { dash: [4, 4], width: 1.3, alpha: 0.62, arrow: false, tinted: false },
+};
+const DEFAULT_RELATION_STYLE = RELATION_STYLES["leads to"];
+
+function relationStyle(relation: string): RelationStyle {
+  return RELATION_STYLES[relation.trim().toLowerCase()] ?? DEFAULT_RELATION_STYLE;
+}
+
+function baseNodeRadius(kind: NodeKind, tier: Tier, degree: number): number {
+  if (tier === "hub") return 13 + Math.min(4, degree * 0.3);
+  if (tier === "topic") return 8.6 + Math.min(2, degree * 0.3);
+  if (kind === "misconception") return 7.2;
+  if (kind === "note") return 6.6 + Math.min(2, degree * 0.3);
+  return 5.6 + Math.min(2.4, degree * 0.35);
+}
+
+function screenRadius(base: number, zoom: number): number {
+  return Math.min(26, Math.max(4, base * Math.pow(Math.max(zoom, 0.2), 0.42)));
+}
+
+function RelationSwatch({ style }: { style: RelationStyle }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 22 8" className="h-2 w-5.5 shrink-0 text-muted-foreground">
+      <line
+        x1="1"
+        y1="4"
+        x2={style.arrow ? 15 : 21}
+        y2="4"
+        stroke="currentColor"
+        strokeWidth={style.width + 0.2}
+        strokeDasharray={style.dash.length ? "3 3" : undefined}
+        className={style.tinted ? "text-brand" : undefined}
+      />
+      {style.arrow && <path d="M14 0.5 L21 4 L14 7.5 Z" fill="currentColor" />}
+    </svg>
+  );
 }
 
 function hrefLabel(href: string): string {
@@ -424,7 +464,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [legendExpanded, setLegendExpanded] = useState(false);
 
-  const [regionStyle, setRegionStyle] = useState<RegionStyle>("nebula");
+  const [regionStyle, setRegionStyle] = useState<RegionStyle>("hull");
   const [showRegionLabels, setShowRegionLabels] = useState(true);
   const [labelMode, setLabelMode] = useState<LabelMode>("auto");
 
@@ -493,6 +533,33 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
     [graph.nodes, graph.edges],
   );
 
+  const tierOf = useMemo(() => {
+    const contained = new Set(
+      graph.edges.filter((edge) => edge.relation.trim().toLowerCase() === "part of").map((e) => e.from),
+    );
+    const tier = (node: KnowledgeGraphNode): Tier => {
+      if (normalizeNodeKind(node.kind) !== "topic") return "leaf";
+      // A project's hub is its opening-question entry; roadmap (`topic:`) and mastered (`mastery:`) topics sit under it.
+      return node.id.startsWith("entry:") && !contained.has(node.id) ? "hub" : "topic";
+    };
+    return new Map(graph.nodes.map((node) => [node.id, tier(node)]));
+  }, [graph.nodes, graph.edges]);
+
+  const baseRadius = useMemo(
+    () =>
+      new Map(
+        graph.nodes.map((node) => [
+          node.id,
+          baseNodeRadius(
+            normalizeNodeKind(node.kind),
+            tierOf.get(node.id) ?? "leaf",
+            degrees.get(node.id) ?? 0,
+          ),
+        ]),
+      ),
+    [degrees, graph.nodes, tierOf],
+  );
+
   const nodeById = useMemo(
     () => new Map(graph.nodes.map((node) => [node.id, node])),
     [graph.nodes],
@@ -559,10 +626,11 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
 
   const safeInsets = useMemo(
     () => ({
-      top: 96,
-      right: size.width >= 900 ? 72 : 44,
-      bottom: groups.length > 0 ? 104 : 76,
-      left: size.width >= 900 ? 72 : 44,
+      // Room for the HUD and legend plus cluster titles above and labels below/beside the nodes.
+      top: 132,
+      right: size.width >= 900 ? 120 : 56,
+      bottom: groups.length > 0 ? 136 : 96,
+      left: size.width >= 900 ? 120 : 56,
     }),
     [groups.length, size.width],
   );
@@ -892,15 +960,18 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
         ctx.restore();
       }
     } else if (regionStyle === "hull") {
-      const hullPad = 24;
+      // Padded hull: each node contributes a circle of samples, so corners come out rounded.
+      const hullPad = Math.max(20, 30 * Math.sqrt(k / Math.max(fitted.k, 0.05)));
+      ctx.save();
+      ctx.lineJoin = "round";
       for (const group of groups) {
         const points = groupScreenPoints.get(group);
         if (!points || points.length === 0) continue;
         const theme = themeOfGroup.get(group);
         if (!theme) continue;
         const padded = points.flatMap((p) =>
-          Array.from({ length: 10 }, (_, i) => {
-            const angle = (i / 10) * Math.PI * 2;
+          Array.from({ length: 16 }, (_, i) => {
+            const angle = (i / 16) * Math.PI * 2;
             return { x: p.x + Math.cos(angle) * hullPad, y: p.y + Math.sin(angle) * hullPad };
           }),
         );
@@ -910,17 +981,23 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
         ctx.moveTo(hull[0].x, hull[0].y);
         for (let i = 1; i < hull.length; i++) ctx.lineTo(hull[i].x, hull[i].y);
         ctx.closePath();
-        ctx.fillStyle = `hsla(${theme.hue}, 64%, ${isDark ? 55 : 48}%, ${isDark ? 0.1 : 0.08})`;
+        ctx.fillStyle = `hsla(${theme.hue}, 60%, ${isDark ? 60 : 50}%, ${isDark ? 0.07 : 0.05})`;
         ctx.fill();
-        ctx.strokeStyle = `hsla(${theme.hue}, 68%, ${isDark ? 68 : 44}%, ${isDark ? 0.36 : 0.32})`;
-        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = `hsla(${theme.hue}, 60%, ${isDark ? 70 : 42}%, ${isDark ? 0.24 : 0.2})`;
+        ctx.lineWidth = 1;
         ctx.stroke();
       }
+      ctx.restore();
     }
 
-    // 2. Directed edges with crisp arrowheads and selection neighborhood emphasis.
+    // 2. Relation-styled edges: "part of" is quiet structure in the cluster hue, "requires" and
+    // "leads to" are directed arrows, "contrasts with" is dashed and undirected.
     const highlightedEdgeLabels: { x: number; y: number; text: string; accent: string }[] = [];
+    const focusNode = focusId ? nodeById.get(focusId) : undefined;
+    const focusTheme = focusNode ? themeOfGroup.get(focusNode.group || "Knowledge") : undefined;
 
+    ctx.save();
+    ctx.lineCap = "round";
     for (const edge of graph.edges) {
       const a = screen.get(edge.from);
       const b = screen.get(edge.to);
@@ -930,6 +1007,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
       const nodeB = nodeById.get(edge.to);
       if (!nodeA || !nodeB) continue;
 
+      const style = relationStyle(edge.relation);
       const bothVisible = isVisible(edge.from) && isVisible(edge.to);
       const isSelectedEdge =
         activeSelectedId !== null &&
@@ -938,64 +1016,72 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
         hoveredId !== null && (edge.from === hoveredId || edge.to === hoveredId);
       const emphasized = isSelectedEdge || isHoveredEdge;
 
-      const rA = screenNodeRadius(normalizeNodeKind(nodeA.kind), degrees.get(nodeA.id) ?? 0, k);
-      const rB = screenNodeRadius(normalizeNodeKind(nodeB.kind), degrees.get(nodeB.id) ?? 0, k);
-      const headLen = emphasized ? 8 : 6.2;
-      const geom = arrowGeometry(a, b, rA + 2, rB + 3, headLen);
+      const rA = screenRadius(baseRadius.get(edge.from) ?? 6, k);
+      const rB = screenRadius(baseRadius.get(edge.to) ?? 6, k);
+      const headLen = emphasized ? 10 : 8.5;
+      const geom = arrowGeometry(a, b, rA + 2.5, rB + 3, headLen);
       if (!geom) continue;
 
-      const focusNode = focusId ? nodeById.get(focusId) : undefined;
-      const focusTheme = focusNode ? themeOfGroup.get(focusNode.group || "Knowledge") : undefined;
+      const sameGroup = (nodeA.group || "Knowledge") === (nodeB.group || "Knowledge");
+      const edgeTheme = themeOfGroup.get(nodeA.group || "Knowledge");
+      const restColor =
+        style.tinted && sameGroup && edgeTheme
+          ? `hsl(${edgeTheme.hue}, 55%, ${isDark ? 66 : 46}%)`
+          : resolvedColors.mutedForeground;
 
       if (emphasized) {
-        ctx.strokeStyle = focusTheme?.node ?? resolvedColors.brand;
-        ctx.fillStyle = focusTheme?.node ?? resolvedColors.brand;
-        ctx.globalAlpha = isSelectedEdge ? 0.88 : 0.68 * hover.fade + 0.2;
-        ctx.lineWidth = isSelectedEdge ? 1.85 : 1.5;
+        const accent = focusTheme?.node ?? resolvedColors.brand;
+        ctx.strokeStyle = accent;
+        ctx.fillStyle = accent;
+        ctx.globalAlpha = isSelectedEdge ? 0.95 : 0.55 * hover.fade + 0.35;
+        ctx.lineWidth = style.width + 0.6;
       } else {
-        ctx.strokeStyle = resolvedColors.mutedForeground;
-        ctx.fillStyle = resolvedColors.mutedForeground;
-        const baseAlpha = isDark ? 0.32 : 0.27;
-        const dimmed = activeSelectedId !== null ? 0.1 : 1;
-        ctx.globalAlpha = bothVisible ? baseAlpha * dimmed : 0.07;
-        ctx.lineWidth = 1.05;
+        ctx.strokeStyle = restColor;
+        ctx.fillStyle = restColor;
+        const dimmed = activeSelectedId !== null ? 0.16 : 1;
+        ctx.globalAlpha = bothVisible ? style.alpha * dimmed : 0.06;
+        ctx.lineWidth = style.width;
       }
 
-      ctx.lineCap = "round";
+      ctx.setLineDash(style.dash);
       ctx.beginPath();
       ctx.moveTo(geom.shaftFrom.x, geom.shaftFrom.y);
-      ctx.lineTo(geom.shaftTo.x, geom.shaftTo.y);
+      const end = style.arrow ? geom.shaftTo : geom.tip;
+      ctx.lineTo(end.x, end.y);
       ctx.stroke();
+      ctx.setLineDash([]);
 
-      ctx.beginPath();
-      ctx.moveTo(geom.tip.x, geom.tip.y);
-      ctx.lineTo(geom.left.x, geom.left.y);
-      ctx.lineTo(geom.right.x, geom.right.y);
-      ctx.closePath();
-      ctx.fill();
+      if (style.arrow) {
+        ctx.beginPath();
+        ctx.moveTo(geom.tip.x, geom.tip.y);
+        ctx.lineTo(geom.left.x, geom.left.y);
+        ctx.lineTo(geom.right.x, geom.right.y);
+        ctx.closePath();
+        ctx.fill();
+      }
 
       if (isSelectedEdge && edge.relation) {
         const edgeLen = Math.hypot(b.x - a.x, b.y - a.y);
-        if (edgeLen >= 88) {
+        if (edgeLen >= 72) {
           highlightedEdgeLabels.push({
-            x: (geom.shaftFrom.x + geom.shaftTo.x) / 2,
-            y: (geom.shaftFrom.y + geom.shaftTo.y) / 2,
+            x: (geom.shaftFrom.x + geom.tip.x) / 2,
+            y: (geom.shaftFrom.y + geom.tip.y) / 2,
             text: edge.relation,
             accent: focusTheme?.node ?? resolvedColors.brand,
           });
         }
       }
     }
-    ctx.globalAlpha = 1;
+    ctx.restore();
 
-    // 3. Nodes: distinct shapes per kind, subtle halos, and neighborhood focus dimming.
+    // 3. Nodes: hub > roadmap topic > concept, read from size and ring before color.
     for (const node of graph.nodes) {
       const p = screen.get(node.id);
       if (!p) continue;
 
       const kind = normalizeNodeKind(node.kind);
-      const degree = degrees.get(node.id) ?? 0;
-      const radius = screenNodeRadius(kind, degree, k);
+      const tier = tierOf.get(node.id) ?? "leaf";
+      const radius = screenRadius(baseRadius.get(node.id) ?? 6, k);
       const theme = themeOfGroup.get(node.group || "Knowledge") ?? clusterThemeAt(0, isDark);
 
       const isSelected = node.id === activeSelectedId;
@@ -1013,12 +1099,11 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
       ctx.save();
       ctx.globalAlpha = alpha;
 
-      // Soft radial glow on hover or selection.
       if (isHovered || isSelected) {
         const strength = isSelected ? 1 : hover.fade;
-        const glowRadius = radius * 2.55;
+        const glowRadius = radius * 2.4;
         const gradient = ctx.createRadialGradient(p.x, p.y, radius * 0.7, p.x, p.y, glowRadius);
-        gradient.addColorStop(0, `hsla(${theme.hue}, 82%, ${isDark ? 70 : 52}%, ${0.34 * strength})`);
+        gradient.addColorStop(0, `hsla(${theme.hue}, 82%, ${isDark ? 70 : 52}%, ${0.3 * strength})`);
         gradient.addColorStop(1, `hsla(${theme.hue}, 82%, ${isDark ? 70 : 52}%, 0)`);
         ctx.fillStyle = gradient;
         ctx.beginPath();
@@ -1026,16 +1111,19 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
         ctx.fill();
       }
 
-      // Outer orbit ring for topic milestones.
-      if (kind === "topic") {
-        ctx.strokeStyle = theme.ring;
-        ctx.lineWidth = 1.5;
+      // Hubs get a tinted plate and an orbit ring so each project reads as one anchored cluster.
+      if (tier === "hub") {
+        ctx.fillStyle = `hsla(${theme.hue}, 70%, ${isDark ? 62 : 50}%, ${isDark ? 0.16 : 0.12})`;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, radius + 3.5, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, radius + 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = theme.ring;
+        ctx.lineWidth = 1.75;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, radius + 7, 0, Math.PI * 2);
         ctx.stroke();
       }
 
-      // Background separator ring so nodes stay razor-crisp over edges.
       drawNodeShape(ctx, kind, p.x, p.y, radius);
       ctx.fillStyle = theme.node;
       ctx.fill();
@@ -1043,15 +1131,13 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
       ctx.lineWidth = isDark ? 1.5 : 1.8;
       ctx.stroke();
 
-      // Inner luminous dot for topic nodes for extra hierarchy without relying on color alone.
-      if (kind === "topic" && radius >= 6.5) {
-        ctx.fillStyle = isDark ? "rgba(255,255,255,0.75)" : "rgba(255,255,255,0.85)";
+      if (tier !== "leaf" && radius >= 6.5) {
+        ctx.fillStyle = isDark ? "rgba(255,255,255,0.78)" : "rgba(255,255,255,0.9)";
         ctx.beginPath();
-        ctx.arc(p.x, p.y, Math.max(2, radius * 0.28), 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, Math.max(2, radius * (tier === "hub" ? 0.32 : 0.28)), 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // Dashed destructive warning ring around misconceptions (non-color-only shape + pattern).
       if (kind === "misconception") {
         ctx.strokeStyle = resolvedColors.destructive;
         ctx.lineWidth = 1.6;
@@ -1062,12 +1148,11 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
         ctx.setLineDash([]);
       }
 
-      // Crisp focus ring on selected node.
       if (isSelected) {
         ctx.strokeStyle = resolvedColors.foreground;
         ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, radius + (kind === "topic" ? 7 : 5.5), 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, radius + (tier === "hub" ? 10.5 : 5.5), 0, Math.PI * 2);
         ctx.stroke();
       }
 
@@ -1075,6 +1160,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
     }
 
     // 4. Midpoint relation badges on selected node's edges.
+    const badgeBoxes: [number, number, number, number][] = [];
     if (highlightedEdgeLabels.length > 0) {
       ctx.save();
       ctx.font = `500 10px ${fontStack}`;
@@ -1088,6 +1174,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
         ctx.fillStyle = hexToRgba(resolvedColors.card, isDark ? 0.92 : 0.96);
         ctx.strokeStyle = hexToRgba(resolvedColors.mutedForeground, 0.28);
         ctx.lineWidth = 1;
+        badgeBoxes.push([badge.x - w / 2, badge.y - h / 2, badge.x + w / 2, badge.y + h / 2]);
         drawRoundedRectPath(ctx, badge.x - w / 2, badge.y - h / 2, w, h, 8.5);
         ctx.fill();
         ctx.stroke();
@@ -1097,28 +1184,97 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
       ctx.restore();
     }
 
-    // 5. Zoom-gated node labels with subtle background halo for effortless legibility.
+    // 5. Labels. Every label is placed against one obstacle list (node discs, cluster titles,
+    // earlier labels, HUD bands) and tries below, right, left, then above before giving up.
+    type Box = [number, number, number, number];
+    const obstacles: Box[] = [];
+    const safe: Box = [8, 68, size.width - 8, size.height - 64];
+    const onStage = (box: Box) =>
+      box[0] >= safe[0] && box[1] >= safe[1] && box[2] <= safe[2] && box[3] <= safe[3];
+
+    const discs = new Map<string, Box>();
+    for (const node of graph.nodes) {
+      if (!isVisible(node.id)) continue;
+      const p = screen.get(node.id);
+      if (!p) continue;
+      const r = screenRadius(baseRadius.get(node.id) ?? 6, k) + (tierOf.get(node.id) === "hub" ? 8 : 2);
+      discs.set(node.id, [p.x - r, p.y - r, p.x + r, p.y + r]);
+    }
+
     const { nodeAlpha: zoomNodeAlpha, clusterAlpha: zoomClusterAlpha } = labelCrossFade(
       k,
       fitted.k,
     );
-    const smallGraph = graph.nodes.length <= 18;
     const smallFilteredSet = isFiltering && visible.size <= 32;
+    const haloColor = hexToRgba(resolvedColors.background, isDark ? 0.88 : 0.94);
 
-    ctx.save();
-    ctx.textAlign = "center";
-    ctx.textBaseline = "top";
-    ctx.lineJoin = "round";
-    const haloColor = hexToRgba(resolvedColors.background, isDark ? 0.86 : 0.92);
-    const boxes: Array<[number, number, number, number]> = [];
-    const overlaps = (box: [number, number, number, number]) =>
-      boxes.some(([x1, y1, x2, y2]) => box[0] < x2 && box[2] > x1 && box[1] < y2 && box[3] > y1);
+    // 5a. Cluster titles claim space first so node labels route around them.
+    const regionLabelAlpha =
+      !showRegionLabels || smallFilteredSet
+        ? 0
+        : labelMode === "all"
+          ? 0.5
+          : labelMode === "focus"
+            ? 0.75
+            : Math.max(zoomClusterAlpha, 0.35);
+    const clusterTitles: { lines: string[]; x: number; y: number; color: string }[] = [];
+    const titleLineH = 15;
+    if (regionLabelAlpha > 0.03) {
+      ctx.save();
+      ctx.font = `600 12px ${fontStack}`;
+      const titleObstacles = [...discs.values()];
+      const ordered = [...groups].sort(
+        (a, b) =>
+          (groupScreenPoints.get(b)?.length ?? 0) - (groupScreenPoints.get(a)?.length ?? 0),
+      );
+      for (const group of ordered) {
+        const points = groupScreenPoints.get(group);
+        const theme = themeOfGroup.get(group);
+        if (!points || points.length === 0 || !theme) continue;
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        for (const pt of points) {
+          minX = Math.min(minX, pt.x);
+          maxX = Math.max(maxX, pt.x);
+          minY = Math.min(minY, pt.y);
+          maxY = Math.max(maxY, pt.y);
+        }
+        const lines = wrapTextLines(group, 200, 2, (s) => ctx.measureText(s).width);
+        const w = Math.max(...lines.map((line) => ctx.measureText(line).width)) + 12;
+        const h = lines.length * titleLineH + 4;
+        const cx = Math.min(Math.max((minX + maxX) / 2, safe[0] + w / 2), safe[2] - w / 2);
+        const gap = 26;
+        const candidates = [minY - gap - h, maxY + gap];
+        let placed: Box | null = null;
+        for (const top of candidates) {
+          const box: Box = [cx - w / 2, top, cx + w / 2, top + h];
+          const blocked = [...titleObstacles, ...obstacles].some(
+            ([x1, y1, x2, y2]) => box[0] < x2 && box[2] > x1 && box[1] < y2 && box[3] > y1,
+          );
+          if (!blocked && onStage(box)) {
+            placed = box;
+            break;
+          }
+        }
+        if (!placed) continue;
+        obstacles.push(placed);
+        clusterTitles.push({ lines, x: cx, y: placed[1] + 2, color: theme.label });
+      }
+      ctx.restore();
+    }
+
+    // 5b. Node labels.
+    for (const box of discs.values()) obstacles.push(box);
+    obstacles.push(...badgeBoxes);
+    const tierRank = { hub: 3, topic: 4, leaf: 5 } as const;
 
     const labels = graph.nodes
       .map((node) => {
         const p = screen.get(node.id);
         if (!p) return null;
-        const kind = normalizeNodeKind(node.kind);
+        const tier = tierOf.get(node.id) ?? "leaf";
         const isSelected = node.id === activeSelectedId;
         const isNeighbor = selectedNeighbors.has(node.id);
         const isHovered = node.id === hover.drawId && hover.fade > 0.02;
@@ -1132,16 +1288,16 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
         } else if (isNeighbor && activeSelectedId !== null) {
           alpha = 0.92;
         } else if (labelMode === "all" || smallFilteredSet) {
-          alpha = activeSelectedId !== null ? 0.26 : 0.86;
+          alpha = activeSelectedId !== null ? 0.26 : 0.9;
         } else if (labelMode === "auto") {
-          const baseZoomAlpha = smallGraph ? Math.max(zoomNodeAlpha, 0.86) : zoomNodeAlpha;
-          const topicBoost = kind === "topic" ? Math.max(baseZoomAlpha, 0.72) : baseZoomAlpha;
-          alpha = activeSelectedId !== null ? topicBoost * 0.25 : topicBoost * 0.88;
+          const rest = tier === "hub" ? 1 : tier === "topic" ? 0.92 : 0.8;
+          const shown = Math.max(zoomNodeAlpha, rest);
+          alpha = activeSelectedId !== null ? shown * 0.25 : shown;
         }
         if (alpha <= 0.03) return null;
         const pinned = isSelected || isHovered || (isNeighbor && activeSelectedId !== null);
-        const priority = isSelected ? 0 : isHovered ? 1 : pinned ? 2 : kind === "topic" ? 3 : 4;
-        return { node, p, kind, alpha, isSelected, isHovered, priority };
+        const priority = isSelected ? 0 : isHovered ? 1 : pinned ? 2 : tierRank[tier];
+        return { node, p, tier, alpha, isSelected, isHovered, priority };
       })
       .filter((item): item is NonNullable<typeof item> => item !== null)
       .sort(
@@ -1149,111 +1305,85 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
           a.priority - b.priority || (degrees.get(b.node.id) ?? 0) - (degrees.get(a.node.id) ?? 0),
       );
 
-    for (const { node, p, kind, alpha, isSelected, isHovered, priority } of labels) {
-      const degree = degrees.get(node.id) ?? 0;
-      const radius = screenNodeRadius(kind, degree, k);
-      const fontSize = isSelected || kind === "topic" ? 12 : 11;
-      const weight = isSelected || isHovered || kind === "topic" ? "600" : "500";
+    ctx.save();
+    ctx.textBaseline = "top";
+    ctx.lineJoin = "round";
+    for (const { node, p, tier, alpha, isSelected, isHovered, priority } of labels) {
+      const radius = screenRadius(baseRadius.get(node.id) ?? 6, k) + (tier === "hub" ? 7 : 0);
+      const fontSize = tier === "hub" ? 13.5 : tier === "topic" ? 12 : 11.5;
+      const weight = tier === "hub" ? "700" : isSelected || isHovered || tier === "topic" ? "600" : "500";
       ctx.font = `${weight} ${fontSize}px ${fontStack}`;
 
-      const lines = wrapTextLines(node.label, 148, 2, (s) => ctx.measureText(s).width);
-      const lineHeight = fontSize * 1.28;
-      const startY = p.y + radius + (kind === "topic" ? 7 : 6);
-      const halfWidth = Math.max(...lines.map((line) => ctx.measureText(line).width)) / 2 + 3;
-      const box: [number, number, number, number] = [
-        p.x - halfWidth,
-        startY - 2,
-        p.x + halfWidth,
-        startY + lines.length * lineHeight + 2,
+      const maxWidth = tier === "hub" ? 180 : tier === "topic" ? 156 : 140;
+      const lines = wrapTextLines(node.label, maxWidth, 2, (s) => ctx.measureText(s).width);
+      const lineHeight = Math.round(fontSize * 1.3);
+      const w = Math.max(...lines.map((line) => ctx.measureText(line).width)) + 4;
+      const h = lines.length * lineHeight;
+      const gap = 6;
+
+      const candidates: { box: Box; align: CanvasTextAlign; x: number }[] = [
+        { box: [p.x - w / 2, p.y + radius + gap, p.x + w / 2, p.y + radius + gap + h], align: "center", x: p.x },
+        { box: [p.x + radius + gap, p.y - h / 2, p.x + radius + gap + w, p.y + h / 2], align: "left", x: p.x + radius + gap + 2 },
+        { box: [p.x - radius - gap - w, p.y - h / 2, p.x - radius - gap, p.y + h / 2], align: "right", x: p.x - radius - gap - 2 },
+        { box: [p.x - w / 2, p.y - radius - gap - h, p.x + w / 2, p.y - radius - gap], align: "center", x: p.x },
+        { box: [p.x + radius, p.y + radius, p.x + radius + w, p.y + radius + h], align: "left", x: p.x + radius + 2 },
+        { box: [p.x - radius - w, p.y + radius, p.x - radius, p.y + radius + h], align: "right", x: p.x - radius - 2 },
+        { box: [p.x + radius, p.y - radius - h, p.x + radius + w, p.y - radius], align: "left", x: p.x + radius + 2 },
+        { box: [p.x - radius - w, p.y - radius - h, p.x - radius, p.y - radius], align: "right", x: p.x - radius - 2 },
       ];
-      if (priority > 2 && overlaps(box)) continue;
-      boxes.push(box);
+      const own = discs.get(node.id);
+      const overlapCount = (box: Box) =>
+        obstacles.filter(
+          (o) => o !== own && box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1],
+        ).length;
+      // Pinned labels (selection, hover, neighbors) always draw, in the least crowded slot.
+      const placed =
+        candidates.find((c) => onStage(c.box) && overlapCount(c.box) === 0) ??
+        (priority <= 2
+          ? candidates.reduce((best, c) => (overlapCount(c.box) < overlapCount(best.box) ? c : best))
+          : undefined);
+      if (!placed) continue;
+      obstacles.push(placed.box);
 
       ctx.globalAlpha = alpha;
+      ctx.textAlign = placed.align;
       ctx.strokeStyle = haloColor;
-      ctx.lineWidth = 3.5;
+      ctx.lineWidth = 4;
       ctx.fillStyle =
-        isSelected || isHovered ? resolvedColors.foreground : hexToRgba(resolvedColors.foreground, 0.86);
-
+        tier === "leaf" && !isSelected && !isHovered
+          ? hexToRgba(resolvedColors.foreground, 0.78)
+          : resolvedColors.foreground;
       for (let i = 0; i < lines.length; i++) {
-        const y = startY + i * lineHeight;
-        ctx.strokeText(lines[i], p.x, y);
-        ctx.fillText(lines[i], p.x, y);
+        const y = placed.box[1] + i * lineHeight;
+        ctx.strokeText(lines[i], placed.x, y);
+        ctx.fillText(lines[i], placed.x, y);
       }
     }
     ctx.restore();
 
-    // 6. Cluster region labels (topmost layer, inverse zoom cross-fade).
-    const regionLabelAlpha =
-      !showRegionLabels || smallFilteredSet
-        ? 0
-        : labelMode === "all"
-          ? 0.42
-          : labelMode === "focus"
-            ? 0.75
-            : zoomClusterAlpha;
-
-    if (regionLabelAlpha > 0.03) {
+    // 6. Cluster titles draw last so nothing paints over them.
+    if (clusterTitles.length > 0) {
       ctx.save();
-      ctx.font = `600 12.5px ${fontStack}`;
+      ctx.font = `600 12px ${fontStack}`;
       ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
+      ctx.textBaseline = "top";
       ctx.lineJoin = "round";
-
-      const regionBoxes: Array<[number, number, number, number]> = [];
-      const ordered = [...groups].sort(
-        (a, b) =>
-          (groupScreenPoints.get(b)?.length ?? 0) - (groupScreenPoints.get(a)?.length ?? 0),
-      );
-      for (const group of ordered) {
-        const points = groupScreenPoints.get(group);
-        if (!points || points.length === 0) continue;
-        const theme = themeOfGroup.get(group);
-        if (!theme) continue;
-
-        let sumX = 0;
-        let minY = Infinity;
-        for (const pt of points) {
-          sumX += pt.x;
-          if (pt.y < minY) minY = pt.y;
-        }
-        const cx = sumX / points.length;
-        const cy = Math.max(110, minY - 34);
-
-        const lines = wrapTextLines(group, 190, 2, (s) => ctx.measureText(s).width);
-        const lineH = 16;
-        const firstOffset = (-(lines.length - 1) / 2) * lineH;
-        const halfWidth = Math.max(...lines.map((line) => ctx.measureText(line).width)) / 2 + 6;
-        const box: [number, number, number, number] = [
-          cx - halfWidth,
-          cy + firstOffset - lineH / 2,
-          cx + halfWidth,
-          cy + firstOffset + (lines.length - 0.5) * lineH,
-        ];
-        if (
-          [...boxes, ...regionBoxes].some(
-            ([x1, y1, x2, y2]) => box[0] < x2 && box[2] > x1 && box[1] < y2 && box[3] > y1,
-          )
-        ) {
-          continue;
-        }
-        regionBoxes.push(box);
-
-        ctx.globalAlpha = regionLabelAlpha * (activeSelectedId !== null ? 0.35 : 0.95);
-        ctx.strokeStyle = hexToRgba(resolvedColors.background, isDark ? 0.88 : 0.94);
-        ctx.lineWidth = 4;
-        ctx.fillStyle = theme.label;
-
-        for (let i = 0; i < lines.length; i++) {
-          const y = cy + firstOffset + i * lineH;
-          ctx.strokeText(lines[i], cx, y);
-          ctx.fillText(lines[i], cx, y);
-        }
+      ctx.globalAlpha = regionLabelAlpha * (activeSelectedId !== null ? 0.35 : 1);
+      ctx.strokeStyle = haloColor;
+      ctx.lineWidth = 4;
+      for (const title of clusterTitles) {
+        ctx.fillStyle = title.color;
+        title.lines.forEach((line, i) => {
+          const y = title.y + i * titleLineH;
+          ctx.strokeText(line, title.x, y);
+          ctx.fillText(line, title.x, y);
+        });
       }
       ctx.restore();
     }
   }, [
     activeSelectedId,
+    baseRadius,
     degrees,
     fitted.k,
     graph.edges,
@@ -1272,6 +1402,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
     size.height,
     size.width,
     themeOfGroup,
+    tierOf,
     visible,
   ]);
 
@@ -1293,11 +1424,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
         if (!pos) continue;
         const px = pos.x * current.k + current.x;
         const py = pos.y * current.k + current.y;
-        const radius = screenNodeRadius(
-          normalizeNodeKind(node.kind),
-          degrees.get(node.id) ?? 0,
-          current.k,
-        );
+        const radius = screenRadius(baseRadius.get(node.id) ?? 6, current.k);
         const distance = Math.hypot(px - sx, py - sy);
         if (distance <= Math.max(radius + 9, 15) && distance < bestDistance) {
           best = node.id;
@@ -1306,7 +1433,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
       }
       return best;
     },
-    [activeSelectedId, degrees, graph.nodes, isFiltering, positions, visible],
+    [activeSelectedId, baseRadius, graph.nodes, isFiltering, positions, visible],
   );
 
   const setHoveredNode = useCallback(
@@ -1436,9 +1563,9 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
           className="pointer-events-none absolute inset-0 opacity-70"
           style={{
             backgroundImage: isDark
-              ? "radial-gradient(circle at 50% 42%, rgba(168, 151, 255, 0.14), transparent 55%), radial-gradient(rgba(255,255,255,0.06) 1px, transparent 1px)"
-              : "radial-gradient(circle at 50% 42%, rgba(91, 63, 208, 0.08), transparent 55%), radial-gradient(rgba(0,0,0,0.055) 1px, transparent 1px)",
-            backgroundSize: "100% 100%, 24px 24px",
+              ? "radial-gradient(rgba(255,255,255,0.06) 1px, transparent 1px)"
+              : "radial-gradient(rgba(0,0,0,0.055) 1px, transparent 1px)",
+            backgroundSize: "24px 24px",
           }}
         />
         <div className="relative z-10 max-w-md text-center">
@@ -1481,10 +1608,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
               <circle cx="48" cy="36" r="4.5" className="fill-foreground/55" />
             </svg>
           </div>
-          <p className="text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
-            Knowledge
-          </p>
-          <h1 id="knowledge-heading" className="mt-1 font-marker text-2xl tracking-tight">
+          <h1 id="knowledge-heading" className="font-marker text-2xl tracking-tight">
             All You Need to Know
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
@@ -1507,15 +1631,15 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
 
   return (
     <div ref={containerRef} className="relative min-h-0 flex-1 w-full overflow-hidden bg-background">
-      {/* Subtle atmospheric dot-matrix + vignette ground behind the transparent canvas */}
+      {/* Dot-matrix ground behind the transparent canvas */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0"
         style={{
           backgroundImage: isDark
-            ? "radial-gradient(ellipse 75% 65% at 50% 45%, rgba(168, 151, 255, 0.06), transparent 70%), radial-gradient(rgba(255,255,255,0.045) 1px, transparent 1px)"
-            : "radial-gradient(ellipse 75% 65% at 50% 45%, rgba(91, 63, 208, 0.035), transparent 70%), radial-gradient(rgba(0,0,0,0.05) 1px, transparent 1px)",
-          backgroundSize: "100% 100%, 26px 26px",
+            ? "radial-gradient(rgba(255,255,255,0.045) 1px, transparent 1px)"
+            : "radial-gradient(rgba(0,0,0,0.05) 1px, transparent 1px)",
+          backgroundSize: "26px 26px",
         }}
       />
 
@@ -1527,7 +1651,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
           className="pointer-events-none absolute inset-0 flex items-center justify-center"
         >
           <div className="flex items-center gap-2.5 rounded-full border border-border/80 bg-card/85 px-4 py-2 text-xs text-muted-foreground shadow-sm backdrop-blur-md">
-            <span className="size-2 animate-pulse rounded-full bg-brand" />
+            <span className="size-2 rounded-full bg-brand motion-safe:animate-pulse" />
             Mapping {graph.nodes.length} {graph.nodes.length === 1 ? "concept" : "concepts"}…
           </div>
         </div>
@@ -1549,33 +1673,25 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
 
       {/* Top Floating HUD: Identity + Telemetry on left, Search + Display Controls on right */}
       <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-wrap items-start justify-between gap-2.5 p-3 sm:p-4">
-        <header className="pointer-events-auto flex max-w-full items-center gap-3 rounded-2xl border border-border/80 bg-card/82 px-3.5 py-2 shadow-sm backdrop-blur-md">
+        <header className="pointer-events-auto flex max-w-full items-center gap-3 rounded-2xl border border-border/80 bg-card/85 px-3.5 py-2 shadow-sm backdrop-blur-md">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] font-semibold tracking-wider text-brand uppercase">
-                Knowledge
-              </span>
-              <span aria-hidden="true" className="text-[10px] text-muted-foreground/50">
-                /
-              </span>
-              <span className="text-[11px] text-muted-foreground tabular-nums">
-                {graph.nodes.length} {graph.nodes.length === 1 ? "concept" : "concepts"}
-                <span aria-hidden="true"> · </span>
-                {graph.edges.length} {graph.edges.length === 1 ? "link" : "links"}
-                {isFiltering && (
-                  <>
-                    <span aria-hidden="true"> · </span>
-                    <span className="font-medium text-brand">{visible.size} shown</span>
-                  </>
-                )}
-              </span>
-            </div>
             <h1
               id="knowledge-heading"
               className="truncate text-sm font-semibold tracking-tight text-foreground sm:text-base"
             >
               All You Need to Know
             </h1>
+            <p className="text-[11px] text-muted-foreground tabular-nums">
+              {graph.nodes.length} {graph.nodes.length === 1 ? "concept" : "concepts"}
+              <span aria-hidden="true"> · </span>
+              {graph.edges.length} {graph.edges.length === 1 ? "link" : "links"}
+              {isFiltering && (
+                <>
+                  <span aria-hidden="true"> · </span>
+                  <span className="font-medium text-brand">{visible.size} shown</span>
+                </>
+              )}
+            </p>
           </div>
         </header>
 
@@ -1645,14 +1761,12 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
                 className="absolute top-full right-0 mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-border/85 bg-card/95 p-3.5 text-xs shadow-xl backdrop-blur-xl"
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                    Display &amp; Filters
-                  </span>
+                  <span className="text-xs font-semibold text-foreground">Display &amp; filters</span>
                   {isFiltering && (
                     <button
                       type="button"
                       onClick={clearFilters}
-                      className="text-[11px] font-medium text-brand hover:underline focus-visible:outline-none"
+                      className="rounded-sm text-[11px] font-medium text-brand underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                     >
                       Clear filters
                     </button>
@@ -1668,7 +1782,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
                         type="button"
                         aria-pressed={kindFilter === "all"}
                         onClick={() => setKindFilter("all")}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
                           kindFilter === "all"
                             ? "border-brand/50 bg-brand/10 text-brand"
                             : "border-border bg-background/60 text-muted-foreground hover:text-foreground"
@@ -1683,7 +1797,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
                           type="button"
                           aria-pressed={kindFilter === kind}
                           onClick={() => setKindFilter((prev) => (prev === kind ? "all" : kind))}
-                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
                             kindFilter === kind
                               ? "border-brand/50 bg-brand/10 text-brand"
                               : "border-border bg-background/60 text-muted-foreground hover:text-foreground"
@@ -1714,7 +1828,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
                         type="button"
                         aria-pressed={regionStyle === value}
                         onClick={() => setRegionStyle(value)}
-                        className={`rounded-lg py-1 text-[11px] font-medium transition-colors ${
+                        className={`rounded-lg py-1 text-[11px] font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
                           regionStyle === value
                             ? "bg-card text-foreground shadow-xs"
                             : "text-muted-foreground hover:text-foreground"
@@ -1742,7 +1856,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
                         type="button"
                         aria-pressed={labelMode === value}
                         onClick={() => setLabelMode(value)}
-                        className={`rounded-lg py-1 text-[11px] font-medium transition-colors ${
+                        className={`rounded-lg py-1 text-[11px] font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
                           labelMode === value
                             ? "bg-card text-foreground shadow-xs"
                             : "text-muted-foreground hover:text-foreground"
@@ -1755,7 +1869,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
                 </div>
 
                 {/* Cluster titles toggle */}
-                <label className="mt-3 flex cursor-pointer items-center justify-between border-t border-border/70 pt-2.5 text-[11px] text-foreground">
+                <label className="mt-3 flex cursor-pointer items-center justify-between border-t border-border/70 pt-3 text-[11px] font-medium text-foreground">
                   <span>Show cluster titles</span>
                   <input
                     type="checkbox"
@@ -1766,15 +1880,25 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
                 </label>
 
                 {/* Non-color visual key */}
-                <div className="mt-3 border-t border-border/70 pt-2.5">
-                  <p className="mb-1.5 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
-                    Shape Key
-                  </p>
+                <div className="mt-3 border-t border-border/70 pt-3">
+                  <p className="mb-1.5 text-[11px] font-medium text-foreground">Shape key</p>
                   <ul className="grid grid-cols-2 gap-1.5 text-[11px] text-muted-foreground">
                     {(["topic", "concept", "misconception", "note"] as const).map((kind) => (
                       <li key={kind} className="flex items-center gap-2">
                         <KindShapeSwatch kind={kind} />
                         <span>{KIND_META[kind].label}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="mt-3 border-t border-border/70 pt-3">
+                  <p className="mb-1.5 text-[11px] font-medium text-foreground">Link key</p>
+                  <ul className="grid grid-cols-2 gap-1.5 text-[11px] text-muted-foreground">
+                    {Object.entries(RELATION_STYLES).map(([relation, style]) => (
+                      <li key={relation} className="flex items-center gap-2">
+                        <RelationSwatch style={style} />
+                        <span>{relation}</span>
                       </li>
                     ))}
                   </ul>
@@ -1789,7 +1913,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
       {isFiltering && visible.size === 0 && (
         <div
           role="status"
-          className="pointer-events-auto absolute top-1/2 left-1/2 z-10 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-2.5 rounded-2xl border border-border/85 bg-card/92 px-5 py-4 text-center shadow-lg backdrop-blur-md"
+          className="pointer-events-auto absolute top-1/2 left-1/2 z-10 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-2.5 rounded-2xl border border-border/85 bg-card/95 px-5 py-4 text-center shadow-lg backdrop-blur-md"
         >
           <p className="text-sm font-medium text-foreground">No matching concepts</p>
           <p className="max-w-xs text-xs text-muted-foreground">
@@ -1858,7 +1982,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
             type="button"
             aria-expanded={legendExpanded}
             onClick={() => setLegendExpanded((open) => !open)}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border/80 bg-card/85 px-2.5 text-xs font-medium text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:text-foreground sm:hidden"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border/80 bg-card/85 px-2.5 text-xs font-medium text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none sm:hidden"
           >
             <Layers aria-hidden="true" className="size-3.5" />
             <span>Clusters</span>
@@ -1871,11 +1995,11 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
       {groups.length > 0 && (
         <nav
           aria-label="Clusters"
-          className={`pointer-events-auto absolute z-10 max-w-[calc(100%-1.5rem)] sm:right-4 sm:bottom-4 sm:left-56 sm:flex sm:justify-end ${
+          className={`pointer-events-auto absolute z-10 max-w-[calc(100%-1.5rem)] sm:bottom-4 sm:left-56 sm:flex sm:justify-end ${
             legendExpanded
               ? "right-3 bottom-14 left-3 block"
               : "hidden sm:flex"
-          } ${selected ? "lg:right-[23rem]" : ""}`}
+          } ${selected ? "sm:right-[23rem]" : "sm:right-4"}`}
         >
           <ul className="flex max-h-28 flex-wrap items-center justify-start gap-1.5 overflow-y-auto rounded-2xl border border-border/80 bg-card/85 p-1.5 shadow-sm backdrop-blur-md sm:max-h-20 sm:justify-end">
             {activeGroup !== null && (
@@ -1899,7 +2023,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
                     type="button"
                     aria-pressed={isActive}
                     onClick={() => toggleGroupFilter(group)}
-                    className={`inline-flex max-w-48 items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-medium transition-all focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
+                    className={`inline-flex max-w-48 items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
                       isActive
                         ? "border-foreground/30 bg-muted text-foreground shadow-xs"
                         : dimmed
@@ -1929,7 +2053,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
         {selected && selectedKind && selectedTheme ? (
           <aside
             aria-label={`Details for ${selected.label}`}
-            className="pointer-events-auto absolute inset-x-3 bottom-3 flex max-h-[54vh] flex-col overflow-hidden rounded-2xl border border-border/85 bg-card/94 shadow-2xl backdrop-blur-xl sm:inset-x-auto sm:top-18 sm:right-4 sm:bottom-4 sm:max-h-none sm:w-84"
+            className="pointer-events-auto absolute inset-x-3 bottom-3 flex max-h-[54vh] flex-col overflow-hidden rounded-2xl border border-border/85 bg-card/95 shadow-2xl backdrop-blur-xl sm:inset-x-auto sm:top-18 sm:right-4 sm:bottom-4 sm:max-h-none sm:w-84"
           >
             {/* Subtle top cluster color hairline */}
             <div
@@ -2019,9 +2143,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
               {/* Connections */}
               <div className="mt-4 border-t border-border/70 pt-3.5">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                    Connections
-                  </h3>
+                  <h3 className="text-xs font-semibold text-foreground">Connections</h3>
                   <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground tabular-nums">
                     {connections.length}
                   </span>

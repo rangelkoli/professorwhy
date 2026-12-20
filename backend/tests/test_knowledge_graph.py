@@ -189,3 +189,40 @@ def test_knowledge_graph_loader_scopes_queries(monkeypatch):
     assert ("entry:9", "mastery:7", "part of") in {
         (edge["from"], edge["to"], edge["relation"]) for edge in graph["edges"]
     }
+
+
+def test_build_knowledge_graph_connects_each_project_into_one_cluster():
+    projects = [
+        {
+            "id": 5,
+            "title": "Lists",
+            "roadmap": [
+                {"id": "s1", "title": "Memory", "requires": []},
+                {"id": "s2", "title": "Nodes", "requires": ["s1"]},
+                {"id": "s3", "title": "Later", "requires": ["s2"]},
+            ],
+            "graphs": {
+                "s1": {"ideas": [{"id": "a", "label": "Address"}, {"id": "b", "label": "Ref"}], "links": []},
+                "s2": {"ideas": [{"id": "a", "label": "Node"}], "links": []},
+            },
+        }
+    ]
+    entries = [
+        {"id": 1, "kind": "topic", "text": "Teach me lists", "source_type": "project", "source_id": "5"},
+        {"id": 2, "kind": "concept", "text": "Pointers", "source_type": "project", "source_id": "5"},
+    ]
+    graph = db.build_knowledge_graph([], projects, entries)
+    ids = {node["id"] for node in graph["nodes"]}
+    edges = {(edge["from"], edge["to"], edge["relation"]) for edge in graph["edges"]}
+
+    assert "topic:5:s3" not in ids
+    assert edges == {
+        ("topic:5:s1", "topic:5:s2", "requires"),
+        ("idea:5:s1:a", "topic:5:s1", "part of"),
+        ("idea:5:s1:b", "topic:5:s1", "part of"),
+        ("idea:5:s2:a", "topic:5:s2", "part of"),
+        ("entry:2", "entry:1", "part of"),
+        ("topic:5:s1", "entry:1", "part of"),
+    }
+    linked = {end for edge in edges for end in edge[:2]}
+    assert linked == ids

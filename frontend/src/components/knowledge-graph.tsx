@@ -91,7 +91,7 @@ export function KnowledgeGraph({
         </p>
         <Link
           href={`/dashboard/projects/${projectId}?topic=${topicId}`}
-          className="mt-3 inline-flex text-sm font-medium text-brand underline-offset-4 hover:underline"
+          className="mt-3 inline-flex rounded-sm text-sm font-medium text-brand underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
         >
           Open whiteboard
         </Link>
@@ -111,7 +111,7 @@ export function KnowledgeGraph({
             setState({ kind: "loading" });
             setAttempt((value) => value + 1);
           }}
-          className="mt-3 inline-flex text-sm font-medium text-brand underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
+          className="mt-3 inline-flex rounded-sm text-sm font-medium text-brand underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
         >
           Try again
         </button>

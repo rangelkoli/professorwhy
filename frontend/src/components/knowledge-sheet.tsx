@@ -154,7 +154,7 @@ export function KnowledgeSheet() {
                 className="flex items-start gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm"
               >
                 <div className="min-w-0 flex-1 space-y-1">
-                  <span className="inline-block rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+                  <span className="inline-block rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground capitalize">
                     {entry.kind}
                   </span>
                   <p className="wrap-anywhere">{entry.text}</p>

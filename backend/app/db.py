@@ -1708,7 +1708,7 @@ def build_knowledge_graph(
 
     def add_edge(src: str, dst: str, relation: str) -> None:
         key = (src, dst, relation)
-        if src == dst or key in seen_edges or src not in nodes or dst not in nodes:
+        if src == dst or key in seen_edges:
             return
         seen_edges.add(key)
         edges.append({"from": src, "to": dst, "relation": relation})
@@ -1750,26 +1750,56 @@ def build_knowledge_graph(
             if target:
                 add_edge(target, nid, "requires")
 
+    project_roots: dict[str, list[str]] = {}
+    project_hubs: dict[str, str] = {}
+    project_members: dict[str, list[str]] = {}
     for project in projects:
         project_id = str(project.get("id") or "")
         project_title = project.get("title") or ""
         roadmap = project.get("roadmap") or []
         topics = {
-            str(topic.get("id")): topic.get("title") or ""
+            str(topic.get("id")): topic
             for topic in roadmap
             if isinstance(topic, dict) and topic.get("id") is not None
         }
         graphs = project.get("graphs") or {}
         if not isinstance(graphs, dict):
-            continue
+            graphs = {}
+        anchors: dict[str, str] = {}
+        for topic_id, topic in topics.items():
+            source_id = f"{project_id}:{topic_id}"
+            if mastery_by_source.get(source_id):
+                anchors[topic_id] = mastery_by_source[source_id][0]
+            elif isinstance(graphs.get(topic_id), dict) and graphs[topic_id].get("ideas"):
+                tid = f"topic:{project_id}:{topic_id}"
+                title = topic.get("title") or topic_id
+                nodes[tid] = {
+                    "id": tid,
+                    "label": title,
+                    "statement": topic.get("body") or title,
+                    "kind": "topic",
+                    "source_type": "project",
+                    "source_id": source_id,
+                    "source_label": f"{project_title} · {title}" if project_title else title,
+                    "group": project_title or "Projects",
+                    "href": f"/dashboard/projects/{project_id}?topic={topic_id}",
+                }
+                anchors[topic_id] = tid
+        for topic_id, anchor in anchors.items():
+            prereqs = [anchors[str(ref)] for ref in topics[topic_id].get("requires") or [] if str(ref) in anchors]
+            for prereq in prereqs:
+                add_edge(prereq, anchor, "requires")
+            if not prereqs:
+                project_roots.setdefault(project_id, []).append(anchor)
         for topic_id, graph in graphs.items():
             topic_id = str(topic_id)
             if not isinstance(graph, dict):
                 continue
-            topic_title = topics.get(topic_id) or topic_id
+            topic_title = (topics.get(topic_id) or {}).get("title") or topic_id
             source_id = f"{project_id}:{topic_id}"
             source_label = f"{project_title} · {topic_title}" if project_title else topic_title
             href = f"/dashboard/projects/{project_id}?topic={topic_id}"
+            anchor = anchors.get(topic_id)
             idea_ids: dict[str, str] = {}
             for idea in graph.get("ideas") or []:
                 if not isinstance(idea, dict) or idea.get("id") is None:
@@ -1788,8 +1818,8 @@ def build_knowledge_graph(
                     "group": project_title or "Projects",
                     "href": href,
                 }
-                for target in mastery_by_source.get(source_id, []):
-                    add_edge(iid, target, "part of")
+                if anchor:
+                    add_edge(iid, anchor, "part of")
             for link in graph.get("links") or []:
                 if not isinstance(link, dict):
                     continue
@@ -1823,11 +1853,20 @@ def build_knowledge_graph(
         if ":" in source_id:
             for target in mastery_by_source.get(source_id, []):
                 add_edge(eid, target, "part of")
+        elif source_type == "project" and source_id:
+            # The project's opening question is saved as its one "topic" entry; it is the cluster's hub.
+            if kind == "topic" and source_id not in project_hubs:
+                project_hubs[source_id] = eid
+            else:
+                project_members.setdefault(source_id, []).append(eid)
+
+    for project_id, hub in project_hubs.items():
+        for member in project_members.get(project_id, []) + project_roots.get(project_id, []):
+            add_edge(member, hub, "part of")
 
     if len(nodes) > limit:
-        kept = set(list(nodes)[:limit])
-        nodes = {key: value for key, value in nodes.items() if key in kept}
-        edges = [edge for edge in edges if edge["from"] in kept and edge["to"] in kept]
+        nodes = dict(list(nodes.items())[:limit])
+    edges = [edge for edge in edges if edge["from"] in nodes and edge["to"] in nodes]
     return {"nodes": list(nodes.values()), "edges": edges}
 
 
