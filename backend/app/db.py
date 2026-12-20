@@ -56,6 +56,22 @@ def _connection_url(url: str) -> str:
     return make_conninfo(**{key: str(value) for key, value in params.items()})
 
 
+_last_used: "weakref.WeakKeyDictionary[AsyncConnection, float]" = weakref.WeakKeyDictionary()
+RECENT_SECONDS = 30
+
+
+async def _check_if_idle(conn: AsyncConnection) -> None:
+    # ponytail: a connection used in the last 30s skips the ping, which is one Neon round trip per checkout.
+    # A socket that dies inside that window fails one request instead of being swapped out here.
+    if time.monotonic() - _last_used.get(conn, 0.0) < RECENT_SECONDS:
+        return
+    await AsyncConnectionPool.check_connection(conn)
+
+
+async def _stamp_used(conn: AsyncConnection) -> None:
+    _last_used[conn] = time.monotonic()
+
+
 async def connection_pool(url: str) -> AsyncConnectionPool:
     loop = _current_loop()
     pool = _pools.get(loop)
@@ -72,8 +88,9 @@ async def connection_pool(url: str) -> AsyncConnectionPool:
             min_size=4,
             max_size=8,
             timeout=10,
-            # Neon drops idle sockets; test each one on checkout and retire idle ones early.
-            check=AsyncConnectionPool.check_connection,
+            # Neon drops idle sockets; test idle ones on checkout and retire them early.
+            check=_check_if_idle,
+            reset=_stamp_used,
             max_idle=120,
             open=False,
             kwargs={"autocommit": True, "connect_timeout": 10},
