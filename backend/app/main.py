@@ -64,12 +64,14 @@ async def lifespan(_: FastAPI):
     await db.migrate()
     # ponytail: the platform scales to zero after ~1h without inbound requests and GitHub throttles the keep-alive cron to every few hours.
     async def keep_alive(url: str):
+        # Cloudflare in front of the app answers 403 to urllib's default User-Agent.
+        ping = urllib.request.Request(url, headers={"User-Agent": "professorwhy-keepalive"})
         while True:
             await asyncio.sleep(300)
             try:
-                await asyncio.to_thread(lambda: urllib.request.urlopen(url, timeout=30).close())
+                await asyncio.to_thread(lambda: urllib.request.urlopen(ping, timeout=30).close())
             except Exception as exc:
-                logger.warning("Keep-alive ping failed: %s", type(exc).__name__)
+                logger.warning("Keep-alive ping failed: %s", exc)
 
     url = os.getenv("KEEPALIVE_URL")
     pinger = asyncio.create_task(keep_alive(url)) if url else None
