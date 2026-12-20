@@ -37,18 +37,21 @@ export function LiveLessonBoard({
   overlay,
   notes,
   onTurnDone,
+  next,
 }: {
   projectId: string;
   topicId: string;
   /** Changes when the cursor moves to a new timeline item. */
   itemKey: string;
   mode: "segment" | "checkpoint" | "reteach";
-  /** Check card etc., shown at the top of the notes panel. */
+  /** Check card etc., floated over the whiteboard. The board stays usable underneath for working it out. */
   overlay?: ReactNode;
   /** The learner's own notes, under the "Your notes" tab. */
   notes: ReactNode;
   /** After each completed turn. */
   onTurnDone?: () => void;
+  /** The lesson's step forward, offered in the composer. */
+  next?: { label: string; onClick: () => void; disabled?: boolean };
 }): JSX.Element {
   const { getToken } = useAuth();
   const tokenRef = useRef(getToken);
@@ -322,6 +325,7 @@ export function LiveLessonBoard({
             tutorCaption={view.caption}
             tutorAudio={view.audio}
             onInterrupt={() => session.current?.interrupt()}
+            next={started ? next : undefined}
           />
         </LiveCanvas>
 
@@ -335,6 +339,12 @@ export function LiveLessonBoard({
               Start lesson
               <ArrowRight aria-hidden="true" className="size-4" />
             </button>
+          </div>
+        )}
+
+        {overlay && started && (
+          <div className="live-lesson-modal" role="dialog" aria-modal="false" aria-label="Lesson card">
+            <div className="live-lesson-modal-card">{overlay}</div>
           </div>
         )}
       </div>
@@ -370,7 +380,6 @@ export function LiveLessonBoard({
             <X aria-hidden="true" className="size-4" />
           </button>
         </div>
-        {overlay && <div className="max-h-[55%] shrink-0 overflow-y-auto border-b border-border p-3">{overlay}</div>}
 
         <div role="tablist" aria-label="Notes" className="flex shrink-0 gap-1 border-b border-border px-3 pt-2">
           {NOTES_TABS.map(({ id, label }) => (

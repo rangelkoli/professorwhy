@@ -21,7 +21,8 @@ function Sequence({ steps }: { steps: ReturnType<typeof readRoutes> }) {
   }, [editor])
   const [beat, setBeat] = useState(0)
   const count = steps.length
-  const index = beat % count
+  const done = beat >= (direction === 'both' ? 2 * count : count)
+  const index = done ? count - 1 : beat % count
   const back = direction === 'backward' || (direction === 'both' && Math.floor(beat / count) % 2 === 1)
   const routes = steps[back ? count - 1 - index : index]
   const start = new Set(routes.map(r => back ? r.to : r.from))
@@ -32,7 +33,7 @@ function Sequence({ steps }: { steps: ReturnType<typeof readRoutes> }) {
   return (
     <div className={`flow-player${paused ? ' paused' : ''}${warm ? ' warm' : ''}`}>
       <svg className="flow-layer" aria-hidden="true" viewBox={viewBox}>
-        <g key={beat} className={`flow-step${back ? ' reverse' : ''}`}
+        {!done && <g key={beat} className={`flow-step${back ? ' reverse' : ''}`}
           onAnimationEnd={event => {
             if (event.target === event.currentTarget) setBeat(b => b + 1)
           }}>
@@ -48,7 +49,7 @@ function Sequence({ steps }: { steps: ReturnType<typeof readRoutes> }) {
             </g>
           ))}
           {[...end].map(node => node && <path key={node.id} className="flow-node arriving" d={node.d} transform={node.transform} />)}
-        </g>
+        </g>}
       </svg>
       <div className="flow-panel" role="group" aria-label="Diagram animation">
         <button type="button" title={`${toggle} animation`} aria-label={`${toggle} animation`}

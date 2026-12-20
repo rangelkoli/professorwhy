@@ -14,6 +14,16 @@ export default function ComposerQa() {
         <ChatComposer onSubmit={submit} onMic={noop} placeholder="Ask Professor Why anything…" />
       </section>
       <section className="flex flex-col gap-2">
+        <h2 className="text-sm text-muted-foreground">Lesson step</h2>
+        <ChatComposer
+          onSubmit={submit}
+          onMic={noop}
+          variant="live"
+          placeholder="Ask anything"
+          next={{ label: "Continue", onClick: noop }}
+        />
+      </section>
+      <section className="flex flex-col gap-2">
         <div className="flex items-center justify-between">
           <h2 className="text-sm text-muted-foreground">Listening</h2>
           <button

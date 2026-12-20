@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUp, Check, FileText, Mic, Play, Plus, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowRight, ArrowUp, Check, FileText, Mic, Play, Plus, Volume2, VolumeX, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ObjectivesPopover } from "@/components/objectives-popover";
@@ -125,6 +125,7 @@ export function ChatComposer({
   latency,
   muted,
   onToggleMute,
+  next,
 }: {
   onSubmit: (content: string, attachments: Attachment[]) => Promise<boolean>;
   draft?: { text: string; seq: number } | null;
@@ -155,6 +156,8 @@ export function ChatComposer({
   muted?: boolean;
   /** Shows a mute-voice toggle while the tutor answers. */
   onToggleMute?: () => void;
+  /** Step forward (Continue): takes the Talk and send slot while the input is empty and nobody is talking. */
+  next?: { label: string; onClick: () => void; disabled?: boolean };
 }) {
   const [input, setInput] = useState("");
   const [appliedDraftSeq, setAppliedDraftSeq] = useState<number | null>(null);
@@ -195,6 +198,7 @@ export function ChatComposer({
       : mode === "listening" && onFinishListening
         ? "finish"
         : "send";
+  const continuing = Boolean(next) && !hasDraft && mode === "resting" && !voiceActive;
   const interrupting = action === "interrupt";
   const finishing = action === "finish";
   const answering = live && replying;
@@ -512,7 +516,7 @@ export function ChatComposer({
                 {muted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
               </button>
             )}
-            {onMic && !voiceActive && (
+            {onMic && !voiceActive && !continuing && (
               <button
                 type="button"
                 onClick={onMic}
@@ -538,6 +542,17 @@ export function ChatComposer({
                 <Mic className="size-4" />
               </button>
             )}
+            {continuing && next ? (
+              <button
+                type="button"
+                onClick={next.onClick}
+                disabled={next.disabled}
+                className="voice-primary is-pill voice-enter"
+              >
+                <span>{next.label}</span>
+                <ArrowRight className="size-4" aria-hidden="true" />
+              </button>
+            ) : (
             <button
               type={interrupting || finishing ? "button" : "submit"}
               onClick={interrupting ? onInterrupt : finishing ? onFinishListening : undefined}
@@ -563,6 +578,7 @@ export function ChatComposer({
                 <ArrowUp className="size-4" />
               )}
             </button>
+            )}
           </div>
         </div>
       </form>

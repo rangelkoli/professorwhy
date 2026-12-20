@@ -3033,17 +3033,6 @@
 }
 .board-focus-travel {
   filter: drop-shadow(0 0 4px color-mix(in oklch, var(--figure-1) 45%, transparent));
-  animation: board-focus-dash 1.4s linear infinite;
-}
-@keyframes board-focus-dash {
-  to {
-    stroke-dashoffset: -15;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .board-focus-travel {
-    animation: none;
-  }
 }
 
 /* Live whiteboard composer (variant="live"): a frosted pill at rest, state rings, suggestion chips. */
@@ -3258,6 +3247,30 @@
   border: 1px solid var(--ls-line);
   border-radius: 12px;
   background: var(--ls-raise);
+}
+/* The check card floats over the whiteboard, clear of the composer, with the board still usable around it. */
+.live-lesson-modal {
+  position: absolute;
+  inset: 0;
+  z-index: 440;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 24px 140px;
+  pointer-events: none;
+  background: color-mix(in oklch, var(--background) 45%, transparent);
+  animation: vc-enter 0.24s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.live-lesson-modal-card {
+  width: min(560px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  border-radius: 14px;
+  pointer-events: auto;
+  box-shadow: 0 24px 60px -12px rgb(0 0 0 / 0.45);
+}
+.live-lesson-modal .live-lesson-overlay {
+  padding: 20px;
 }
 .live-lesson-overlay .board-card {
   font-size: 14px;

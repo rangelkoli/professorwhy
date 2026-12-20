@@ -1184,22 +1184,29 @@ function Stage({
   const faded = !LIVE && !solo && !inDetour && Boolean(onboardCard);
 
   const liveMode = inDetour ? "reteach" : item?.kind === "segment" ? "segment" : "checkpoint";
-  const liveAction =
-    liveMode === "reteach" ? (
-      <button type="button" className="lesson-btn is-primary" onClick={leaveDetour}>
-        {detour && timeline[detour.returnTo.index]?.kind === "segment" ? "Back to the lesson" : "Try the check again"}
-      </button>
-    ) : liveMode === "segment" ? (
-      <button
-        type="button"
-        className="lesson-btn is-primary"
-        disabled={Boolean(pendingChunk)}
-        onClick={() => onSegmentEnd(cursor.index)}
-      >
-        Continue
-        <ArrowRight className="size-4" aria-hidden />
-      </button>
-    ) : undefined;
+  const liveNextLabel =
+    liveMode === "reteach"
+      ? detour && timeline[detour.returnTo.index]?.kind === "segment"
+        ? "Back to the lesson"
+        : "Try the check again"
+      : liveMode === "segment"
+        ? "Continue"
+        : null;
+  const advanceLive = () => (liveMode === "reteach" ? leaveDetour() : onSegmentEnd(cursor.index));
+  const liveNext = liveNextLabel
+    ? { label: liveNextLabel, onClick: advanceLive, disabled: liveMode === "segment" && Boolean(pendingChunk) }
+    : undefined;
+  const liveAction = liveNextLabel && (
+    <button
+      type="button"
+      className="lesson-btn is-primary"
+      disabled={liveMode === "segment" && Boolean(pendingChunk)}
+      onClick={advanceLive}
+    >
+      {liveNextLabel}
+      {liveMode === "segment" && <ArrowRight className="size-4" aria-hidden />}
+    </button>
+  );
   const segmentCount = timeline.filter((entry) => entry.kind === "segment").length;
   const railLabel = inDetour
     ? "Reteach"
@@ -1374,6 +1381,7 @@ function Stage({
                   topicId={topicId}
                   itemKey={String(cursor.index)}
                   mode={liveMode}
+                  next={liveNext}
                   overlay={onboardCard && <div className="live-lesson-overlay">{onboardCard}</div>}
                   notes={
                     <ProjectNotes
