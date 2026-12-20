@@ -1,32 +1,28 @@
-import { createShapeId, toRichText, type Editor, type TLShape, type TLShapeId, type TLShapePartial } from "tldraw";
-
 import { admitsShape, newTurn, overlaps, place, type Rect, type TurnDrawing } from "@/lib/layout";
 import { nearestColor, summarizeBoard } from "@/lib/live";
 
+import type { Board, BoardNode, ShapeKind, TextSize } from "./board";
 import { followIfOutside, panTo, viewportBounds } from "./camera";
 import { controlFlow } from "./flow";
 import { runSimulation } from "./simulation/scene";
 
 type Args = Record<string, unknown>;
 type Result = Record<string, unknown>;
-type Tool = (editor: Editor, args: Args, signal?: AbortSignal) => Result | Promise<Result>;
+type Tool = (board: Board, args: Args, signal?: AbortSignal) => Result | Promise<Result>;
 
-const KINDS: Record<string, "rectangle" | "ellipse" | "diamond" | "triangle"> = {
-  rect: "rectangle",
-  ellipse: "ellipse",
-  diamond: "diamond",
-  triangle: "triangle",
-};
-const SIZES = ["s", "m", "l", "xl"] as const;
+const KINDS: ShapeKind[] = ["rect", "ellipse", "diamond", "triangle"];
+const FONT: Record<TextSize, number> = { s: 18, m: 24, l: 32, xl: 44 };
 
 const num = (n: unknown, fallback: number, lo = -10_000, hi = 10_000) =>
   typeof n === "number" && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
 const coordinate = (n: unknown, fallback = 0) => (typeof n === "number" && Number.isFinite(n) ? n : fallback);
 const text = (s: unknown) => (typeof s === "string" ? s : "");
 
-/** The model names elements with its own short ids; tldraw stores them as `shape:<id>`. */
-const shapeId = (id: unknown): TLShapeId => createShapeId(text(id).trim() || undefined);
-const modelId = (id: TLShapeId) => id.replace(/^shape:/, "");
+/** The model names elements with its own short ids, stored verbatim. */
+const modelId = (id: unknown) => text(id).trim() || crypto.randomUUID().slice(0, 8);
+
+// Rewriting an element in place keeps its pulse, so the node does not replay the animation.
+const pulseOf = (node: BoardNode | undefined) => (node && "pulse" in node.data ? node.data.pulse : 0);
 
 const shapeBox = (args: Args): Rect => ({
   x: coordinate(args.x),
@@ -35,192 +31,145 @@ const shapeBox = (args: Args): Rect => ({
   h: num(args.height, 110, 10, 1600),
 });
 
-// Per editor, so two mounted boards never cancel each other's animations.
-const running = new WeakMap<Editor, Map<TLShapeId, number>>();
-
-function cancelAnimation(editor: Editor, id: TLShapeId) {
-  const frames = running.get(editor);
-  const frame = frames?.get(id);
-  if (frame) cancelAnimationFrame(frame);
-  frames?.delete(id);
+// ponytail: average glyph width of 0.6em, so wide glyphs or long words can overflow; measure in the DOM if that shows.
+export function textBox(value: string, size: TextSize) {
+  const font = FONT[size];
+  const lines = value.split("\n");
+  const longest = Math.max(1, ...lines.map((line) => line.length));
+  return { width: Math.ceil(longest * font * 0.6 + 16), height: Math.ceil(lines.length * font * 1.35 + 8) };
 }
 
-/** Calls `step(t)` with t from 0 to 1 over `ms`, then forgets the shape. */
-function animate(editor: Editor, id: TLShapeId, ms: number, step: (t: number) => void) {
-  cancelAnimation(editor, id);
-  const frames = running.get(editor) ?? new Map<TLShapeId, number>();
-  running.set(editor, frames);
-  const start = performance.now();
-  const tick = (now: number) => {
-    // rAF timestamps can precede the performance.now() taken at start.
-    const t = Math.min(1, Math.max(0, (now - start) / ms));
-    step(t);
-    if (t < 1) frames.set(id, requestAnimationFrame(tick));
-    else frames.delete(id);
-  };
-  frames.set(id, requestAnimationFrame(tick));
-}
-
-// Animation frames bypass the undo stack so a pulse is not an undoable edit.
-function quietly(editor: Editor, partial: TLShapePartial) {
-  if (editor.getShape(partial.id)) editor.run(() => editor.updateShape(partial), { history: "ignore" });
-}
-
-const ANIMATIONS: Record<string, (editor: Editor, id: TLShapeId, type: TLShape["type"]) => void> = {
-  pulse: (editor, id, type) =>
-    animate(editor, id, 1800, (t) =>
-      quietly(editor, { id, type, props: { scale: 1 + 0.18 * Math.sin(t * Math.PI * 6) ** 2 } } as TLShapePartial),
-    ),
-  fade_in: (editor, id, type) => animate(editor, id, 450, (t) => quietly(editor, { id, type, opacity: t })),
-};
-
-/** Creates the shape, or rewrites it in place when the model reuses an id. */
-function upsert(editor: Editor, shape: TLShapePartial) {
-  const existing = editor.getShape(shape.id);
-  cancelAnimation(editor, shape.id);
-  if (existing?.type === shape.type) {
-    editor.updateShape({ opacity: 1, ...shape });
-    return;
-  }
-  if (existing) editor.deleteShapes([shape.id]);
-  editor.createShape(shape);
+/** A node's box, or for an arrow the box between its ends' centers. */
+function boundsOf(board: Board, id: string): Rect | undefined {
+  const node = board.node(id);
+  if (node) return board.bounds(node);
+  const edge = board.edge(id);
+  const ends = edge && [board.node(edge.source), board.node(edge.target)];
+  if (!ends?.[0] || !ends[1]) return undefined;
+  const [a, b] = ends.map((end) => {
+    const { x, y, w, h } = board.bounds(end!);
+    return { x: x + w / 2, y: y + h / 2 };
+  });
+  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
 }
 
 // One entry per tool the backend can call. Contract args are adapted here and nowhere else.
 export const TOOLS: Record<string, Tool> = {
-  pan_to(editor, args) {
+  pan_to(board, args) {
     if (!Number.isFinite(args.x) || !Number.isFinite(args.y)) return { error: "pan_to needs finite x and y coordinates" };
-    panTo(editor, { x: args.x as number, y: args.y as number });
+    panTo(board, { x: args.x as number, y: args.y as number });
     return { ok: true, x: args.x, y: args.y };
   },
 
-  draw_shape(editor, args) {
-    const id = shapeId(args.id);
-    const animation = ANIMATIONS[text(args.animation)];
+  draw_shape(board, args) {
+    const id = modelId(args.id);
     const { x, y, w, h } = shapeBox(args);
-    upsert(editor, {
+    board.put({
       id,
-      type: "geo",
-      x,
-      y,
-      opacity: animation === ANIMATIONS.fade_in ? 0 : 1,
-      props: {
-        geo: KINDS[text(args.kind)] ?? "rectangle",
-        w,
-        h,
+      type: "shape",
+      position: { x, y },
+      width: w,
+      height: h,
+      data: {
+        kind: KINDS.find((kind) => kind === args.kind) ?? "rect",
+        label: text(args.label),
         color: nearestColor(args.color),
         fill: "semi",
-        richText: toRichText(text(args.label)),
-        scale: 1,
+        pulse: args.animation === "pulse" ? Date.now() : pulseOf(board.node(id)),
+        fadeIn: args.animation === "fade_in",
       },
     });
-    animation?.(editor, id, "geo");
-    return { shape_id: modelId(id) };
+    return { shape_id: id };
   },
 
-  draw_text(editor, args) {
-    const id = shapeId(args.id);
-    upsert(editor, {
+  draw_text(board, args) {
+    const id = modelId(args.id);
+    const value = text(args.text);
+    const size = (Object.keys(FONT) as TextSize[]).find((s) => s === args.size) ?? "m";
+    board.put({
       id,
       type: "text",
-      x: coordinate(args.x),
-      y: coordinate(args.y),
-      props: {
-        richText: toRichText(text(args.text)),
-        size: SIZES.find((size) => size === args.size) ?? "m",
-        color: nearestColor(args.color, "black"),
-        autoSize: true,
-      },
+      position: { x: coordinate(args.x), y: coordinate(args.y) },
+      ...textBox(value, size),
+      data: { text: value, size, color: nearestColor(args.color, "black"), align: "start", pulse: pulseOf(board.node(id)) },
     });
-    return { shape_id: modelId(id) };
+    return { shape_id: id };
   },
 
-  draw_arrow(editor, args) {
-    const id = shapeId(args.id);
-    const from = shapeId(args.from_id);
-    const to = shapeId(args.to_id);
-    const missing = [from, to].filter((end) => !editor.getShape(end)).map(modelId);
+  draw_arrow(board, args) {
+    const id = modelId(args.id);
+    const source = modelId(args.from_id);
+    const target = modelId(args.to_id);
+    const missing = [source, target].filter((end) => !board.node(end));
     if (missing.length) return { error: `no shape with id ${missing.join(", ")}` };
-    cancelAnimation(editor, id);
-    if (editor.getShape(id)) editor.deleteShapes([id]);
-    editor.createShape({
+    board.putEdge({
       id,
       type: "arrow",
-      props: { color: nearestColor(args.color, "grey"), richText: toRichText(text(args.label)) },
+      source,
+      target,
+      data: { label: text(args.label), color: nearestColor(args.color, "grey"), pulse: 0 },
     });
-    editor.createBindings([
-      { type: "arrow", fromId: id, toId: from, props: { terminal: "start" } },
-      { type: "arrow", fromId: id, toId: to, props: { terminal: "end" } },
-    ]);
-    return { shape_id: modelId(id) };
+    return { shape_id: id };
   },
 
-  animate_flow(editor, args) {
-    const path = Array.isArray(args.path_ids) ? args.path_ids.map(shapeId) : [];
+  animate_flow(board, args) {
+    const path = Array.isArray(args.path_ids) ? args.path_ids.map(modelId) : [];
     if (path.length < 2) return { error: "animate_flow needs at least two path_ids" };
-    return controlFlow(editor, args.direction === "backward" ? "backward" : "forward", path);
+    return controlFlow(board, args.direction === "backward" ? "backward" : "forward", path);
   },
 
-  highlight(editor, args) {
-    const id = shapeId(args.id);
-    const shape = editor.getShape(id);
-    if (!shape) return { error: `no shape with id ${modelId(id)}` };
-    if (shape.type === "simulation") return { ok: true };
-    if (typeof args.color === "string" && "color" in shape.props) {
-      editor.updateShape({ id, type: shape.type, props: { color: nearestColor(args.color) } } as TLShapePartial);
-    }
-    ANIMATIONS.pulse(editor, id, shape.type);
+  highlight(board, args) {
+    const id = modelId(args.id);
+    const color = typeof args.color === "string" ? { color: nearestColor(args.color) } : {};
+    const node = board.node(id);
+    if (node?.type === "simulation") return { ok: true };
+    if (node) board.update(id, (n) => ({ ...n, data: { ...n.data, ...color, pulse: Date.now() } }) as BoardNode);
+    else if (board.edge(id)) board.updateEdge(id, (e) => ({ ...e, data: { ...e.data!, ...color, pulse: Date.now() } }));
+    else return { error: `no shape with id ${id}` };
     return { ok: true };
   },
 
-  run_simulation(editor, args, signal) {
-    return runSimulation(editor, { ...args, shape_id: shapeId(args.id) }, signal);
+  run_simulation(board, args, signal) {
+    return runSimulation(board, { ...args, shape_id: modelId(args.id) }, signal);
   },
 
-  clear_canvas(editor) {
-    const ids = [...editor.getCurrentPageShapeIds()];
-    ids.forEach((id) => cancelAnimation(editor, id));
-    editor.deleteShapes(ids);
-    controlFlow(editor, "forward", null);
+  clear_canvas(board) {
+    board.clear();
+    controlFlow(board, "forward", null);
     return { ok: true };
   },
 };
 TOOLS.clear_board = TOOLS.clear_canvas;
 
 // Updated shapes may swap positions. Text must stay clear even when a longer label replaces it.
-function settle(editor: Editor, id: TLShapeId, isNew: boolean) {
-  const shape = editor.getShape(id);
-  const bounds = shape && shape.type !== "arrow" ? editor.getShapePageBounds(shape) : undefined;
-  if (!shape || !bounds) return;
-  const others = editor.getCurrentPageShapes().filter((other) => other.id !== id && other.type !== "arrow");
-  const rects = (shapes: TLShape[]) => shapes.flatMap((other) => editor.getShapePageBounds(other) ?? []);
-  const isSimulation = shape.type === "simulation";
+function settle(board: Board, id: string, isNew: boolean) {
+  const node = board.node(id);
+  if (!node) return;
+  const bounds = board.bounds(node);
+  const others = board.nodes.filter((other) => other.id !== id);
+  const rects = (nodes: BoardNode[]) => nodes.map((other) => board.bounds(other));
+  const isSimulation = node.type === "simulation";
   const obstacles = rects(others);
   const mustClear =
-    (isNew && !isSimulation) || shape.type === "text"
-      ? obstacles
-      : rects(others.filter((other) => other.type === "simulation"));
+    (isNew && !isSimulation) || node.type === "text" ? obstacles : rects(others.filter((other) => other.type === "simulation"));
   const spot = place(bounds, obstacles, mustClear);
-  if (spot.x !== bounds.x || spot.y !== bounds.y) {
-    editor.updateShape({ id, type: shape.type, x: shape.x + spot.x - bounds.x, y: shape.y + spot.y - bounds.y });
-  }
+  if (spot.x !== bounds.x || spot.y !== bounds.y) board.update(id, (n) => ({ ...n, position: spot }));
   if (!isSimulation) return;
   const card = { ...bounds, ...spot };
   for (const other of others) {
-    const box = editor.getShapePageBounds(other);
-    if (other.type !== "simulation" && box && overlaps(box, card)) settle(editor, other.id, true);
+    if (other.type !== "simulation" && overlaps(board.bounds(other), card)) settle(board, other.id, true);
   }
 }
 
 // Tools run one at a time in call order, so a simulation still compiling already owns its box
-// when the next shape is placed. The queue is per editor.
-const pending = new WeakMap<Editor, Promise<unknown>>();
+// when the next shape is placed. The queue is per board.
+const pending = new WeakMap<Board, Promise<unknown>>();
 
-export function executeTool(editor: Editor, name: string, args: Args, signal?: AbortSignal): Promise<Result> {
-  const previous = pending.get(editor) ?? Promise.resolve();
-  const run = previous.then(() => runTool(editor, name, args, signal));
+export function executeTool(board: Board, name: string, args: Args, signal?: AbortSignal): Promise<Result> {
+  const previous = pending.get(board) ?? Promise.resolve();
+  const run = previous.then(() => runTool(board, name, args, signal));
   pending.set(
-    editor,
+    board,
     run.then(
       () => undefined,
       () => undefined,
@@ -229,27 +178,27 @@ export function executeTool(editor: Editor, name: string, args: Args, signal?: A
   return run;
 }
 
-// Each turn aborts through its own signal, so the signal identifies the turn; turns are per editor.
-const turns = new WeakMap<Editor, WeakMap<AbortSignal, TurnDrawing>>();
+// Each turn aborts through its own signal, so the signal identifies the turn; turns are per board.
+const turns = new WeakMap<Board, WeakMap<AbortSignal, TurnDrawing>>();
 
 /**
  * A simulation is the turn's diagram: the static shapes, arrows and flow this turn drew before it
  * show the same idea, so they go. Text stays, and so does everything from earlier turns.
  */
-function supersede(editor: Editor, turn: TurnDrawing) {
-  editor.deleteShapes(turn.diagram.map(shapeId).filter((id) => editor.getShape(id)));
-  if (turn.flow) controlFlow(editor, "forward", []);
+function supersede(board: Board, turn: TurnDrawing) {
+  if (turn.diagram.length) board.remove(turn.diagram);
+  if (turn.flow) controlFlow(board, "forward", []);
   turn.diagram = [];
   turn.flow = false;
 }
 
-async function runTool(editor: Editor, name: string, args: Args, signal?: AbortSignal): Promise<Result> {
+async function runTool(board: Board, name: string, args: Args, signal?: AbortSignal): Promise<Result> {
   const tool = TOOLS[name];
   if (!tool) return { error: `unknown tool ${name}` };
   let turn: TurnDrawing | undefined;
   if (signal) {
-    let bySignal = turns.get(editor);
-    if (!bySignal) turns.set(editor, (bySignal = new WeakMap()));
+    let bySignal = turns.get(board);
+    if (!bySignal) turns.set(board, (bySignal = new WeakMap()));
     turn = bySignal.get(signal);
     if (!turn) bySignal.set(signal, (turn = newTurn()));
   }
@@ -257,24 +206,22 @@ async function runTool(editor: Editor, name: string, args: Args, signal?: AbortS
     return { error: "the simulation already shows this; only small notes beside it" };
   }
   try {
-    const before = new Set(editor.getCurrentPageShapeIds());
-    const result = await tool(editor, args, signal);
+    const before = new Set([...board.nodes, ...board.edges].map(({ id }) => id));
+    const result = await tool(board, args, signal);
     if (turn && name === "animate_flow" && !result.error) turn.flow = true;
     if (name === "highlight" && !result.error) {
-      const highlighted = editor.getShape(shapeId(args.id));
-      const bounds = highlighted && editor.getShapePageBounds(highlighted);
-      if (bounds) followIfOutside(editor, bounds);
+      const bounds = boundsOf(board, modelId(args.id));
+      if (bounds) followIfOutside(board, bounds);
     }
-    // Every tool that draws reports the shape it drew as shape_id.
+    // Every tool that draws reports the element it drew as shape_id.
     if (typeof result.shape_id === "string") {
-      const id = shapeId(result.shape_id.replace(/^shape:/, ""));
-      if (turn && name === "run_simulation") supersede(editor, turn);
-      if (turn && !before.has(id) && (name === "draw_shape" || name === "draw_arrow")) turn.diagram.push(modelId(id));
-      settle(editor, id, !before.has(id));
-      const shape = editor.getShape(id);
-      const bounds = shape && editor.getShapePageBounds(shape);
-      if (bounds) followIfOutside(editor, bounds);
-      if (turn && name === "run_simulation" && bounds) turn.simulation = { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h };
+      const id = result.shape_id;
+      if (turn && name === "run_simulation") supersede(board, turn);
+      if (turn && !before.has(id) && (name === "draw_shape" || name === "draw_arrow")) turn.diagram.push(id);
+      settle(board, id, !before.has(id));
+      const bounds = boundsOf(board, id);
+      if (bounds) followIfOutside(board, bounds);
+      if (turn && name === "run_simulation" && bounds) turn.simulation = bounds;
     }
     return result;
   } catch (error) {
@@ -283,22 +230,19 @@ async function runTool(editor: Editor, name: string, args: Args, signal?: AbortS
 }
 
 /** What the model needs to reuse ids and avoid overlaps on its next turn. */
-export function describeBoard(editor: Editor): string {
-  const items = editor.getCurrentPageShapesSorted().map((shape) => {
-    const bounds = editor.getShapePageBounds(shape);
-    const kind = shape.type === "geo" && "geo" in shape.props ? String(shape.props.geo) : shape.type;
-    return {
-      id: modelId(shape.id),
-      kind,
-      label: editor.getShapeUtil(shape).getText(shape) ?? ("title" in shape.props ? String(shape.props.title) : ""),
-      x: bounds?.x ?? shape.x,
-      y: bounds?.y ?? shape.y,
-      w: bounds?.w ?? 0,
-      h: bounds?.h ?? 0,
-    };
+export function describeBoard(board: Board): string {
+  const nodes = board.nodes.map((node) => ({
+    id: node.id,
+    kind: node.type === "shape" ? (node.data.kind === "rect" ? "rectangle" : node.data.kind) : node.type,
+    label: node.type === "shape" ? node.data.label : node.type === "text" ? node.data.text : node.data.title,
+    ...board.bounds(node),
+  }));
+  const arrows = board.edges.flatMap((edge) => {
+    const bounds = boundsOf(board, edge.id);
+    return bounds ? [{ id: edge.id, kind: "arrow", label: edge.data?.label ?? "", ...bounds }] : [];
   });
-  const summary = summarizeBoard(items);
-  const viewport = viewportBounds(editor);
+  const summary = summarizeBoard([...nodes, ...arrows]);
+  const viewport = viewportBounds(board);
   const viewportSummary = `at ${Math.round(viewport.x)},${Math.round(viewport.y)} size ${Math.round(viewport.w)}x${Math.round(viewport.h)}`;
   return [summary, `Viewport: ${viewportSummary}`].filter(Boolean).join("\n");
 }

@@ -1,4 +1,4 @@
-import { createShapeId, type Editor, type TLShape, type TLShapeId } from 'tldraw'
+import type { Board, SimulationData, SimulationNode } from '../board'
 import { checkProgram, type Program } from './sandbox'
 
 type Lesson = Program & {
@@ -9,21 +9,13 @@ type Lesson = Program & {
   value: number
 }
 
-type Clock = { paused: boolean; start: number; offset: number; speed: number }
-
-declare module '@tldraw/tlschema' {
-  interface TLGlobalShapePropsMap {
-    simulation: Lesson & Clock & { w: number; h: number }
-  }
-}
-
-export type Simulation = TLShape<'simulation'>
-export const initialProps: Simulation['props'] = {
-  w: 900, h: 480, title: 'Simulation', duration: 12, space: false, code: '',
+export const SIM_W = 900
+export const SIM_H = 480
+export const initialData: SimulationData = {
+  title: 'Simulation', duration: 12, space: false, code: '',
   parameter: '', min: 0, max: 100, value: 50, paused: false, start: 0, offset: 0, speed: 1,
 }
 
-export const actions = ['pause', 'resume', 'replay', 'seek', 'speed', 'set_parameter'] as const
 const bounded = (n: unknown, min: number, max: number, fallback: number) =>
   typeof n === 'number' && Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback
 
@@ -40,44 +32,40 @@ function lesson(args: Record<string, unknown>): Lesson {
   }
 }
 
-function current(editor: Editor, id: unknown) {
-  return editor.getCurrentPageShapesSorted().findLast((s): s is Simulation => s.type === 'simulation' && (!id || id === s.id))
+function current(board: Board, id: unknown) {
+  return board.nodes.findLast((n): n is SimulationNode => n.type === 'simulation' && (!id || id === n.id))
 }
 
-// Fits the fixed 900 by 480 card inside the requested page box, keeping its aspect ratio.
-export async function runSimulation(editor: Editor, args: Record<string, unknown>, signal?: AbortSignal) {
-  const page = editor.getCurrentPageId()
-  const id = (args.shape_id as TLShapeId | undefined) ?? createShapeId()
-  const previous = editor.getShape<Simulation>(id)
+// Fits the fixed 900 by 480 card inside the requested box, keeping its aspect ratio.
+export async function runSimulation(board: Board, args: Record<string, unknown>, signal?: AbortSignal) {
+  const id = typeof args.shape_id === 'string' && args.shape_id ? args.shape_id : crypto.randomUUID().slice(0, 8)
+  const previous = board.node(id)
   const spec = lesson(args)
   await checkProgram(spec, spec.value)
-  if (signal?.aborted || editor.isDisposed || page !== editor.getCurrentPageId() || editor.getShape(id) !== previous) {
+  if (signal?.aborted || board.disposed || board.node(id)?.data !== previous?.data) {
     return { error: 'The board changed while preparing this simulation. Try again.' }
   }
   const paused = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  const scale = Math.min(
-    bounded(args.width, 120, 2400, initialProps.w) / initialProps.w,
-    bounded(args.height, 80, 1600, initialProps.h) / initialProps.h,
-  )
-  const props = { ...spec, w: initialProps.w * scale, h: initialProps.h * scale, start: performance.now(), offset: 0, speed: 1, paused }
-  const x = typeof args.x === 'number' && Number.isFinite(args.x) ? args.x : previous?.x ?? 0
-  const y = typeof args.y === 'number' && Number.isFinite(args.y) ? args.y : previous?.y ?? 0
-  editor.markHistoryStoppingPoint('Run simulation')
-  if (previous) editor.updateShape({ id, type: 'simulation', x, y, props })
-  else editor.createShape({ id, type: 'simulation', x, y, props })
+  const scale = Math.min(bounded(args.width, 120, 2400, SIM_W) / SIM_W, bounded(args.height, 80, 1600, SIM_H) / SIM_H)
+  const x = typeof args.x === 'number' && Number.isFinite(args.x) ? args.x : previous?.position.x ?? 0
+  const y = typeof args.y === 'number' && Number.isFinite(args.y) ? args.y : previous?.position.y ?? 0
+  board.put({
+    id, type: 'simulation', position: { x, y }, width: SIM_W * scale, height: SIM_H * scale,
+    data: { ...spec, start: performance.now(), offset: 0, speed: 1, paused },
+  })
   return { shape_id: id, duration: spec.duration, paused, parameter: spec.parameter, value: spec.value }
 }
 
-export function timeAt(props: Simulation['props'], now: number) {
-  if (props.paused) return props.offset
-  return (props.offset + Math.max(0, now - props.start) * props.speed / 1000) % props.duration
+export function timeAt(data: SimulationData, now: number) {
+  if (data.paused) return data.offset
+  return (data.offset + Math.max(0, now - data.start) * data.speed / 1000) % data.duration
 }
 
-// Only user/tool commands change shape state. Animation frames never touch the store or undo history.
-export function controlSimulation(editor: Editor, args: Record<string, unknown>) {
-  const scene = current(editor, args.shape_id)
+// Only user/tool commands change simulation data. Animation frames never touch the board.
+export function controlSimulation(board: Board, args: Record<string, unknown>) {
+  const scene = current(board, args.shape_id)
   if (!scene) return { error: 'No simulation on this page.' }
-  const p = scene.props
+  const p = scene.data
   const start = performance.now()
   let offset = timeAt(p, start)
   let { paused, speed, value } = p
@@ -95,6 +83,6 @@ export function controlSimulation(editor: Editor, args: Record<string, unknown>)
       break
     default: return { error: 'Unknown simulation control.' }
   }
-  editor.run(() => editor.updateShape({ id: scene.id, type: 'simulation', props: { start, offset, speed, paused, value } }), { history: 'ignore' })
+  board.update(scene.id, () => ({ ...scene, data: { ...p, start, offset, speed, paused, value } }))
   return { shape_id: scene.id, time: offset, speed, paused, value }
 }

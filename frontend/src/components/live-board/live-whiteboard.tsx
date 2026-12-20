@@ -1,11 +1,11 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useValue, type Editor } from "tldraw";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { ChatComposer, type Suggestion } from "@/components/chat-composer";
 
+import type { Board } from "./board";
 import { COMPOSER, LiveCanvas } from "./live-canvas";
 import { LiveSession, initialLiveView, type LiveView } from "./live-session";
 import { DEMOS } from "./welcome";
@@ -23,14 +23,15 @@ export function LiveWhiteboard() {
     tokenRef.current = getToken;
   }, [getToken]);
   const session = useRef<LiveSession | null>(null);
-  const editorRef = useRef<Editor | null>(null);
+  const boardRef = useRef<Board | null>(null);
   const [view, setView] = useState<LiveView>(initialLiveView);
-  const [editor, setEditor] = useState<Editor | null>(null);
+  const [board, setBoard] = useState<Board | null>(null);
   const [demoError, setDemoError] = useState("");
-  const empty = useValue("empty board", () => editor?.getCurrentPageShapeIds().size === 0, [editor]);
+  const subscribe = useCallback((onChange: () => void) => board?.subscribe(onChange) ?? (() => {}), [board]);
+  const empty = useSyncExternalStore(subscribe, () => board?.nodes.length === 0, () => false);
 
-  const onMount = useCallback((mounted: Editor) => {
-    setEditor(mounted);
+  const onMount = useCallback((mounted: Board) => {
+    setBoard(mounted);
     const live = new LiveSession(
       mounted,
       (refresh) => tokenRef.current(refresh ? { skipCache: true } : undefined),
@@ -40,7 +41,7 @@ export function LiveWhiteboard() {
     return () => {
       live.stop();
       session.current = null;
-      setEditor(null);
+      setBoard(null);
     };
   }, []);
 
@@ -57,9 +58,9 @@ export function LiveWhiteboard() {
     setDemoError("");
     if (!demo) return void session.current?.send(label);
     const run = DEMOS.find((d) => d.label === label)?.run;
-    if (!editor || !run) return;
+    if (!board || !run) return;
     try {
-      const failure = await run(editor);
+      const failure = await run(board);
       if (failure) setDemoError(failure);
     } catch (e) {
       setDemoError(e instanceof Error ? e.message : "Unable to run the demo.");
@@ -68,7 +69,7 @@ export function LiveWhiteboard() {
 
   return (
     <LiveCanvas
-      editorRef={editorRef}
+      boardRef={boardRef}
       onMount={onMount}
       onHoldStart={() => session.current?.holdStart()}
       onHoldEnd={() => void session.current?.holdEnd()}
