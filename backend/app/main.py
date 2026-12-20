@@ -2424,17 +2424,19 @@ async def create_project(
     project = await db.project(user_id, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="No such project")
-    try:
-        await db.on_project_created(
-            user_id,
-            project_id,
-            req.title,
-            req.goal,
-            [t.model_dump() for t in req.roadmap],
-            req.diagnostic.model_dump() if req.diagnostic else {},
+    spawn(
+        quietly(
+            "Project created",
+            db.on_project_created(
+                user_id,
+                project_id,
+                req.title,
+                req.goal,
+                [t.model_dump() for t in req.roadmap],
+                req.diagnostic.model_dump() if req.diagnostic else {},
+            ),
         )
-    except Exception as exc:
-        logger.warning("Project created hook failed: %s", type(exc).__name__)
+    )
     spawn(illustrations.generate(user_id, project_id))
     return Project.model_validate(project)
 
@@ -2497,10 +2499,7 @@ async def complete_topic(
         if await db.topic_ids(user_id, project_id) is None:
             raise HTTPException(status_code=404, detail="No such project")
         raise HTTPException(status_code=404, detail="No such topic")
-    try:
-        await db.on_topic_completed(user_id, project_id, topic_id)
-    except Exception as exc:
-        logger.warning("Topic completed hook failed: %s", type(exc).__name__)
+    spawn(quietly("Topic completed", db.on_topic_completed(user_id, project_id, topic_id)))
     return Project.model_validate(project)
 
 
@@ -2633,15 +2632,18 @@ async def stream_tutor(
     project_id: int, topic_id: str, req: TutorRequest, user_id: str = Depends(chat_owner)
 ) -> StreamingResponse:
     """The tutor's next reply, written out as it arrives. Empty message starts the lesson."""
-    project, topic = _tutor_target(await db.project(user_id, project_id), topic_id)
-    course = await db.course(user_id, project_id)
+    project_row, course, history, (doc, _) = await asyncio.gather(
+        db.project(user_id, project_id),
+        db.course(user_id, project_id),
+        db.read_tutor_turns(user_id, project_id, topic_id),
+        _load_canvas(user_id, project_id, topic_id),
+    )
+    project, topic = _tutor_target(project_row, topic_id)
     if course is None:
         raise HTTPException(status_code=404, detail="No such project")
     message = req.message.strip()
     if message:
         note_style(user_id, message, topic_id)
-    history = await db.read_tutor_turns(user_id, project_id, topic_id)
-    doc, _ = await _load_canvas(user_id, project_id, topic_id)
     recap = bool(req.recap and not message)
     was_done = topic.get("status") == "done"
     if message:
@@ -2658,10 +2660,11 @@ async def stream_tutor(
     goal = project.get("goal") or project.get("title", "")
     prior = prior_knowledge(course, topic_id)
     lesson_input = lesson_topic(topic)
-    knowledge = knowledge_block(
-        await load_knowledge(user_id, f"{lesson_input['title']} {lesson_input['objective']}")
+    found, style_text = await asyncio.gather(
+        load_knowledge(user_id, f"{lesson_input['title']} {lesson_input['objective']}"),
+        style_block(user_id, topic_id),
     )
-    style_text = await style_block(user_id, topic_id)
+    knowledge = knowledge_block(found)
 
     async def events():
         pieces: list[str] = []
@@ -3467,10 +3470,7 @@ async def finish_topic(user_id: str, project_id: int, topic_id: str) -> bool:
     """Complete the topic, then run its completion hook. False when it was already done or not owned."""
     if await db.complete_topic(user_id, project_id, topic_id) is None:
         return False
-    try:
-        await db.on_topic_completed(user_id, project_id, topic_id)
-    except Exception as exc:
-        logger.warning("Topic completed hook failed: %s", type(exc).__name__)
+    spawn(quietly("Topic completed", db.on_topic_completed(user_id, project_id, topic_id)))
     return True
 
 
@@ -3949,7 +3949,7 @@ async def post_review(
         )
     if card is None:
         raise HTTPException(status_code=404, detail="No such topic")
-    await save_review_gaps(user_id, project_id, topic_id, source, graded, recall)
+    spawn(quietly("Review gaps", save_review_gaps(user_id, project_id, topic_id, source, graded, recall)))
     return ReviewResult(
         checks=[CheckResult(correct=correct) for _, _, correct in graded],
         recall=recall,
@@ -4041,6 +4041,14 @@ def schedule_prefetch(
 
 
 _spawned: set[asyncio.Task] = set()
+
+
+async def quietly(label: str, coro) -> None:
+    """Await a bookkeeping hook whose failure must not fail the request that started it."""
+    try:
+        await coro
+    except Exception as exc:
+        logger.warning("%s hook failed: %s", label, type(exc).__name__)
 
 
 def spawn(coro) -> asyncio.Task:
@@ -5132,24 +5140,23 @@ async def chat_message(
     prompt = req.content.strip()
     if not prompt and not req.attachments:
         raise HTTPException(status_code=422, detail="Add a message or a file")
-    chat = await db.chat_thread(user_id, chat_id)
+    # The turn is saved only once its context loaded, so a failed read leaves no orphan prompt.
+    chat, entries, projects, nodes, chat_style = await asyncio.gather(
+        db.chat_thread(user_id, chat_id),
+        load_knowledge(user_id, prompt),
+        db.projects(user_id),
+        db.graph_nodes(user_id),
+        style_block(user_id),
+    )
     if chat is None:
         raise HTTPException(status_code=404, detail="No such chat")
     note_style(user_id, prompt)
     attachments = [a.model_dump() for a in req.attachments]
-
-    # The turn is saved only once its context loaded, so a failed read leaves no orphan prompt.
-    entries, projects, nodes = await asyncio.gather(
-        load_knowledge(user_id, prompt),
-        db.projects(user_id),
-        db.graph_nodes(user_id),
-    )
     started = await db.start_chat_turn(user_id, chat_id, prompt, attachments)
     if started is None:
         raise HTTPException(status_code=404, detail="No such chat")
     turn_id, messages = started
     system_prompt = GENERAL_CHAT_PROMPT + chat_context(entries, projects, nodes)
-    chat_style = await style_block(user_id)
     if chat_style:
         system_prompt += "\n\n" + chat_style
     tools = chat_tools(user_id, chat_id, chat["title"], nodes, projects)

@@ -1,5 +1,6 @@
 """Live lesson board inside a project lesson: grounded context, board saves and streamed turns."""
 
+import asyncio
 import json
 import logging
 from typing import Annotated, Literal
@@ -232,30 +233,33 @@ async def post_live_turn(
     project_id: int, topic_id: str, req: LiveTurnRequest, user_id: str = Depends(_user_id)
 ) -> StreamingResponse:
     main = _main()
-    stored, lesson = await main.read_episode(user_id, project_id, topic_id)
-    rev = main.fresh_rev(stored, req.lesson_rev)
     message = req.message.strip()
     if req.action == "ask" and not message:
         raise HTTPException(status_code=422, detail="message is required for ask")
-    events = await db.read_lesson_events(user_id, project_id, topic_id, rev)
-    session = episode.fold(stored, events)
-    if req.action == "reteach" and session.get("detour") is None:
-        raise HTTPException(status_code=400, detail="No open detour to reteach")
-    project, topic = main._tutor_topic(await db.project(user_id, project_id), topic_id)
-    if project is None:
+    (stored, lesson), project_row, course, style_text = await asyncio.gather(
+        main.read_episode(user_id, project_id, topic_id),
+        db.project(user_id, project_id),
+        db.course(user_id, project_id),
+        main.style_block(user_id, topic_id),
+    )
+    rev = main.fresh_rev(stored, req.lesson_rev)
+    project, topic = main._tutor_topic(project_row, topic_id)
+    if project is None or course is None:
         raise HTTPException(status_code=404, detail="No such project")
     if topic is None:
         raise HTTPException(status_code=404, detail="No such topic")
-    course = await db.course(user_id, project_id)
-    if course is None:
-        raise HTTPException(status_code=404, detail="No such project")
     lesson_input = main.lesson_topic(topic)
+    events, row, found = await asyncio.gather(
+        db.read_lesson_events(user_id, project_id, topic_id, rev),
+        db.read_live_lesson(user_id, project_id, topic_id, rev),
+        main.load_knowledge(user_id, f"{lesson_input['title']} {lesson_input['objective']}"),
+    )
+    session = episode.fold(stored, events)
+    if req.action == "reteach" and session.get("detour") is None:
+        raise HTTPException(status_code=400, detail="No open detour to reteach")
     goal = project.get("goal") or project.get("title", "")
     prior = main.prior_knowledge(course, topic_id)
-    knowledge = main.knowledge_block(
-        await main.load_knowledge(user_id, f"{lesson_input['title']} {lesson_input['objective']}")
-    )
-    style_text = await main.style_block(user_id, topic_id)
+    knowledge = main.knowledge_block(found)
     public = lesson.public()
     context = build_context(
         goal=goal,
