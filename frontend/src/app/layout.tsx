@@ -21,12 +21,15 @@ const shantellSans = Shantell_Sans({
   subsets: ["latin"],
 });
 
+const description =
+  "Ask any question and professorwhy teaches it as a narrated whiteboard lesson, checks what you understood, and schedules reviews so it sticks.";
+
 export const metadata: Metadata = {
   // Unset locally, so Next falls back to its own default origin instead of a hard-coded host.
   metadataBase: process.env.NEXT_PUBLIC_SITE_URL ? new URL(process.env.NEXT_PUBLIC_SITE_URL) : undefined,
   title: { default: "professorwhy", template: "%s · professorwhy" },
-  description:
-    "professorwhy explains your question step by step on a whiteboard, then quizzes you on what stuck.",
+  description,
+  applicationName: "professorwhy",
 };
 
 export const viewport: Viewport = {

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { auth } from "@clerk/nextjs/server";
 import { ArrowRight, NotebookPen } from "lucide-react";
 import Link from "next/link";
@@ -8,6 +9,8 @@ import { ProjectLogo } from "@/components/project-logo";
 import { ProjectNotes } from "@/components/project-notes";
 import { Button } from "@/components/ui/button";
 import { loadProjects } from "@/lib/projects";
+
+export const metadata: Metadata = { title: "Notes" };
 
 // ponytail: auth() needs the request, so this route can't prerender
 export const instant = false;

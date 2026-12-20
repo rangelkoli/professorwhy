@@ -1,7 +1,10 @@
+import type { Metadata } from "next";
 import { auth } from "@clerk/nextjs/server";
 import { redirect } from "next/navigation";
 
 import { LiveWhiteboard } from "@/components/live-board/live-whiteboard";
+
+export const metadata: Metadata = { title: "Live whiteboard" };
 
 // ponytail: auth() needs the request, so this route can't prerender
 export const instant = false;

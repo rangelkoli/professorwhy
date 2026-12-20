@@ -1,8 +1,11 @@
+import type { Metadata } from "next";
 import { auth } from "@clerk/nextjs/server";
 import { redirect } from "next/navigation";
 
 import { KnowledgeUniverse } from "@/components/knowledge-universe";
 import { loadKnowledgeGraph } from "@/lib/knowledge";
+
+export const metadata: Metadata = { title: "Knowledge" };
 
 // ponytail: auth() needs the request, so this route can't prerender
 export const instant = false;

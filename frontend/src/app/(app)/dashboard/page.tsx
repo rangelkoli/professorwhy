@@ -1,9 +1,12 @@
+import type { Metadata } from "next";
 import { auth } from "@clerk/nextjs/server";
 import { redirect } from "next/navigation";
 
 import { Chat } from "@/components/chat";
 import { Overview } from "@/components/overview";
 import { loadProjects, type Project } from "@/lib/projects";
+
+export const metadata: Metadata = { title: "Home" };
 
 // ponytail: auth() needs the request, so this route can't prerender
 export const instant = false;

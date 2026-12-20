@@ -10,26 +10,33 @@ import { Scene } from "@/components/landing/scene";
 import { Start } from "@/components/landing/start";
 import { Tour } from "@/components/landing/tour";
 
+const title = "professorwhy · AI tutor that explains anything on a whiteboard";
+const description =
+  "Ask any question and professorwhy teaches it as a narrated whiteboard lesson, checks what you understood, and schedules reviews so it sticks.";
+
 export const metadata: Metadata = {
-  title: { absolute: "professorwhy — Ask why. See it drawn." },
-  description:
-    "professorwhy explains your question step by step on a whiteboard, then quizzes you on what stuck.",
+  title: { absolute: title },
+  description,
   // A relative canonical or og:url is invalid, so both appear only once the site's origin is known.
   ...(process.env.NEXT_PUBLIC_SITE_URL && { alternates: { canonical: "/" } }),
   openGraph: {
     type: "website",
     ...(process.env.NEXT_PUBLIC_SITE_URL && { url: "/" }),
     siteName: "professorwhy",
-    title: "professorwhy — Ask why. See it drawn.",
-    description:
-      "professorwhy explains your question step by step on a whiteboard, then quizzes you on what stuck.",
+    title,
+    description,
   },
-  twitter: {
-    card: "summary_large_image",
-    title: "professorwhy — Ask why. See it drawn.",
-    description:
-      "professorwhy explains your question step by step on a whiteboard, then quizzes you on what stuck.",
-  },
+  twitter: { card: "summary_large_image", title, description },
+};
+
+const structuredData = {
+  "@context": "https://schema.org",
+  "@type": "WebApplication",
+  name: "professorwhy",
+  description,
+  applicationCategory: "EducationalApplication",
+  operatingSystem: "Web",
+  ...(process.env.NEXT_PUBLIC_SITE_URL && { url: process.env.NEXT_PUBLIC_SITE_URL }),
 };
 
 export const viewport: Viewport = {
@@ -60,6 +67,7 @@ const stars: Star[] = [
 export default function Home() {
   return (
     <div className="landing">
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }} />
       {/* Gives every hand-drawn SVG on the page its wobble. */}
       <svg className="defs" aria-hidden="true">
         <filter id="rough" x="-10%" y="-10%" width="120%" height="120%">
