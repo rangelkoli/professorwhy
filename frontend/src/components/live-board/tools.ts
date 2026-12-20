@@ -1,17 +1,16 @@
 import { admitsShape, newTurn, overlaps, place, type Rect, type TurnDrawing } from "@/lib/layout";
 import { nearestColor, summarizeBoard } from "@/lib/live";
 
-import type { Board, BoardNode, ShapeKind, TextSize } from "./board";
+import { TEXT_SIZE, type Board, type BoardNode, type ShapeKind, type TextSize } from "./board";
 import { followIfOutside, panTo, viewportBounds } from "./camera";
 import { controlFlow } from "./flow";
-import { runSimulation } from "./simulation/scene";
+import { runSimulation, showStage } from "./simulation/scene";
 
 type Args = Record<string, unknown>;
 type Result = Record<string, unknown>;
 type Tool = (board: Board, args: Args, signal?: AbortSignal) => Result | Promise<Result>;
 
 const KINDS: ShapeKind[] = ["rect", "ellipse", "diamond", "triangle"];
-const FONT: Record<TextSize, number> = { s: 18, m: 24, l: 32, xl: 44 };
 
 const num = (n: unknown, fallback: number, lo = -10_000, hi = 10_000) =>
   typeof n === "number" && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
@@ -33,7 +32,7 @@ const shapeBox = (args: Args): Rect => ({
 
 // ponytail: average glyph width of 0.6em, so wide glyphs or long words can overflow; measure in the DOM if that shows.
 export function textBox(value: string, size: TextSize) {
-  const font = FONT[size];
+  const font = TEXT_SIZE[size];
   const lines = value.split("\n");
   const longest = Math.max(1, ...lines.map((line) => line.length));
   return { width: Math.ceil(longest * font * 0.6 + 16), height: Math.ceil(lines.length * font * 1.35 + 8) };
@@ -85,7 +84,7 @@ export const TOOLS: Record<string, Tool> = {
   draw_text(board, args) {
     const id = modelId(args.id);
     const value = text(args.text);
-    const size = (Object.keys(FONT) as TextSize[]).find((s) => s === args.size) ?? "m";
+    const size = (Object.keys(TEXT_SIZE) as TextSize[]).find((s) => s === args.size) ?? "m";
     board.put({
       id,
       type: "text",
@@ -131,6 +130,10 @@ export const TOOLS: Record<string, Tool> = {
 
   run_simulation(board, args, signal) {
     return runSimulation(board, { ...args, shape_id: modelId(args.id) }, signal);
+  },
+
+  show_stage(board, args) {
+    return showStage(board, text(args.id).trim(), args.stage);
   },
 
   clear_canvas(board) {

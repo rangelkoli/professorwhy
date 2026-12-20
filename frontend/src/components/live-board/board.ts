@@ -5,6 +5,7 @@ import type { BoardColor } from "@/lib/live";
 
 export type ShapeKind = "rect" | "ellipse" | "diamond" | "triangle";
 export type TextSize = "s" | "m" | "l" | "xl";
+export const TEXT_SIZE: Record<TextSize, number> = { s: 18, m: 24, l: 36, xl: 48 };
 
 /** `pulse` is a timestamp; a new value replays the pulse animation. */
 export type ShapeData = { kind: ShapeKind; label: string; color: BoardColor; fill: "semi" | "solid"; pulse: number; fadeIn: boolean };
@@ -22,6 +23,9 @@ export type SimulationData = {
   start: number;
   offset: number;
   speed: number;
+  stages: string[];
+  /** The stage the tutor is narrating, or null to loop on its own clock. */
+  held: number | null;
 };
 
 type Sized = { width: number; height: number };

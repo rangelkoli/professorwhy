@@ -252,6 +252,10 @@ export function LiveLessonBoard({
     if (list) list.scrollTop = list.scrollHeight;
   }, [tutorNotes, tab]);
 
+  const ask = useCallback((question: string) => {
+    if (startedRef.current) session.current?.send(question);
+  }, []);
+
   function startLesson() {
     getAudioContext();
     startedRef.current = true;
@@ -273,9 +277,10 @@ export function LiveLessonBoard({
             if (startedRef.current) session.current?.holdStart();
           }}
           onHoldEnd={() => void session.current?.holdEnd()}
+          onAsk={ask}
         >
           {error && (
-            <p role="alert" className="text-center text-xs text-destructive">
+            <p role="alert" className="mx-auto w-fit max-w-full rounded-full bg-background/90 px-3 py-1 text-center text-xs text-destructive shadow-sm">
               {error}
             </p>
           )}

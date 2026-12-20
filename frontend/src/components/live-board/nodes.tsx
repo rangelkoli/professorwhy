@@ -3,13 +3,11 @@
 import { Handle, NodeResizer, Position, useConnection, useReactFlow, type Node, type NodeProps } from "@xyflow/react";
 import { useState, type CSSProperties, type ReactNode } from "react";
 
-import type { BoardNode, ShapeData, ShapeKind, SimulationData, TextData, TextSize } from "./board";
+import { TEXT_SIZE, type BoardNode, type ShapeData, type ShapeKind, type SimulationData, type TextData } from "./board";
 import { COLORS, onSolid } from "./colors";
 import { useFlowNode } from "./flow-player";
 import { SIM_H, SIM_W } from "./simulation/scene";
 import { Player } from "./simulation/player";
-
-const TEXT_SIZE: Record<TextSize, number> = { s: 18, m: 24, l: 36, xl: 48 };
 
 /** A pulse replays when its timestamp changes; one already stale at mount (a restored board) stays still. */
 function usePulse(pulse: number) {
@@ -155,7 +153,7 @@ function TextView({ id, data, width = 0, height = 0, selected }: NodeProps<Node<
 function SimulationView({ id, data, width = SIM_W, height = SIM_H, selected }: NodeProps<Node<SimulationData, "simulation">>) {
   return (
     <Frame id={id} width={width} height={height} color={COLORS.blue.stroke} pulse={0} selected={selected} keepAspectRatio>
-      <Player key={data.code} data={data} width={width} height={height} />
+      <Player key={data.code} id={id} data={data} width={width} height={height} />
     </Frame>
   );
 }

@@ -5,7 +5,7 @@ import "./board.css";
 
 import { ReactFlow, type Connection, type ReactFlowInstance } from "@xyflow/react";
 import { Square, Trash2, Type } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 
 import { Button } from "@/components/ui/button";
 import { PAGE, place } from "@/lib/layout";
@@ -17,6 +17,7 @@ import { fitPage, preserveViewportCenter, viewportBounds } from "./camera";
 import { useDark } from "./colors";
 import { FlowLayer } from "./flow-player";
 import { nodeTypes } from "./nodes";
+import { SimulationContext } from "./simulation/player";
 
 const MARGIN = 24;
 const edgeTypes = { arrow: ArrowEdge };
@@ -61,6 +62,7 @@ export function LiveCanvas({
   onMount,
   onHoldStart,
   onHoldEnd,
+  onAsk,
   children,
 }: {
   boardRef: RefObject<Board | null>;
@@ -68,6 +70,8 @@ export function LiveCanvas({
   onMount: (board: Board) => void | (() => void);
   onHoldStart?: () => void;
   onHoldEnd?: () => void;
+  /** Sends a learner's question about a simulation hotspot to the tutor. */
+  onAsk?: (question: string) => void;
   /** Composer dock content, floating over the bottom of the board. */
   children: ReactNode;
 }) {
@@ -81,6 +85,7 @@ export function LiveCanvas({
   const subscribe = useCallback((listener: () => void) => board?.subscribe(listener) ?? (() => {}), [board]);
   const getState = useCallback(() => board?.state ?? EMPTY, [board]);
   const state = useSyncExternalStore(subscribe, getState, getState);
+  const simulation = useMemo(() => ({ board, ask: onAsk }), [board, onAsk]);
   useEffect(() => {
     mountRef.current = onMount;
     holdRef.current = { start: onHoldStart, end: onHoldEnd };
@@ -161,21 +166,23 @@ export function LiveCanvas({
       <div className="absolute inset-0">
         {board && (
           <FlowLayer board={board}>
-            <ReactFlow<BoardNode, Arrow>
-              nodes={state.nodes}
-              edges={state.edges}
-              nodeTypes={nodeTypes}
-              edgeTypes={edgeTypes}
-              onNodesChange={(changes) => board.applyNodeChanges(changes)}
-              onEdgesChange={(changes) => board.applyEdgeChanges(changes)}
-              onConnect={onConnect}
-              onInit={setFlow}
-              forceColorMode={dark ? "dark" : "light"}
-              panActivationKeyCode={null}
-              zoomOnDoubleClick={false}
-              minZoom={0.1}
-              maxZoom={4}
-            />
+            <SimulationContext.Provider value={simulation}>
+              <ReactFlow<BoardNode, Arrow>
+                nodes={state.nodes}
+                edges={state.edges}
+                nodeTypes={nodeTypes}
+                edgeTypes={edgeTypes}
+                onNodesChange={(changes) => board.applyNodeChanges(changes)}
+                onEdgesChange={(changes) => board.applyEdgeChanges(changes)}
+                onConnect={onConnect}
+                onInit={setFlow}
+                forceColorMode={dark ? "dark" : "light"}
+                panActivationKeyCode={null}
+                zoomOnDoubleClick={false}
+                minZoom={0.1}
+                maxZoom={4}
+              />
+            </SimulationContext.Provider>
           </FlowLayer>
         )}
       </div>

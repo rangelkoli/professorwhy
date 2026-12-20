@@ -1,6 +1,9 @@
-export type Program = { code: string; duration: number; space: boolean }
+import type { Hotspot } from './paint'
+
+export type Program = { code: string; duration: number; space: boolean; stages: number }
 export type Frame = { program?: Program; time: number; value: number; check?: boolean; dark?: boolean }
-type Reply = { bitmap: ImageBitmap } | { error: string }
+type Rendered = { bitmap: ImageBitmap; hotspots: Hotspot[] }
+type Reply = Rendered | { error: string }
 
 // Each simulation has an independent runtime. Only one frame may be in flight.
 export function sandbox(program: Program) {
@@ -12,7 +15,7 @@ export function sandbox(program: Program) {
     worker.terminate()
   }
   function frame(time: number, value: number, check = false, dark = false) {
-    return new Promise<ImageBitmap>((resolve, reject) => {
+    return new Promise<Rendered>((resolve, reject) => {
       const fail = (message: string) => {
         stop()
         reject(new Error(message))
@@ -21,7 +24,7 @@ export function sandbox(program: Program) {
       worker.onmessage = ({ data }: MessageEvent<Reply>) => {
         window.clearTimeout(timer)
         if ('error' in data) fail(data.error)
-        else resolve(data.bitmap)
+        else resolve(data)
       }
       // Also covers work outside the VM's interrupt checks, e.g. parsing and rasterization.
       timer = window.setTimeout(() => fail('Simulation timed out. Simplify the code.'), started ? 1800 : 8000)
@@ -36,7 +39,7 @@ export function sandbox(program: Program) {
 export async function checkProgram(program: Program, value: number) {
   const runner = sandbox(program)
   try {
-    const bitmap = await runner.frame(0, value, true)
+    const { bitmap } = await runner.frame(0, value, true)
     bitmap.close()
   } finally {
     runner.stop()

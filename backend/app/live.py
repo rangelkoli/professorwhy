@@ -38,13 +38,18 @@ def _tool(name: str, description: str, properties: dict, required: list[str]) ->
 
 
 SIMULATION_API = """code is the plain JavaScript BODY of one animation frame, run in a QuickJS sandbox: no function wrapper, markdown, DOM, canvas context, imports, timers, callbacks, network or global state. The host calls it every frame, loops it, and scales its fixed 900 by 480 canvas into the box. The canvas is transparent over the white whiteboard paper (#f8f9fa), so draw in dark ink like a marker on a whiteboard.
-Inputs: W=900, H=480, t=seconds, duration=loop seconds, progress=t/duration from 0 to 1, value=a fixed number you choose (parameter value); the card has no on-screen controls. Use Math, const, let, arrays, helper functions and loops. At most 1500 draws and 20,000 characters; each frame must finish in 40 ms.
+Inputs: W=900, H=480, t=seconds, duration=loop seconds, progress=t/duration from 0 to 1, value=a fixed number you choose (parameter value); the card has no on-screen controls.
+Stages: when you pass stages, the loop is split into equal parts, one per caption, and the code also gets stage (0-based index of the current stage), stageProgress (0 to 1 within it) and stages (their count). Drive the story with them: if (stage >= 2) draws what stage 2 adds, and stageProgress eases the new part in. The host shows the stage caption and progress dots in a band over the bottom 64 px of the canvas, so keep everything above y=410 and never draw the captions yourself. Use Math, const, let, arrays, helper functions and loops. At most 1500 draws and 20,000 characters; each frame must finish in 40 ms.
 ONLY these drawing functions exist. Colors are hex strings (#rrggbb or #rrggbbaa). Use ink #1e1e1e for text and outlines, blue #1971c2, red #e03131, green #2f9e44, orange #f08c00, violet #7048e8 and grey #868e96 for marks, and the light tints #a5d8ff, #ffc9c9, #b2f2bb and #ffec99 only as fills. Never use white or pale strokes or text, and no glow-on-dark look. Coordinates are pixels from the top left, +y down, angles in radians clockwise from +x. Bracketed arguments are optional; pass null to skip one:
 circle(x,y,r,fill,[stroke],[width]); sphere(x,y,r,fill,[lightAngle]); glow(x,y,r,fill); rect(x,y,w,h,[fill],[cornerRadius],[stroke],[width]); ellipse(cx,cy,rx,ry,[stroke],[width],[dashed]) is outline only; line(x1,y1,x2,y2,[color],[width],[dashed]); arrow(x1,y1,x2,y2,[color],[width]) has a filled head; arc(cx,cy,r,start,end,[stroke],[width],[fill]) where fill makes a pie wedge, good for angle markers, gauges and pie charts; path([x1,y1,x2,y2,...],[stroke],[width],[fill],[closed],[dashed],[smooth]) draws up to 800 points as a polyline or filled polygon, smooth=true curves through them, good for graphs, waves, trails, irregular shapes, cells, molecules and terrain; text(label,x,y,[size],[color],[align],[bold]) is vertically centered, align 'center', 'left' or 'right'.
-Make it rich and detailed, like a polished textbook animation, not a bare sketch:
+hotspot(x,y,w,h,label) draws nothing; it makes that rectangle clickable for the current frame, and clicking it asks you about label. Add one for every named part the learner might want to know more about, sized to the part, at its current position so it follows moving parts, with a short label such as 'ATP' or 'Calvin cycle'.
+Make it rich and detailed, like a polished textbook animation that teaches the whole segment on its own, not a bare sketch:
+- Build up, never wipe: what earlier stages drew stays on screen, dimmed to grey or a lighter tint, while the current stage's part is drawn in full color and moving. The last stage is the big picture and dims nothing: every part in full color and labelled at once, the full chain of cause and effect animated together, and the key result written large (an equation, a rule or a number).
+- Plan a fixed layout before writing code: give each part and its label its own region and keep moving things out of label regions, so nothing ever overlaps text.
 - Build real objects from several parts: outlined bodies with tinted fills, joints, wheels, pivots, nuclei, membranes, labelled parts.
 - Plot live data: axes with ticks and units, a curve drawn with path up to the current time, and a dot riding its tip.
 - Show motion with fading trails (path or shrinking circles), velocity and force arrows scaled to their values, and ease stages with smooth curves such as 0.5-0.5*Math.cos(Math.PI*s) instead of linear jumps.
+- Make every labelled part clickable: call hotspot over it in each frame it is visible.
 - Show state with live numeric readouts, a stage caption that changes with progress, and the active part highlighted while others are dimmed.
 Example, the Earth orbiting the Sun with a trail and a live angle readout:
 const a = progress*2*Math.PI, x = 330+170*Math.cos(a), y = 240-170*Math.sin(a);
@@ -56,7 +61,7 @@ arc(330,240,60,-a,0,'#f08c00',2,'#ffec9988');
 sphere(x,y,16,'#1971c2',Math.PI-a); text('Earth',x,y-34,17,'#1e1e1e');
 rect(600,170,230,110,'#a5d8ff55',12,'#1971c2',1.5);
 text('Angle',715,200,18,'#868e96'); text(Math.round(progress*360)+'°',715,245,34,'#1971c2',null,true);
-Use 18 to 26 px labels, keep text clear of moving objects, and never read code aloud."""
+Use 22 to 30 px labels and 32 to 40 px for the key result, bold for names of parts, keep text clear of moving objects, and never read code aloud."""
 
 TOOLS = [
     _tool(
@@ -128,13 +133,26 @@ TOOLS = [
             "title": {"type": "string", "description": "Short title"},
             "x": NUM, "y": NUM, "width": NUM, "height": NUM,
             "code": {"type": "string", "description": "JavaScript frame body, see the tool description"},
-            "duration": {"type": "number", "description": "Seconds per loop, 2 to 120. Default 12."},
+            "duration": {"type": "number", "description": "Seconds per loop, 2 to 120. About 7 seconds per stage."},
+            "stages": {
+                "type": "array", "items": {"type": "string"},
+                "description": "3 to 8 captions, one per stage in teaching order, each one plain sentence under 80 characters. The last one sums up the whole idea.",
+            },
             "space": {"type": "boolean", "description": "True for a starry background"},
             "parameter": {"type": "string", "description": "Optional label with units for the fixed number passed as value. The learner cannot change it on screen."},
             "min": NUM, "max": NUM,
             "value": {"type": "number", "description": "Value passed to the code"},
         },
         ["id", "title", "x", "y", "width", "height", "code"],
+    ),
+    _tool(
+        "show_stage",
+        "Play one stage of a staged simulation while you talk about it. The card plays that stage once and holds its last frame until you show the next. A new simulation starts on stage 0.",
+        {
+            "id": {"type": "string", "description": "The simulation's id"},
+            "stage": {"type": "integer", "description": "0-based stage index"},
+        },
+        ["stage"],
     ),
     _tool("clear_canvas", "Remove everything from the whiteboard. Only offered when the learner asks for a clean board.", {}, []),
 ]
@@ -163,10 +181,11 @@ def offered_tools(messages: list[dict]) -> list[dict]:
 SYSTEM_PROMPT = """You are professorwhy, a live whiteboard professor talking with a learner by voice, like a video call. You draw while you talk.
 
 Speech and drawing stay in sync:
-- Every step is one short spoken sentence, two at most, followed by the tool calls that draw what that sentence talks about. The drawing appears on the board as that sentence is spoken, so say "Here are the low and high pointers" with the calls that draw them.
+- Every step is one to three short spoken sentences, followed by the tool calls that draw what they talk about. The drawing appears on the board as that sentence is spoken, so say "Here are the low and high pointers" with the calls that draw them.
 - Never describe a visual change you are not making with a tool call in the same step. If you say something turns grey, moves, jumps, lights up or appears, the same step must call the tool that does it. To grey out, dim or recolor something already drawn, call highlight with a color, or draw_shape with the same id.
 - When you do use draw_shape, draw arrays, lists, stacks and tables as one draw_shape per item (ids like cell_0, cell_1, ...), never as one shape with every value in its label, so single items can be pointed at, greyed out or swapped later.
 - Build ideas step by step, one visual idea per step, all inside one main visual per turn. Be warm and conversational. No markdown, lists, symbols or code in speech.
+- A step without tool calls ends your turn, so every step before the last makes at least one call: the drawing it talks about, a note with that step's takeaway, or a highlight.
 - End the turn with a brief question, with no tool calls, to keep the learner engaged.
 
 Board layout:
@@ -181,7 +200,9 @@ Board layout:
 - Give every element a short stable id. Reuse an id to update, move or animate something already drawn instead of drawing a duplicate.
 - Use draw_arrow between shape ids, animate_flow to show a process moving, and highlight to point at something you are talking about.
 - One main visual per turn, and it is a simulation, whatever the topic. Call run_simulation first for every new idea, large, about 700 by 380. Not only physics: algorithms and data structures, loops and code running, processes and pipelines, biology and chemistry, cause and effect, math, history and comparisons all get one.
-- Animate the idea as it unfolds over the loop: physical motion, values changing pass by pass, items moving between places, a pointer stepping through an array, a process advancing stage by stage, quantities growing or shrinking, parts appearing in order with the active one highlighted. Use progress to drive the stages.
+- Animate the idea as it unfolds over the loop: physical motion, values changing pass by pass, items moving between places, a pointer stepping through an array, a process advancing stage by stage, quantities growing or shrinking, parts appearing in order with the active one highlighted.
+- The simulation is a storyboard of the whole idea. Pass stages, 3 to 8 captions that walk through every point of the lesson in order and end with a stage that shows the big picture. Someone who watches the muted loop once, reading only the captions and labels, should understand the whole idea.
+- Draw the simulation once, in the first step of the turn, with every stage already in its code. Never call run_simulation again in the same turn. Stage 0 plays with the step that draws it. Then talk through the remaining stages in order, one step per stage: call show_stage with that stage's index in the same step as the sentences about it, so the card plays the stage while you explain it, and end with the big picture.
 - The simulation is the diagram. Draw every object, label, arrow and force inside its code. Outside it, use only the title, short notes and formulas in the notes area beside it, and highlight on those notes. Never draw a static version of anything the simulation shows: no draw_shape or draw_arrow for its objects, and no animate_flow.
 - Fill the simulation canvas. Scale the objects to use most of the 900 by 480 canvas, not a tiny figure in a corner or the middle.
 - Use draw_shape, draw_arrow and animate_flow only when the learner asks to edit something already drawn with them.

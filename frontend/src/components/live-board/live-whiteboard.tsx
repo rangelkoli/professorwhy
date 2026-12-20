@@ -45,6 +45,8 @@ export function LiveWhiteboard() {
     };
   }, []);
 
+  const ask = useCallback((question: string) => void session.current?.send(question), []);
+
   const resting = view.state === "idle" || view.state === "listening";
   const suggestions: Suggestion[] =
     resting && view.followups.length > 0
@@ -73,9 +75,10 @@ export function LiveWhiteboard() {
       onMount={onMount}
       onHoldStart={() => session.current?.holdStart()}
       onHoldEnd={() => void session.current?.holdEnd()}
+      onAsk={ask}
     >
       {error && (
-        <p role="alert" className="text-center text-xs text-destructive">
+        <p role="alert" className="mx-auto w-fit max-w-full rounded-full bg-background/90 px-3 py-1 text-center text-xs text-destructive shadow-sm">
           {error}
         </p>
       )}

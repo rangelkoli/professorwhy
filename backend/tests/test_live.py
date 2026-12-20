@@ -198,3 +198,13 @@ def test_turn_streams_pan_to_with_signed_world_coordinates():
         "name": "pan_to",
         "args": {"x": -50000, "y": 140000},
     }
+
+
+def test_simulations_are_staged_storyboards():
+    tool = next(t for t in live.TOOLS if t["function"]["name"] == "run_simulation")["function"]
+    assert tool["parameters"]["properties"]["stages"]["type"] == "array"
+    assert "stageProgress" in tool["description"]
+    assert "Never call run_simulation again in the same turn" in live.SYSTEM_PROMPT
+    assert "show_stage" in {t["function"]["name"] for t in live.TOOLS}
+    assert "call show_stage" in live.SYSTEM_PROMPT
+    assert "hotspot(x,y,w,h,label)" in live.SIMULATION_API

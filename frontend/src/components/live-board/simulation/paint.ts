@@ -35,6 +35,20 @@ type Context = OffscreenCanvasRenderingContext2D
 const tau = 2 * Math.PI
 export const MAX_DRAWS = 1500
 const MAX_POINTS = 800
+const MAX_HOTSPOTS = 24
+
+/** A labelled region of the 900 by 480 canvas that the learner can point at and ask about. */
+export type Hotspot = { x: number; y: number; w: number; h: number; label: string }
+
+/** The smallest hotspot containing the point, so a part wins over the whole it sits in. */
+export function hit(spots: Hotspot[], x: number, y: number) {
+  let best: Hotspot | undefined
+  for (const s of spots) {
+    if (x < s.x || y < s.y || x > s.x + s.w || y > s.y + s.h) continue
+    if (!best || s.w * s.h < best.w * best.h) best = s
+  }
+  return best
+}
 
 function points(p: unknown): number[] {
   if (!Array.isArray(p) || p.length < 4 || p.length % 2 || p.length > MAX_POINTS * 2) {
@@ -71,7 +85,9 @@ function trace(ctx: Context, xy: number[], closed: boolean, smooth: boolean) {
   ctx.lineTo(xy[2 * n - 2], xy[2 * n - 1])
 }
 
-export function paint(ctx: Context, commands: unknown, dark = false) {
+/** Draws the frame and returns its hotspots, which draw nothing. */
+export function paint(ctx: Context, commands: unknown, dark = false): Hotspot[] {
+  const spots: Hotspot[] = []
   const ink = (c?: unknown) => (dark ? night(color(c)) : color(c))
   const width = (w: unknown, fallback = 2) => Math.max(0.5, number(w ?? fallback, 60))
   function outline(stroke: unknown, w: unknown, dashed = false) {
@@ -91,6 +107,12 @@ export function paint(ctx: Context, commands: unknown, dark = false) {
   for (const cmd of commands) {
     if (!Array.isArray(cmd) || cmd.length > 9) throw new Error('Invalid drawing command.')
     const [kind, a, b, c, d, e, f, g, h] = cmd
+    if (kind === 'hotspot') {
+      if (typeof e !== 'string') throw new Error('Use hotspot(x, y, w, h, label).')
+      const spot = { x: number(a), y: number(b), w: number(c), h: number(d), label: e.trim().slice(0, 40) }
+      if (spot.w > 0 && spot.h > 0 && spot.label && spots.length < MAX_HOTSPOTS) spots.push(spot)
+      continue
+    }
     if (kind === 'text') {
       if (typeof a !== 'string' && typeof a !== 'number') throw new Error('Use text(label, x, y, size, color, align, bold).')
       ctx.font = `${g === true ? 700 : 500} ${Math.max(8, number(d ?? 18, 96))}px system-ui, sans-serif`
@@ -195,4 +217,5 @@ export function paint(ctx: Context, commands: unknown, dark = false) {
       default: throw new Error('Unknown drawing command.')
     }
   }
+  return spots
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { night, paint } from "./paint.ts";
+import { hit, night, paint } from "./paint.ts";
 
 test("night flips lightness and keeps alpha", () => {
   assert.equal(night("#000"), "#ffffff");
@@ -61,4 +61,31 @@ test("night keeps mid-tone marks readable on the dark board", () => {
     assert.ok(lightness(night(mark)) >= 0.55, `${mark} is light enough on dark`);
   }
   assert.ok(lightness(night("#a5d8ff")) < 0.3, "pale tints stay dark fills");
+});
+
+test("hotspots draw nothing and come back validated", () => {
+  const { ctx, calls } = recorder();
+  const many = Array.from({ length: 30 }, (_, i) => ["hotspot", i, 0, 10, 10, `part ${i}`]);
+  const spots = paint(ctx, [
+    ["hotspot", 10, 20, 30, 40, `  ${"x".repeat(60)}  `],
+    ["hotspot", 0, 0, 0, 10, "flat"],
+    ["hotspot", 0, 0, 10, 10, "   "],
+    ...many,
+  ]);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(spots[0], { x: 10, y: 20, w: 30, h: 40, label: "x".repeat(40) });
+  assert.equal(spots.length, 24, "at most 24, extras ignored");
+  assert.equal(spots[23].label, "part 22");
+  assert.throws(() => paint(ctx, [["hotspot", 0, 0, Infinity, 10, "a"]]), /coordinate/);
+  assert.throws(() => paint(ctx, [["hotspot", 0, 0, 10, 1e6, "a"]]), /coordinate/);
+  assert.throws(() => paint(ctx, [["hotspot", 0, 0, 10, 10, 5]]), /hotspot\(x, y, w, h, label\)/);
+});
+
+test("hit picks the smallest containing hotspot", () => {
+  const whole = { x: 0, y: 0, w: 900, h: 480, label: "cell" };
+  const part = { x: 100, y: 100, w: 50, h: 50, label: "nucleus" };
+  assert.equal(hit([whole, part], 120, 120), part);
+  assert.equal(hit([part, whole], 120, 120), part);
+  assert.equal(hit([whole, part], 500, 300), whole);
+  assert.equal(hit([part], 10, 10), undefined);
 });

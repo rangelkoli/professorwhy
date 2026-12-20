@@ -3,17 +3,23 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 const toolsUrl = new URL("./tools.ts", import.meta.url).href;
+const sceneUrl = new URL("./simulation/scene.ts", import.meta.url).href;
 const stub = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
 const stubs = {
   "./camera": "export const viewportBounds = () => ({ x: 0, y: 0, w: 1200, h: 700 }); export const panTo = () => {}; export const followIfOutside = () => false;",
   "./flow": "export const controlFlow = (board, direction, path) => (globalThis.flowCalls?.push([direction, path]), { direction, paused: false });",
-  "./simulation/scene": "export const runSimulation = () => ({ error: 'unused' });",
 };
 const hooks = registerHooks({
   resolve(specifier, context, next) {
     if (context.parentURL === toolsUrl) {
       if (specifier in stubs) return next(stub(stubs[specifier]), context);
+      if (specifier === "./board") return next(new URL("./board.ts", toolsUrl).href, context);
+      if (specifier === "./simulation/scene") return next(sceneUrl, context);
       if (specifier.startsWith("@/lib/")) return next(new URL(`../../lib/${specifier.slice(6)}.ts`, toolsUrl).href, context);
+    }
+    if (context.parentURL === sceneUrl) {
+      if (specifier === "./sandbox") return next(stub("export const checkProgram = async () => {};"), context);
+      if (specifier === "./stages") return next(new URL("./stages.ts", sceneUrl).href, context);
     }
     return next(specifier, context);
   },
@@ -65,4 +71,19 @@ test("highlight pulses nodes and arrows; clear_canvas empties and resets flow", 
   assert.deepEqual(await executeTool(board, "clear_canvas", {}), { ok: true });
   assert.deepEqual([board.nodes, board.edges], [[], []]);
   assert.deepEqual(globalThis.flowCalls, [["forward", null]]);
+});
+
+test("show_stage holds a clamped stage on the named or latest staged simulation", async () => {
+  const board = new Board();
+  const sim = (id, stages) => ({ id, type: "simulation", position: { x: 0, y: 0 }, width: 900, height: 480, data: { stages, held: null, start: 0, offset: 3 } });
+  assert.deepEqual(await executeTool(board, "show_stage", { stage: 1 }), { error: "No staged simulation on this page." });
+  board.put(sim("a", ["one", "two", "three"]));
+  board.put(sim("b", ["one", "two"]));
+  assert.deepEqual(await executeTool(board, "show_stage", { id: "a", stage: 9 }), { shape_id: "a", stage: 2 });
+  assert.deepEqual(await executeTool(board, "show_stage", { id: "zzz", stage: -4 }), { shape_id: "b", stage: 0 });
+  assert.deepEqual(await executeTool(board, "show_stage", { stage: 1.4 }), { shape_id: "b", stage: 1 });
+  assert.equal(board.node("a").data.held, 2);
+  assert.equal(board.node("a").data.offset, 0);
+  assert.ok(board.node("a").data.start > 0);
+  assert.deepEqual(await executeTool(board, "show_stage", { stage: "two" }), { error: "show_stage needs a numeric stage." });
 });

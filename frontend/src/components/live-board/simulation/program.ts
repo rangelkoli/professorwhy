@@ -3,7 +3,7 @@ import { newQuickJSWASMModuleFromVariant, type QuickJSHandle } from 'quickjs-ems
 import { MAX_DRAWS } from './paint'
 
 const engine = newQuickJSWASMModuleFromVariant(variant)
-const primitives = ['line', 'arrow', 'rect', 'circle', 'ellipse', 'sphere', 'glow', 'text', 'path', 'arc']
+const primitives = ['line', 'arrow', 'rect', 'circle', 'ellipse', 'sphere', 'glow', 'text', 'path', 'arc', 'hotspot']
 
 // No JS objects, functions or worker APIs cross into the guest. Even the drawing
 // helpers are guest code. Treat the resulting string as untrusted input.
@@ -25,9 +25,11 @@ export async function compileProgram(code: string) {
 
   let draw: QuickJSHandle
   try {
-    draw = check(vm.evalCode(`(function(t, duration, value) {
+    draw = check(vm.evalCode(`(function(t, duration, value, stages) {
       'use strict';
       const W = 900, H = 480, progress = t / duration, commands = [];
+      const stage = Math.min(Math.max(1, stages) - 1, Math.floor(progress * Math.max(1, stages)));
+      const stageProgress = Math.min(1, progress * Math.max(1, stages) - stage);
       function emit(...args) {
         if (commands.length >= ${MAX_DRAWS}) throw Error('Use at most ${MAX_DRAWS} draws per frame.');
         commands.push(args);
@@ -41,9 +43,9 @@ export async function compileProgram(code: string) {
     throw error
   }
   return {
-    frame(t: number, duration: number, value: number): unknown {
+    frame(t: number, duration: number, value: number, stages: number): unknown {
       deadline = performance.now() + 40
-      const args = [t, duration, value].map(n => vm.newNumber(n))
+      const args = [t, duration, value, stages].map(n => vm.newNumber(n))
       try {
         const json = check(vm.callFunction(draw, vm.undefined, args)).consume(handle => {
           if (vm.typeof(handle) !== 'string') throw new Error('Invalid frame output.')

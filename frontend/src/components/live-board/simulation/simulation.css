@@ -18,3 +18,36 @@
 }
 .dark .simulation { border-color: oklch(1 0 0 / 0.14); }
 .dark .sim-error { background: #1d1d1d; }
+.sim-stages {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 20px;
+  color: #1e1e1e;
+  background: rgb(248 249 250 / 0.9);
+  font: 600 20px/1.2 system-ui, sans-serif;
+}
+.sim-stages p { margin: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.sim-dots { display: flex; flex: none; margin: 0 -7px; }
+.sim-dots button { padding: 7px; border: 0; border-radius: 50%; color: inherit; background: none; cursor: pointer; }
+.sim-dots button:disabled { cursor: default; }
+.sim-dots button:focus-visible { outline: 2px solid currentColor; outline-offset: -1px; }
+.sim-dots button::before { content: ''; display: block; width: 10px; height: 10px; border-radius: 50%; background: currentColor; opacity: 0.18; }
+.sim-dots .past::before { opacity: 0.5; }
+.sim-dots .active::before { opacity: 1; }
+.sim-tip, .sim-asks button:focus-visible {
+  max-width: 360px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  color: #e9ecef;
+  background: rgb(29 29 29 / 0.9);
+  font: 600 18px/1.2 system-ui, sans-serif;
+}
+.sim-tip { position: absolute; top: 0; left: 0; transform: translate(-50%, calc(-100% - 14px)); white-space: nowrap; pointer-events: none; }
+.sim-asks { position: absolute; top: 12px; left: 12px; }
+.sim-asks button:not(:focus-visible) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.sim-asks button:focus-visible { border: 0; outline: 2px solid #4dabf7; }
+.dark .sim-stages { color: #e9ecef; background: rgb(29 29 29 / 0.9); }
