@@ -46,7 +46,7 @@ export function MasteryMap({ nodes = [] }: { nodes?: MasteryNode[] }) {
         </p>
         <Link
           href="/dashboard/chat"
-          className="mt-3 inline-flex text-sm font-medium text-[#5B3FD0] underline-offset-4 hover:underline"
+          className="mt-3 inline-flex text-sm font-medium text-brand underline-offset-4 hover:underline"
         >
           Open Chat
         </Link>
@@ -89,9 +89,9 @@ export function MasteryMap({ nodes = [] }: { nodes?: MasteryNode[] }) {
         ) : (
           <div
             title={topic.summary ? `${topic.title} · ${topic.summary}` : topic.title}
-            className="flex h-full w-full items-center gap-2.5 overflow-hidden rounded-2xl border border-[#7251FA]/35 bg-card px-3.5 pr-8 shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
+            className="flex h-full w-full items-center gap-2.5 overflow-hidden rounded-2xl border border-brand/35 bg-card px-3.5 pr-8 shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
           >
-            <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-[#7251FA] text-white">
+            <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-brand-solid text-white">
               <MessageSquare aria-hidden="true" className="size-2.5" />
             </span>
             {card}

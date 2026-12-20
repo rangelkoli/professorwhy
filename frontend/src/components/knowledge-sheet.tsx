@@ -38,6 +38,7 @@ export function KnowledgeSheet() {
   const [entries, setEntries] = useState<KnowledgeEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Set<number>>(new Set());
+  const [reload, setReload] = useState(0);
 
   const request = useCallback(
     async (path: string, init: RequestInit = {}) => {
@@ -52,23 +53,26 @@ export function KnowledgeSheet() {
     [getToken],
   );
 
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      const res = await request("/api/knowledge");
-      if (!res.ok) throw new Error(`Could not load knowledge (${res.status})`);
-      const data: { entries: KnowledgeEntry[] } = await res.json();
-      setEntries(data.entries);
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }, [request]);
-
   useEffect(() => {
     if (!open) return;
-    setEntries(null);
-    void load();
-  }, [open, load]);
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await request("/api/knowledge");
+        if (!res.ok) throw new Error(`Could not load knowledge (${res.status})`);
+        const data: { entries: KnowledgeEntry[] } = await res.json();
+        if (!cancelled) {
+          setEntries(data.entries);
+          setError(null);
+        }
+      } catch (err) {
+        if (!cancelled) setError(errorMessage(err));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, reload, request]);
 
   async function remove(id: number) {
     if (!window.confirm("Delete this entry?")) return;
@@ -92,7 +96,16 @@ export function KnowledgeSheet() {
   }
 
   return (
-    <Sheet open={open} onOpenChange={setOpen}>
+    <Sheet
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) {
+          setEntries(null);
+          setError(null);
+        }
+      }}
+    >
       <SheetTrigger asChild>
         <Button type="button" variant="outline" size="sm">
           <BookOpen />
@@ -116,7 +129,10 @@ export function KnowledgeSheet() {
                   type="button"
                   size="xs"
                   variant="outline"
-                  onClick={() => void load()}
+                  onClick={() => {
+                    setError(null);
+                    setReload((value) => value + 1);
+                  }}
                 >
                   Retry
                 </Button>

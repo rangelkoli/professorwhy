@@ -91,7 +91,7 @@ export function KnowledgeGraph({
         </p>
         <Link
           href={`/dashboard/projects/${projectId}?topic=${topicId}`}
-          className="mt-3 inline-flex text-sm font-medium text-[#5B3FD0] underline-offset-4 hover:underline"
+          className="mt-3 inline-flex text-sm font-medium text-brand underline-offset-4 hover:underline"
         >
           Open whiteboard
         </Link>
@@ -111,7 +111,7 @@ export function KnowledgeGraph({
             setState({ kind: "loading" });
             setAttempt((value) => value + 1);
           }}
-          className="mt-3 inline-flex text-sm font-medium text-[#5B3FD0] underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
+          className="mt-3 inline-flex text-sm font-medium text-brand underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
         >
           Try again
         </button>
@@ -128,11 +128,6 @@ export function KnowledgeGraph({
   const byId = new Map(ready.ideas.map((idea) => [idea.id, idea]));
   const outgoing = (id: string) => ready.links.filter((link) => link.from === id);
   const labelOf = (id: string) => byId.get(id)?.label ?? id;
-  const hasSideEdges = ready.links.some((link) => {
-    const from = layout.get(link.from);
-    const to = layout.get(link.to);
-    return !from || !to || to.layer <= from.layer || to.layer - from.layer > 1;
-  });
 
   const positions = new Map(placed.nodes.map((node) => [node.id, node]));
   const nodes: CanvasNode[] = ready.ideas.flatMap((idea) => {
