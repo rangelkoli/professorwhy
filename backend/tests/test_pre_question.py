@@ -176,7 +176,8 @@ def test_pre_question_returns_previous_done_topic_check(stored, signed_in, monke
     assert question["question"] == "Previous question?"
     assert question["options"] == lesson["timeline"][1]["options"]
     assert question["explanation"] == lesson["timeline"][1]["explanation"]
-    assert "answer" not in question and "distractor_for" not in question
+    assert question["answer"] == lesson["timeline"][1]["answer"]
+    assert "distractor_for" not in question
 
 
 def test_pre_question_is_null_without_a_preceding_done_topic(stored, signed_in, monkeypatch):

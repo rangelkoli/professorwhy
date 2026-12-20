@@ -36,9 +36,9 @@ const RATING: Record<ReviewSubmitResult["rating"], string> = {
 
 const IDEA_STATUS = { present: "Got it", missing: "Missing", contradicted: "Contradicted" } as const;
 
-type Pick = { choice?: number; confidence?: Confidence };
+export type Pick = { choice?: number; confidence?: Confidence };
 
-function shuffled(length: number): number[] {
+export function shuffled(length: number): number[] {
   const order = Array.from({ length }, (_, i) => i);
   for (let i = length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -111,7 +111,7 @@ function RecallCard({
   );
 }
 
-function CheckCard({
+export function CheckCard({
   topicId,
   checkIndex,
   check,
@@ -422,7 +422,7 @@ function TopicReview({
               {skipRecall ? "Recall skipped." : "Recall saved."}{" "}
               <button
                 type="button"
-                className="underline"
+                className="rounded-sm underline underline-offset-2 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
                 onClick={() => {
                   setSkipRecall(false);
                   setStage("recall");
@@ -480,7 +480,7 @@ function TopicReview({
             {error.editRecall && (
               <button
                 type="button"
-                className="underline"
+                className="rounded-sm underline underline-offset-2 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
                 onClick={() => {
                   setError(null);
                   setStage("recall");
@@ -813,7 +813,7 @@ function MultiTopicReview({
             {error.editRecall && error.topicId && (
               <button
                 type="button"
-                className="underline"
+                className="rounded-sm underline underline-offset-2 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
                 onClick={() => {
                   setEditingRecall(error.topicId ?? null);
                   setError(null);

@@ -3734,6 +3734,7 @@ async def get_pre_question(
             "question": check["question"],
             "options": check["options"],
             "explanation": check["explanation"],
+            "answer": check["answer"],
         }
     }
 
