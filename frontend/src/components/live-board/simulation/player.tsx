@@ -1,39 +1,41 @@
 import { useEffect, useRef, useState } from 'react'
-import { HTMLContainer, useEditor, useValue } from 'tldraw'
-import { timeAt, type Simulation } from './scene'
+import type { SimulationData } from '../board'
+import { useDark } from '../colors'
+import { SIM_H, SIM_W, timeAt } from './scene'
 import { sandbox } from './sandbox'
 import './simulation.css'
 
-export function Player({ shape }: { shape: Simulation }) {
-  const editor = useEditor()
-  const { id, props: p } = shape
-  const { code, duration, space } = p
+export function Player({ data, width, height }: { data: SimulationData; width: number; height: number }) {
+  const { code, duration, space } = data
   const canvas = useRef<HTMLCanvasElement>(null)
   const [error, setError] = useState('')
-  const dark = useValue('dark mode', () => editor.getColorMode() === 'dark', [editor])
-  const darkRef = useRef(dark)
-  useEffect(() => { darkRef.current = dark }, [dark])
+  const dark = useDark()
+  const live = useRef({ data, dark })
+  useEffect(() => { live.current = { data, dark } }, [data, dark])
 
   useEffect(() => {
     const runner = sandbox({ code, duration, space })
-    const ctx = canvas.current!.getContext('2d')!
+    const element = canvas.current!
+    const ctx = element.getContext('2d')!
+    let visible = true
+    const observer = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting })
+    observer.observe(element)
     let closed = false
     let frame = 0
     let last = -Infinity
-    let previous: Simulation['props'] | undefined
-    let painted = darkRef.current
+    let previous: SimulationData | undefined
+    let painted = live.current.dark
     async function draw(now: number) {
-      const props = editor.getShape<Simulation>(id)?.props
-      if (closed || !props) return
-      if ((previous !== props || painted !== darkRef.current || (!props.paused && now - last >= 30)) && !editor.getCulledShapes().has(id)) {
+      if (closed) return
+      const { data: props, dark } = live.current
+      if ((previous !== props || painted !== dark || (!props.paused && now - last >= 30)) && visible) {
         last = now
         previous = props
-        painted = darkRef.current
-        const t = timeAt(props, now)
+        painted = dark
         try {
-          const bitmap = await runner.frame(t, props.value, false, painted)
+          const bitmap = await runner.frame(timeAt(props, now), props.value, false, painted)
           if (closed) { bitmap.close(); return }
-          ctx.clearRect(0, 0, 1800, 960)
+          ctx.clearRect(0, 0, 2 * SIM_W, 2 * SIM_H)
           ctx.drawImage(bitmap, 0, 0)
           bitmap.close()
         } catch (e) {
@@ -47,16 +49,15 @@ export function Player({ shape }: { shape: Simulation }) {
     return () => {
       closed = true
       cancelAnimationFrame(frame)
+      observer.disconnect()
       runner.stop()
     }
-  }, [code, duration, space, editor, id])
+  }, [code, duration, space])
 
   return (
-    <HTMLContainer>
-      <div className="simulation" style={{ transform: `scale(${p.w / 900}, ${p.h / 480})` }}>
-        <canvas ref={canvas} width="1800" height="960" aria-label={p.title} role="img" />
-        {error && <div role="alert" className="sim-error">Frame stopped: {error}</div>}
-      </div>
-    </HTMLContainer>
+    <div className="simulation" style={{ transform: `scale(${width / SIM_W}, ${height / SIM_H})` }}>
+      <canvas ref={canvas} width={2 * SIM_W} height={2 * SIM_H} aria-label={data.title} role="img" />
+      {error && <div role="alert" className="sim-error">Frame stopped: {error}</div>}
+    </div>
   )
 }

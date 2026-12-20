@@ -223,7 +223,7 @@ export function vadStep(vad: Vad, rms: number, dtMs: number, threshold: number) 
   return { vad: { voicedMs, silentMs, speaking: (vad.speaking || onset) && !end }, onset, end };
 }
 
-// tldraw's named palette. The model speaks CSS colors; shapes only take these names.
+// The board's named colors. The model speaks CSS colors; shapes only take these names.
 const PALETTE = {
   black: [29, 29, 29],
   grey: [159, 168, 178],

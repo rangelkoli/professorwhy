@@ -4,7 +4,6 @@ import { useAuth } from "@clerk/nextjs";
 import { ArrowRight, NotebookPen, X } from "lucide-react";
 import { cn } from "cn";
 import { useCallback, useEffect, useRef, useState, type JSX, type ReactNode } from "react";
-import type { Editor } from "tldraw";
 
 import { ChatComposer, type Suggestion } from "@/components/chat-composer";
 import {
@@ -17,6 +16,7 @@ import {
 } from "@/lib/live-lesson";
 import { getAudioContext } from "@/lib/speech";
 
+import type { Board } from "./board";
 import { COMPOSER, LiveCanvas } from "./live-canvas";
 import { LiveSession, initialLiveView, type LiveView } from "./live-session";
 import { describeBoard } from "./tools";
@@ -59,10 +59,10 @@ export function LiveLessonBoard({
     tokenRef.current = getToken;
   }, [getToken]);
 
-  const editorRef = useRef<Editor | null>(null);
+  const boardRef = useRef<Board | null>(null);
   const session = useRef<LiveSession | null>(null);
   const [view, setView] = useState<LiveView>(initialLiveView);
-  const [editor, setEditor] = useState<Editor | null>(null);
+  const [board, setBoard] = useState<Board | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [started, setStarted] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -80,7 +80,6 @@ export function LiveLessonBoard({
   const revRef = useRef("");
   const versionRef = useRef(0);
   const messageCount = useRef(0);
-  const restoring = useRef(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
   // Item keys already taught this mount, and the last mode, so entering a new item or reteach runs one turn.
@@ -93,44 +92,28 @@ export function LiveLessonBoard({
     return token;
   }, []);
 
-  const restoreBoard = useCallback((ed: Editor, board: unknown) => {
-    restoring.current = true;
-    try {
-      ed.loadSnapshot(board as Parameters<Editor["loadSnapshot"]>[0]);
-      // Saved simulations carry a stale clock; start every one of them now.
-      const now = performance.now();
-      const simulations = ed.getCurrentPageShapes().filter((shape) => shape.type === "simulation");
-      if (simulations.length) {
-        ed.run(
-          () => {
-            for (const shape of simulations)
-              ed.updateShape({
-                id: shape.id,
-                type: "simulation",
-                props: { start: now },
-              });
-          },
-          { history: "ignore" },
-        );
-      }
-    } finally {
-      restoring.current = false;
-    }
+  const restoreBoard = useCallback((target: Board, saved: unknown) => {
+    target.load(saved);
+    // Saved simulations carry a stale clock; start every one of them now.
+    const now = performance.now();
+    for (const { id, type } of target.nodes)
+      if (type === "simulation")
+        target.update(id, (node) => (node.type === "simulation" ? { ...node, data: { ...node.data, start: now } } : node), "restore");
   }, []);
 
   const refetch = useCallback(async () => {
-    const ed = editorRef.current;
-    if (!ed || ed.isDisposed) return;
+    const target = boardRef.current;
+    if (!target || target.disposed) return;
     try {
       const token = await fetchToken();
       const state = await loadLiveLesson(token, projectId, topicId);
-      if (ed.isDisposed) return;
+      if (target.disposed) return;
       revRef.current = state.lessonRev;
       versionRef.current = state.version;
       messageCount.current = state.messages.length;
       session.current?.restore(state.messages);
       setTutorNotes(notesFromMessages(state.messages));
-      if (state.board) restoreBoard(ed, state.board);
+      if (state.board) restoreBoard(target, state.board);
     } catch {
       // Keep the local board; the next save retries with the old version.
     }
@@ -138,16 +121,16 @@ export function LiveLessonBoard({
 
   // Saves run one at a time, so two edits never race the version compare-and-set.
   const saveBoard = useCallback(
-    (ed: Editor | null = editorRef.current) => {
+    (target: Board | null = boardRef.current) => {
       saveChain.current = saveChain.current.then(async () => {
-        if (!ed || ed.isDisposed || !revRef.current) return;
+        if (!target || target.disposed || !revRef.current) return;
         try {
           const token = await fetchToken();
           versionRef.current = await saveLiveBoard(token, projectId, topicId, {
             lessonRev: revRef.current,
             version: versionRef.current,
-            board: ed.getSnapshot().document,
-            summary: describeBoard(ed),
+            board: target.snapshot(),
+            summary: describeBoard(target),
           });
         } catch (error) {
           if (error instanceof LiveConflict) void refetch();
@@ -159,9 +142,9 @@ export function LiveLessonBoard({
   );
 
   const onMount = useCallback(
-    (mounted: Editor) => {
-      editorRef.current = mounted;
-      setEditor(mounted);
+    (mounted: Board) => {
+      boardRef.current = mounted;
+      setBoard(mounted);
       const live = new LiveSession(
         mounted,
         (refresh) => tokenRef.current(refresh ? { skipCache: true } : undefined),
@@ -191,28 +174,28 @@ export function LiveLessonBoard({
       return () => {
         live.stop();
         session.current = null;
-        editorRef.current = null;
-        setEditor(null);
+        boardRef.current = null;
+        setBoard(null);
       };
     },
     [projectId, topicId, saveBoard, refetch],
   );
 
-  // Load the saved conversation and board once the editor exists.
+  // Load the saved conversation and board once the board exists.
   useEffect(() => {
-    if (!editor) return;
+    if (!board) return;
     let cancelled = false;
     void (async () => {
       try {
         const token = await fetchToken();
         const state = await loadLiveLesson(token, projectId, topicId);
-        if (cancelled || editor.isDisposed) return;
+        if (cancelled || board.disposed) return;
         revRef.current = state.lessonRev;
         versionRef.current = state.version;
         messageCount.current = state.messages.length;
         session.current?.restore(state.messages);
         setTutorNotes(notesFromMessages(state.messages));
-        if (state.board) restoreBoard(editor, state.board);
+        if (state.board) restoreBoard(board, state.board);
         setLoaded(true);
       } catch (error) {
         if (!cancelled) setLoadError(error instanceof Error ? error.message : "Could not load the lesson");
@@ -221,31 +204,28 @@ export function LiveLessonBoard({
     return () => {
       cancelled = true;
     };
-  }, [editor, projectId, topicId, fetchToken, restoreBoard]);
+  }, [board, projectId, topicId, fetchToken, restoreBoard]);
 
-  // Debounced save on learner edits (user source, document scope only).
+  // Debounced save on learner edits.
   useEffect(() => {
-    if (!editor || !loaded) return;
-    const stop = editor.store.listen(
-      () => {
-        if (restoring.current) return;
-        if (saveTimer.current) clearTimeout(saveTimer.current);
-        saveTimer.current = setTimeout(() => {
-          saveTimer.current = null;
-          void saveBoard(editor);
-        }, SAVE_DEBOUNCE_MS);
-      },
-      { source: "user", scope: "document" },
-    );
+    if (!board || !loaded) return;
+    const stop = board.subscribe((source) => {
+      if (source !== "user") return;
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      saveTimer.current = setTimeout(() => {
+        saveTimer.current = null;
+        void saveBoard(board);
+      }, SAVE_DEBOUNCE_MS);
+    });
     return () => {
       stop();
       if (saveTimer.current) {
         clearTimeout(saveTimer.current);
         saveTimer.current = null;
-        void saveBoard(editor);
+        void saveBoard(board);
       }
     };
-  }, [editor, loaded, saveBoard]);
+  }, [board, loaded, saveBoard]);
 
   // Automatic turns: one start per new segment item (not the resumed first one), one reteach per detour.
   useEffect(() => {
@@ -287,7 +267,7 @@ export function LiveLessonBoard({
     <div className="relative flex min-h-0 flex-1">
       <div className="relative flex min-h-0 flex-1 flex-col">
         <LiveCanvas
-          editorRef={editorRef}
+          boardRef={boardRef}
           onMount={onMount}
           onHoldStart={() => {
             if (startedRef.current) session.current?.holdStart();

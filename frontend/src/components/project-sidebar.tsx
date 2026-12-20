@@ -8,7 +8,6 @@ import {
   ListChecks,
   LayoutDashboard,
   LogOut,
-  MessageSquare,
   Network,
   NotebookPen,
   PanelLeftClose,
@@ -109,7 +108,6 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
   const isDashboardHome = pathname === "/dashboard";
   const isKnowledge = pathname === "/dashboard/knowledge";
   const isNotes = pathname === "/dashboard/notes";
-  const isChat = pathname === "/dashboard/chat";
   const isNew = pathname === "/dashboard/new";
   const mounted = useSyncExternalStore(noopSubscribe, () => true, () => false);
   const rawExpanded = useSyncExternalStore(subscribeGroups, readGroupsSnapshot, () => "{}");
@@ -416,23 +414,6 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
 
       <SidebarFooter className="border-t border-sidebar-border">
         <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              asChild
-              aria-label="Chat"
-              tooltip="Chat"
-              isActive={isChat}
-              className="font-medium"
-            >
-              <Link
-                href="/dashboard/chat"
-                aria-current={isChat ? "page" : undefined}
-              >
-                <MessageSquare />
-                <span className="group-data-[collapsible=icon]:hidden">Chat</span>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
           <SidebarMenuItem>
             <div className="flex items-center gap-1 group-data-[collapsible=icon]:flex-col">
               <button

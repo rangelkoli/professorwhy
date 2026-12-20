@@ -646,19 +646,6 @@ async def migrate():
         await _run_data_migrations(conn)
 
 
-async def read_history(conn: AsyncConnection, user_id: str) -> list[dict]:
-    rows = await conn.execute(
-        "SELECT prompt, reply, attachments FROM chat_turns WHERE user_id = %s ORDER BY id",
-        (user_id,),
-    )
-    return messages_from_turns(await rows.fetchall())
-
-
-async def history(user_id: str) -> list[dict]:
-    async with database() as conn:
-        return await read_history(conn, user_id)
-
-
 def review_due(roadmap: list[dict], reviews: dict | None, taught: list[str]) -> dict[str, str]:
     """Due time per done topic with a stored lesson; a legacy topic with no card is due now."""
     now = datetime.now(timezone.utc)
@@ -1539,217 +1526,9 @@ async def write_note(
         return row and row[0]
 
 
-def messages_from_turns(turns) -> list[dict]:
-    messages = []
-    for prompt, reply, attachments in turns:
-        messages.append({"role": "user", "content": prompt, "attachments": attachments})
-        if reply is not None:
-            messages.append({"role": "assistant", "content": reply, "attachments": []})
-    return messages
-
-
-async def start_turn(user_id: str, prompt: str, attachments: list[dict]) -> tuple[int, list[dict]]:
-    async with database() as conn:
-        rows = await conn.execute(
-            """
-            WITH inserted AS (
-                INSERT INTO chat_turns (user_id, prompt, attachments)
-                VALUES (%s, %s, %s)
-                RETURNING id
-            )
-            SELECT inserted.id, turns.prompt, turns.reply, turns.attachments
-            FROM inserted
-            LEFT JOIN chat_turns AS turns
-              ON turns.user_id = %s AND turns.id < inserted.id AND turns.reply IS NOT NULL
-            ORDER BY turns.id
-            """,
-            (user_id, prompt, Jsonb(attachments), user_id),
-        )
-        records = await rows.fetchall()
-    turn_id = records[0][0]
-    messages = messages_from_turns(
-        [record[1:] for record in records if record[1] is not None]
-    )
-    messages.append({"role": "user", "content": prompt, "attachments": attachments})
-    return turn_id, messages
-
-
-async def finish_turn(user_id: str, turn_id: int, reply: str) -> list[dict]:
-    async with database() as conn:
-        rows = await conn.execute(
-            """
-            WITH updated AS (
-                UPDATE chat_turns SET reply = %s
-                WHERE user_id = %s AND id = %s
-                RETURNING id, prompt, reply, attachments
-            )
-            SELECT prompt, reply, attachments FROM (
-                SELECT id, prompt, reply, attachments FROM updated
-                UNION ALL
-                SELECT id, prompt, reply, attachments FROM chat_turns
-                WHERE user_id = %s AND id <> %s
-            ) AS turns
-            ORDER BY id
-            """,
-            (reply, user_id, turn_id, user_id, turn_id),
-        )
-        return messages_from_turns(await rows.fetchall())
-
-
-
-GENERAL_HISTORY_LIMIT = 100
-GENERAL_CONTEXT_TURNS = 20
 KB_LIMIT = 1000
 GRAPH_LIMIT = 500
 KNOWLEDGE_KINDS = ("fact", "concept", "note", "topic")
-
-
-def _thread(row) -> dict:
-    return {
-        "id": row[0],
-        "title": row[1],
-        "created_at": row[2].isoformat(),
-        "updated_at": row[3].isoformat(),
-    }
-
-
-async def list_chats(user_id: str) -> list[dict]:
-    async with database() as conn:
-        rows = await conn.execute(
-            """
-            SELECT id, title, created_at, updated_at FROM chat_threads
-            WHERE user_id = %s ORDER BY updated_at DESC, id DESC
-            """,
-            (user_id,),
-        )
-        return [_thread(row) for row in await rows.fetchall()]
-
-
-async def create_chat(user_id: str) -> dict:
-    async with database() as conn:
-        rows = await conn.execute(
-            """
-            INSERT INTO chat_threads (user_id) VALUES (%s)
-            RETURNING id, title, created_at, updated_at
-            """,
-            (user_id,),
-        )
-        return _thread(await rows.fetchone())
-
-
-async def chat_thread(user_id: str, chat_id: int) -> dict | None:
-    async with database() as conn:
-        rows = await conn.execute(
-            """
-            SELECT id, title, created_at, updated_at FROM chat_threads
-            WHERE user_id = %s AND id = %s
-            """,
-            (user_id, chat_id),
-        )
-        row = await rows.fetchone()
-        if row is None:
-            return None
-        messages = await conn.execute(
-            """
-            SELECT prompt, reply,
-              COALESCE((
-                SELECT jsonb_agg(jsonb_build_object('name', a->>'name', 'content', ''))
-                FROM jsonb_array_elements(attachments) AS a
-              ), '[]'::jsonb)
-            FROM (
-                SELECT id, prompt, reply, attachments
-                FROM general_chat_turns
-                WHERE user_id = %s AND thread_id = %s
-                ORDER BY id DESC
-                LIMIT %s
-            ) AS recent
-            ORDER BY id
-            """,
-            (user_id, chat_id, GENERAL_HISTORY_LIMIT),
-        )
-        thread = _thread(row)
-        thread["messages"] = messages_from_turns(await messages.fetchall())
-        return thread
-
-
-async def rename_chat(
-    user_id: str, chat_id: int, title: str, only_if_default: bool = False
-) -> dict | None:
-    async with database() as conn:
-        rows = await conn.execute(
-            """
-            UPDATE chat_threads SET title = %s, updated_at = now()
-            WHERE user_id = %s AND id = %s AND (NOT %s OR title = 'New chat')
-            RETURNING id, title, created_at, updated_at
-            """,
-            (title, user_id, chat_id, only_if_default),
-        )
-        row = await rows.fetchone()
-        return row and _thread(row)
-
-
-async def delete_chat(user_id: str, chat_id: int) -> bool:
-    async with database() as conn:
-        rows = await conn.execute(
-            "DELETE FROM chat_threads WHERE user_id = %s AND id = %s RETURNING id",
-            (user_id, chat_id),
-        )
-        return await rows.fetchone() is not None
-
-
-async def start_chat_turn(
-    user_id: str, chat_id: int, prompt: str, attachments: list[dict]
-) -> tuple[int, list[dict]] | None:
-    async with database() as conn, conn.transaction():
-        owned = await conn.execute(
-            "SELECT 1 FROM chat_threads WHERE user_id = %s AND id = %s FOR UPDATE",
-            (user_id, chat_id),
-        )
-        if await owned.fetchone() is None:
-            return None
-        inserted = await conn.execute(
-            """
-            INSERT INTO general_chat_turns (user_id, thread_id, prompt, attachments)
-            VALUES (%s, %s, %s, %s) RETURNING id
-            """,
-            (user_id, chat_id, prompt, Jsonb(attachments)),
-        )
-        turn_id, = await inserted.fetchone()
-        await conn.execute(
-            "UPDATE chat_threads SET updated_at = now() WHERE user_id = %s AND id = %s",
-            (user_id, chat_id),
-        )
-        rows = await conn.execute(
-            """
-            SELECT prompt, reply, '[]'::jsonb FROM (
-                SELECT id, prompt, reply
-                FROM general_chat_turns
-                WHERE user_id = %s AND thread_id = %s AND id < %s AND reply IS NOT NULL
-                ORDER BY id DESC
-                LIMIT %s
-            ) AS recent
-            ORDER BY id
-            """,
-            (user_id, chat_id, turn_id, GENERAL_CONTEXT_TURNS),
-        )
-        messages = messages_from_turns(await rows.fetchall())
-    messages.append({"role": "user", "content": prompt, "attachments": attachments})
-    return turn_id, messages
-
-
-async def finish_chat_turn(user_id: str, chat_id: int, turn_id: int, reply: str) -> None:
-    async with database() as conn, conn.transaction():
-        await conn.execute(
-            """
-            UPDATE general_chat_turns SET reply = %s
-            WHERE user_id = %s AND thread_id = %s AND id = %s
-            """,
-            (reply, user_id, chat_id, turn_id),
-        )
-        await conn.execute(
-            "UPDATE chat_threads SET updated_at = now() WHERE user_id = %s AND id = %s",
-            (user_id, chat_id),
-        )
 
 
 ENTRY_COLUMNS = "id, kind, text, summary, source_type, source_id, source_label, created_at"
@@ -1946,8 +1725,6 @@ def build_knowledge_graph(
         if source_type == "project" and topic:
             href = f"/dashboard/projects/{topic[0]}?topic={topic[1]}"
             mastery_by_source.setdefault(source_id, []).append(nid)
-        elif source_type == "chat":
-            href = "/dashboard/chat"
         else:
             href = None
         label = node.get("title") or ""
@@ -2030,8 +1807,6 @@ def build_knowledge_graph(
         kind = entry.get("kind") or ""
         if source_type == "note" or kind == "note":
             href = "/dashboard/notes"
-        elif source_type == "chat":
-            href = "/dashboard/chat"
         else:
             href = None
         nodes[eid] = {

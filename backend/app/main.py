@@ -5,24 +5,18 @@ import json
 import logging
 import os
 import random
-import re
 import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
-from html import escape
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 from agent import (
-    GENERAL_CHAT_PROMPT,
     ask_turn_stream,
-    chat_title,
     chunk_turn,
     expand_roadmap,
-    extract_knowledge,
-    general_chat_stream,
     grade_teachback,
     graph_turn,
     lesson_turn,
@@ -32,12 +26,10 @@ from agent import (
     plan_turn,
     prepare_section,
     probe_turn,
-    run_agent,
     suggest_note_turn,
     topic_sources,
     tutor_turn_stream,
 )
-from langchain_core.tools import tool
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -86,45 +78,6 @@ app.add_middleware(
 # The Starlette pinned in uv.lock leaves text/event-stream uncompressed, so lesson streams still flush per
 # event; test_gzip_compresses_large_json_but_leaves_streams_unbuffered fails if an upgrade changes that.
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
-
-
-class Attachment(BaseModel):
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-    content: Annotated[str, StringConstraints(max_length=100_000)]
-
-
-class Message(BaseModel):
-    role: Literal["user", "assistant"]
-    content: str
-    attachments: list[Attachment] = []
-
-
-class ChatRequest(BaseModel):
-    content: Annotated[str, StringConstraints(max_length=20_000)] = ""
-    attachments: Annotated[list[Attachment], Field(max_length=5)] = []
-
-
-class ChatHistory(BaseModel):
-    messages: list[Message]
-
-
-class ChatThreadOut(BaseModel):
-    id: int
-    title: str
-    created_at: str
-    updated_at: str
-
-
-class ChatThreadList(BaseModel):
-    chats: list[ChatThreadOut]
-
-
-class ChatThreadDetail(ChatThreadOut):
-    messages: list[Message]
-
-
-class ChatRename(BaseModel):
-    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 
 
 class KnowledgeEntryOut(BaseModel):
@@ -2382,27 +2335,6 @@ async def text_to_speech_stream(req: TtsRequest, user_id: str = Depends(chat_own
     )
 
 
-@app.get("/api/chat")
-async def get_chat(response: Response, user_id: str = Depends(chat_owner)) -> ChatHistory:
-    response.headers["Cache-Control"] = "no-store"
-    return ChatHistory.model_validate({"messages": await db.history(user_id)})
-
-
-def with_attachments(messages: list[dict], prompt: str, attachments: list[Attachment]) -> list[dict]:
-    """Agent input: plain role/content turns, with file text folded into the last one."""
-    files = "\n\n".join(
-        f'<file name="{escape(a.name)}">\n'
-        + re.sub(r"</\s*file\s*>", r"<\/file>", a.content, flags=re.IGNORECASE)
-        + "\n</file>"
-        for a in attachments
-    )
-    content = f"{prompt}\n\n{files}".strip()
-    return [
-        *[{"role": m["role"], "content": m["content"]} for m in messages[:-1]],
-        {"role": "user", "content": content},
-    ]
-
-
 @app.get("/api/projects")
 async def get_projects(response: Response, user_id: str = Depends(chat_owner)) -> ProjectList:
     response.headers["Cache-Control"] = "no-store"
@@ -4647,321 +4579,6 @@ async def load_knowledge(user_id: str, query: str) -> list[dict]:
     return entries[:16]
 
 
-def chat_context(entries: list[dict], projects: list[dict], nodes: list[dict]) -> str:
-    def q(value) -> str:
-        return json.dumps(value, ensure_ascii=False)
-
-    lines = ["Knowledge base:"]
-    lines += knowledge_lines(entries) or ["- none yet"]
-    lines.append("")
-    lines.append("Projects:")
-    project_lines = []
-    for project in projects:
-        goal = f" (goal: {q(project['goal'])})" if project.get("goal") else ""
-        project_lines.append(f"- {q(project['title'])}{goal}")
-        for topic in project.get("topics", []):
-            status = topic.get("status", "todo")
-            project_lines.append(f"  - [{status}] {q(topic.get('title', ''))}")
-    lines += project_lines or ["- none yet"]
-    lines.append("")
-    lines.append("Knowledge graph:")
-    graph_lines = []
-    for node in nodes:
-        summary = f": {q(node['summary'])}" if node.get("summary") else ""
-        source = f" (source: {q(node['source_label'])})" if node.get("source_label") else ""
-        graph_lines.append(f"- [{node['id']}] {q(node['title'])}{summary}{source}")
-    lines += graph_lines or ["- none yet"]
-    return "\n".join(lines)
-
-
-def clean_text(value: str, limit: int, label: str) -> tuple[str | None, str | None]:
-    text = " ".join(value.split())
-    if not text:
-        return None, f"{label} is empty; nothing saved."
-    if len(text) > limit:
-        return None, f"{label} is too long ({len(text)} chars; max {limit})."
-    return text, None
-
-
-def chat_tools(user_id: str, chat_id: int, chat_title: str, nodes: list[dict], projects: list[dict]):
-    known_ids = {node["id"] for node in nodes}
-    titles = {node["title"].lower(): node["id"] for node in nodes}
-
-    @tool
-    async def search_knowledge(query: str) -> str:
-        """Search the learner's saved knowledge base."""
-        found = await db.search_knowledge(user_id, query, limit=10)
-        if not found:
-            return "No matching knowledge."
-        lines = []
-        for entry in found:
-            summary = f" ({entry['summary']})" if entry.get("summary") else ""
-            lines.append(f"- [id {entry['id']}, {entry['kind']}] {entry['text']}{summary}")
-        return "\n".join(lines)
-
-    @tool
-    async def save_knowledge(kind: str, text: str, summary: str = "") -> str:
-        """Save a durable fact about the learner or a concept they learned."""
-        if kind not in ("fact", "concept"):
-            return 'Kind must be "fact" or "concept".'
-        cleaned, error = clean_text(text, 500, "Text")
-        if error:
-            return error
-        summary, error = clean_text(summary, 300, "Summary") if summary.strip() else ("", None)
-        if error:
-            return error
-        saved = await db.save_knowledge(
-            user_id,
-            kind,
-            cleaned,
-            summary,
-            source_type="chat",
-            source_id=str(chat_id),
-            source_label=chat_title,
-        )
-        if saved is None:
-            return f"Knowledge base is full ({db.KB_LIMIT} entries). Forget an entry first."
-        if saved.get("created"):
-            return f"Saved knowledge {saved['id']}."
-        return f"Already saved as knowledge {saved['id']}."
-
-    @tool
-    async def forget_knowledge(entry_id: int) -> str:
-        """Remove one saved knowledge entry by its id."""
-        if await db.forget_knowledge(user_id, entry_id):
-            return f"Forgot knowledge {entry_id}."
-        return f"No knowledge with id {entry_id}."
-
-    @tool
-    async def add_to_graph(title: str, summary: str = "", requires: list[str] | None = None) -> str:
-        """Add a concept or topic to the learner's knowledge graph."""
-        title, error = clean_text(title, 120, "Title")
-        if error:
-            return error
-        summary, error = clean_text(summary, 300, "Summary") if summary.strip() else ("", None)
-        if error:
-            return error
-        if title.lower() in titles:
-            return f"Already on the knowledge graph as {titles[title.lower()]}."
-        requires = list(dict.fromkeys(requires or []))
-        if len(requires) > 20:
-            return "Too many prerequisites (max 20)."
-        unknown = [ref for ref in requires if ref not in known_ids]
-        if unknown:
-            available = ", ".join(sorted(known_ids)) or "none"
-            return f"Unknown graph ids: {', '.join(unknown)}. Use only these ids: {available}"
-        node = await db.add_graph_node(
-            user_id,
-            title,
-            summary,
-            requires,
-            kind="concept",
-            source_type="chat",
-            source_id=str(chat_id),
-            source_label=chat_title,
-        )
-        if node is None:
-            return f"Knowledge graph is full ({db.GRAPH_LIMIT} nodes). Remove a node first."
-        titles[title.lower()] = node["id"]
-        known_ids.add(node["id"])
-        return f"Added graph node {node['id']}: {node['title']}."
-
-    return [search_knowledge, save_knowledge, forget_knowledge, add_to_graph]
-
-
-def collapse(value: str) -> str:
-    return " ".join(value.split())
-
-
-async def after_chat_turn(
-    user_id: str, chat_id: int, title_snapshot: str, prompt: str, reply: str
-) -> None:
-    label = title_snapshot
-    if title_snapshot == "New chat":
-        title = ""
-        try:
-            title = await chat_title(prompt)
-        except Exception as exc:
-            logger.warning("Chat title failed: %s", type(exc).__name__)
-        title = collapse(title)[:60] or collapse(prompt)[:60] or "New chat"
-        try:
-            renamed = await db.rename_chat(user_id, chat_id, title, only_if_default=True)
-        except Exception as exc:
-            logger.warning("Chat rename failed: %s", type(exc).__name__)
-            renamed = None
-        if renamed is not None:
-            label = renamed["title"]
-    try:
-        nodes = await db.graph_nodes(user_id)
-        result = await extract_knowledge(prompt, reply, nodes)
-    except Exception as exc:
-        logger.warning("Knowledge extraction failed: %s", type(exc).__name__)
-        return
-    if not isinstance(result, dict):
-        return
-    entries = result.get("entries")
-    saved_entries = 0
-    for item in entries if isinstance(entries, list) else []:
-        if saved_entries >= 5:
-            break
-        if not isinstance(item, dict) or item.get("kind") not in ("fact", "concept"):
-            continue
-        raw_text = item.get("text")
-        if not isinstance(raw_text, str):
-            continue
-        text = collapse(raw_text)
-        if not text or len(text) > 500:
-            continue
-        raw_summary = item.get("summary", "")
-        summary = collapse(raw_summary) if isinstance(raw_summary, str) else ""
-        if len(summary) > 300:
-            continue
-        saved_entries += 1
-        try:
-            await db.save_knowledge(
-                user_id,
-                item["kind"],
-                text,
-                summary,
-                source_type="chat",
-                source_id=str(chat_id),
-                source_label=label,
-            )
-        except Exception as exc:
-            logger.warning("Knowledge save failed: %s", type(exc).__name__)
-    current_ids = {node["id"] for node in nodes}
-    new_nodes = result.get("nodes")
-    saved_nodes = 0
-    for item in new_nodes if isinstance(new_nodes, list) else []:
-        if saved_nodes >= 5:
-            break
-        if not isinstance(item, dict):
-            continue
-        raw_title = item.get("title")
-        if not isinstance(raw_title, str):
-            continue
-        node_title = collapse(raw_title)
-        if not node_title or len(node_title) > 120:
-            continue
-        raw_summary = item.get("summary", "")
-        node_summary = collapse(raw_summary) if isinstance(raw_summary, str) else ""
-        if len(node_summary) > 300:
-            continue
-        raw_requires = item.get("requires", [])
-        requires = []
-        if isinstance(raw_requires, list):
-            for ref in raw_requires:
-                if isinstance(ref, str) and ref in current_ids and ref not in requires:
-                    requires.append(ref)
-            requires = requires[:20]
-        saved_nodes += 1
-        try:
-            await db.add_graph_node(
-                user_id,
-                node_title,
-                node_summary,
-                requires,
-                kind="concept",
-                source_type="chat",
-                source_id=str(chat_id),
-                source_label=label,
-            )
-        except Exception as exc:
-            logger.warning("Graph node save failed: %s", type(exc).__name__)
-
-
-@app.get("/api/chats")
-async def get_chats(response: Response, user_id: str = Depends(chat_owner)) -> ChatThreadList:
-    response.headers["Cache-Control"] = "no-store"
-    return ChatThreadList.model_validate({"chats": await db.list_chats(user_id)})
-
-
-@app.post("/api/chats")
-async def create_chat_thread(user_id: str = Depends(chat_owner)) -> ChatThreadOut:
-    return ChatThreadOut.model_validate(await db.create_chat(user_id))
-
-
-@app.get("/api/chats/{chat_id}")
-async def get_chat_thread(
-    chat_id: int, response: Response, user_id: str = Depends(chat_owner)
-) -> ChatThreadDetail:
-    chat = await db.chat_thread(user_id, chat_id)
-    if chat is None:
-        raise HTTPException(status_code=404, detail="No such chat")
-    response.headers["Cache-Control"] = "no-store"
-    return ChatThreadDetail.model_validate(chat)
-
-
-@app.patch("/api/chats/{chat_id}")
-async def rename_chat_thread(
-    chat_id: int, req: ChatRename, user_id: str = Depends(chat_owner)
-) -> ChatThreadOut:
-    chat = await db.rename_chat(user_id, chat_id, req.title)
-    if chat is None:
-        raise HTTPException(status_code=404, detail="No such chat")
-    return ChatThreadOut.model_validate(chat)
-
-
-@app.delete("/api/chats/{chat_id}", status_code=204)
-async def delete_chat_thread(chat_id: int, user_id: str = Depends(chat_owner)) -> Response:
-    if not await db.delete_chat(user_id, chat_id):
-        raise HTTPException(status_code=404, detail="No such chat")
-    return Response(status_code=204)
-
-
-@app.post("/api/chats/{chat_id}/messages")
-async def chat_message(
-    chat_id: int, req: ChatRequest, user_id: str = Depends(chat_owner)
-) -> StreamingResponse:
-    prompt = req.content.strip()
-    if not prompt and not req.attachments:
-        raise HTTPException(status_code=422, detail="Add a message or a file")
-    # The turn is saved only once its context loaded, so a failed read leaves no orphan prompt.
-    chat, entries, projects, nodes, chat_style = await asyncio.gather(
-        db.chat_thread(user_id, chat_id),
-        load_knowledge(user_id, prompt),
-        db.projects(user_id),
-        db.graph_nodes(user_id),
-        style_block(user_id),
-    )
-    if chat is None:
-        raise HTTPException(status_code=404, detail="No such chat")
-    note_style(user_id, prompt)
-    attachments = [a.model_dump() for a in req.attachments]
-    started = await db.start_chat_turn(user_id, chat_id, prompt, attachments)
-    if started is None:
-        raise HTTPException(status_code=404, detail="No such chat")
-    turn_id, messages = started
-    system_prompt = GENERAL_CHAT_PROMPT + chat_context(entries, projects, nodes)
-    if chat_style:
-        system_prompt += "\n\n" + chat_style
-    tools = chat_tools(user_id, chat_id, chat["title"], nodes, projects)
-    agent_messages = with_attachments(messages, prompt, req.attachments)
-
-    async def events():
-        pieces = []
-        try:
-            async for piece in general_chat_stream(agent_messages, system_prompt, tools):
-                pieces.append(piece)
-                yield sse("delta", {"text": piece})
-            reply = "".join(pieces)
-            if not reply.strip():
-                yield sse("error", {"message": "Could not generate a reply"})
-                return
-            await db.finish_chat_turn(user_id, chat_id, turn_id, reply)
-            spawn(after_chat_turn(user_id, chat_id, chat["title"], prompt, reply))
-            yield sse("done", {})
-        except Exception as exc:
-            logger.error("Chat stream failed: %s", type(exc).__name__)
-            yield sse("error", {"message": "Could not generate a reply"})
-
-    return StreamingResponse(
-        events(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
-    )
-
-
 @app.get("/api/knowledge")
 async def get_knowledge(response: Response, user_id: str = Depends(chat_owner)) -> KnowledgeList:
     response.headers["Cache-Control"] = "no-store"
@@ -4992,22 +4609,3 @@ async def delete_mastery_node(node_id: int, user_id: str = Depends(chat_owner)) 
     if not await db.delete_graph_node(user_id, node_id):
         raise HTTPException(status_code=404, detail="No such mastery node")
     return Response(status_code=204)
-
-
-@app.post("/api/chat")
-async def chat(req: ChatRequest, response: Response, user_id: str = Depends(chat_owner)) -> ChatHistory:
-    prompt = req.content.strip()
-    if not prompt and not req.attachments:
-        raise HTTPException(status_code=422, detail="Add a message or a file")
-    turn_id, messages = await db.start_turn(
-        user_id, prompt, [a.model_dump() for a in req.attachments]
-    )
-    try:
-        reply = await run_agent(with_attachments(messages, prompt, req.attachments))
-    except Exception:
-        logger.exception("Agent failed to generate a reply")
-        raise HTTPException(status_code=502, detail="Your message was saved, but no reply was generated")
-    response.headers["Cache-Control"] = "no-store"
-    return ChatHistory.model_validate(
-        {"messages": await db.finish_turn(user_id, turn_id, reply)}
-    )

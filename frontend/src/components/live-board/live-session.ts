@@ -1,5 +1,3 @@
-import type { Editor } from "tldraw";
-
 import { transcribe } from "@/lib/lessons";
 import {
   beatPlayer,
@@ -16,6 +14,7 @@ import { getAudioContext } from "@/lib/speech";
 import type { TokenGetter } from "@/lib/tts";
 import { streamSpeech, type AudioProgress } from "@/lib/voice-player";
 
+import type { Board } from "./board";
 import { describeBoard, executeTool } from "./tools";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -41,7 +40,7 @@ export type LiveSessionOptions = {
   onDrained?: () => void;
   /** Called when the turn endpoint answers 409 (stale lesson revision). */
   onConflict?: () => void;
-  /** Intercepts a tool call before it runs on the board; true means handled, so tldraw skips it. */
+  /** Intercepts a tool call before it runs on the board; true means handled, so the board skips it. */
   onTool?: (name: string, args: Record<string, unknown>) => boolean;
 };
 export type LiveView = {
@@ -119,13 +118,16 @@ export class LiveSession {
   private turn: Turn | null = null;
   private capture: Capture | null = null;
   private followups: AbortController | null = null;
+  private board: Board;
+  private getToken: TokenGetter;
+  private onChange: (view: LiveView) => void;
+  private options: LiveSessionOptions;
 
-  constructor(
-    private editor: Editor,
-    private getToken: TokenGetter,
-    private onChange: (view: LiveView) => void,
-    private options: LiveSessionOptions = {},
-  ) {
+  constructor(board: Board, getToken: TokenGetter, onChange: (view: LiveView) => void, options: LiveSessionOptions = {}) {
+    this.board = board;
+    this.getToken = getToken;
+    this.onChange = onChange;
+    this.options = options;
     if (options.history) this.history = [...options.history];
     onChange(this.view);
   }
@@ -386,7 +388,7 @@ export class LiveSession {
       player: beatPlayer({
         act: (name, args) => {
           if (this.options.onTool?.(name, args)) return;
-          void executeTool(this.editor, name, args, controller.signal);
+          void executeTool(this.board, name, args, controller.signal);
         },
         say: (sentence, done) => {
           const finish = (spoken: boolean) => {
@@ -436,7 +438,7 @@ export class LiveSession {
       const token = await this.getToken();
       if (!live()) return;
       if (!token) throw new Error("Sign in to talk to the tutor");
-      const board = describeBoard(this.editor);
+      const board = describeBoard(this.board);
       const body = this.options.turnBody
         ? this.options.turnBody({ history: this.history, board, action, message: content })
         : { messages: this.history, board };
@@ -495,7 +497,7 @@ export class LiveSession {
       const res = await fetch(`${API_URL}/api/live/followups`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ messages: this.history, board: describeBoard(this.editor) }),
+        body: JSON.stringify({ messages: this.history, board: describeBoard(this.board) }),
         signal: controller.signal,
       });
       const { suggestions } = res.ok ? ((await res.json()) as { suggestions?: unknown }) : {};

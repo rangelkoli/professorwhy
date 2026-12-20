@@ -1,0 +1,147 @@
+:root {
+  --board-ink: #000;
+  --board-on-dark: #fff;
+  --board-on-light: #1d1d1d;
+  --board-black: #1d1d1d;
+  --board-grey: #868e96;
+  --board-light-violet: #d669ef;
+  --board-violet: #ae3ec9;
+  --board-blue: #4465e9;
+  --board-light-blue: #3b93e3;
+  --board-yellow: #d4911c;
+  --board-orange: #e16919;
+  --board-green: #099268;
+  --board-light-green: #40a052;
+  --board-red: #e03131;
+  --board-light-red: #f06a6a;
+  --board-white: #adb5bd;
+}
+
+.dark {
+  --board-ink: #fff;
+  --board-on-dark: #141414;
+  --board-on-light: #141414;
+  --board-black: #f2f2f2;
+  --board-grey: #a8b1bb;
+  --board-light-violet: #e9a3f7;
+  --board-violet: #c77ddb;
+  --board-blue: #7d95f2;
+  --board-light-blue: #7dbaf5;
+  --board-yellow: #f1ac4b;
+  --board-orange: #ef8a45;
+  --board-green: #2fb487;
+  --board-light-green: #74c983;
+  --board-red: #f06464;
+  --board-light-red: #fa9a9a;
+  --board-white: #ffffff;
+}
+
+.board-node {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.board-node.fade-in {
+  animation: board-fade-in 400ms ease-out both;
+}
+
+.board-pulse {
+  position: absolute;
+  inset: 0;
+}
+
+.board-pulse.active {
+  animation: board-pulse 700ms ease-out 2;
+}
+
+.board-shape {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+
+.board-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 12px;
+  text-align: center;
+  font: 500 18px/1.25 var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.board-text {
+  width: 100%;
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.board-edit {
+  width: 100%;
+  height: 100%;
+  resize: none;
+  border: 0;
+  outline: 2px solid var(--node-stroke);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  padding: 0;
+}
+
+.board-node .react-flow__handle.board-source {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--node-stroke);
+  background: var(--xy-background-color, #fff);
+  opacity: 0;
+  transition: opacity 120ms;
+}
+
+.react-flow__node:hover .board-node .react-flow__handle.board-source,
+.react-flow__node.selected .board-node .react-flow__handle.board-source {
+  opacity: 1;
+}
+
+.board-node .react-flow__handle.board-target {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: none;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  pointer-events: none;
+}
+
+.board-node .react-flow__handle.board-target.connecting {
+  pointer-events: all;
+}
+
+
+@keyframes board-fade-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes board-pulse {
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board-node.fade-in,
+  .board-pulse.active {
+    animation: none;
+  }
+}

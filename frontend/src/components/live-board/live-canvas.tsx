@@ -1,20 +1,26 @@
 "use client";
 
-import "tldraw/tldraw.css";
+import "@xyflow/react/dist/style.css";
+import "./board.css";
 
-import { useCallback, useEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import { Tldraw, type Editor } from "tldraw";
+import { ReactFlow, type Connection, type ReactFlowInstance } from "@xyflow/react";
+import { Square, Trash2, Type } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 
-import { PAGE } from "@/lib/layout";
+import { Button } from "@/components/ui/button";
+import { PAGE, place } from "@/lib/layout";
 import type { LiveState } from "@/lib/live";
 
-import { fitPage, preserveViewportCenter, setViewportBottom, type Viewport } from "./camera";
-import { FlowPlayer } from "./flow-player";
-import { SimulationShapeUtil } from "./simulation/simulation-shape";
+import { ArrowEdge } from "./arrow-edge";
+import { Board, type ArrowEdge as Arrow, type BoardNode, type BoardState, type Screen } from "./board";
+import { fitPage, preserveViewportCenter, viewportBounds } from "./camera";
+import { useDark } from "./colors";
+import { FlowLayer } from "./flow-player";
+import { nodeTypes } from "./nodes";
 
-const shapeUtils = [SimulationShapeUtil];
 const MARGIN = 24;
-const components = { InFrontOfTheCanvas: FlowPlayer };
+const edgeTypes = { arrow: ArrowEdge };
+const EMPTY: BoardState = new Board().state;
 
 // The composer's voice flags for each session state. "thinking" reads as preparing so Interrupt can cancel it.
 export const COMPOSER: Record<LiveState, { busy?: boolean; listening?: boolean; transcribing?: boolean; tutorPreparing?: boolean; tutorSpeaking?: boolean }> = {
@@ -25,34 +31,41 @@ export const COMPOSER: Record<LiveState, { busy?: boolean; listening?: boolean; 
   speaking: { busy: true, tutorSpeaking: true },
 };
 
-// The app's theme lives on <html class="dark">; the board follows it.
-function subscribeTheme(onChange: () => void) {
-  const observer = new MutationObserver(onChange);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-  return () => observer.disconnect();
-}
-const isDark = () => document.documentElement.classList.contains("dark");
-const colorScheme = (dark: boolean): "dark" | "light" => (dark ? "dark" : "light");
-
 function isTyping(target: EventTarget | null) {
   const element = target as HTMLElement | null;
   return Boolean(element?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element?.tagName ?? ""));
 }
 
+const freshId = () => `u${crypto.randomUUID().slice(0, 7)}`;
+
+function attach(board: Board, flow: ReactFlowInstance<BoardNode, Arrow>, screen: Screen | null) {
+  board.flow = flow;
+  if (screen) board.screen = screen;
+  fitPage(board, PAGE);
+}
+
+/** Drops a learner's new node at the middle of the view, nudged clear of what is already there. */
+function addNode(board: Board, node: Omit<BoardNode, "position">) {
+  const view = viewportBounds(board);
+  const box = { x: view.x + (view.w - node.width) / 2, y: view.y + (view.h - node.height) / 2, w: node.width, h: node.height };
+  const position = place(box, board.nodes.map((other) => board.bounds(other)));
+  board.put({ ...node, position, selected: true } as BoardNode, "user");
+}
+
 /**
- * The tldraw board shared by the live whiteboard and the live lesson: simulation shape, flow player,
- * page fit above the composer dock, and hold-Space-to-talk.
+ * The React Flow board shared by the live whiteboard and the live lesson: shape, text and simulation
+ * nodes, the flow player, page fit above the composer dock, a learner toolbar, and hold-Space-to-talk.
  */
 export function LiveCanvas({
-  editorRef,
+  boardRef,
   onMount,
   onHoldStart,
   onHoldEnd,
   children,
 }: {
-  editorRef: RefObject<Editor | null>;
-  /** Called once tldraw mounts; return a cleanup to run on unmount. */
-  onMount: (editor: Editor) => void | (() => void);
+  boardRef: RefObject<Board | null>;
+  /** Called once React Flow is ready; return a cleanup to run on unmount. */
+  onMount: (board: Board) => void | (() => void);
   onHoldStart?: () => void;
   onHoldEnd?: () => void;
   /** Composer dock content, floating over the bottom of the board. */
@@ -60,61 +73,68 @@ export function LiveCanvas({
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
-  const reserve = useRef(0);
-  const viewportRef = useRef<Viewport | null>(null);
   const mountRef = useRef(onMount);
   const holdRef = useRef({ start: onHoldStart, end: onHoldEnd });
-  const dark = useSyncExternalStore(subscribeTheme, isDark, () => false);
-  useEffect(() => {
-    editorRef.current?.user.updateUserPreferences({ colorScheme: colorScheme(dark) });
-  }, [dark, editorRef]);
+  const [board, setBoard] = useState<Board | null>(null);
+  const [flow, setFlow] = useState<ReactFlowInstance<BoardNode, Arrow> | null>(null);
+  const dark = useDark();
+  const subscribe = useCallback((listener: () => void) => board?.subscribe(listener) ?? (() => {}), [board]);
+  const getState = useCallback(() => board?.state ?? EMPTY, [board]);
+  const state = useSyncExternalStore(subscribe, getState, getState);
   useEffect(() => {
     mountRef.current = onMount;
     holdRef.current = { start: onHoldStart, end: onHoldEnd };
   });
-  // Screen pixels from the dock's top edge to the bottom of the board, plus a margin.
-  const measure = () => {
+
+  // Screen size of the board, and the pixels from the dock's top edge to its bottom plus a margin.
+  const measure = useCallback((): Screen | null => {
     const root = rootRef.current?.getBoundingClientRect();
     const dock = dockRef.current?.getBoundingClientRect();
-    return root && dock ? root.bottom - dock.top + MARGIN : 0;
-  };
+    return root && dock ? { w: root.width, h: root.height, bottom: root.bottom - dock.top + MARGIN } : null;
+  }, []);
 
-  // Keep the page-space center fixed when the viewport or dock changes size.
+  // Declared before the board effect so the tutor's cleanup runs before the board is disposed.
   useEffect(() => {
+    if (!board || !flow) return;
+    attach(board, flow, measure());
+    boardRef.current = board;
+    const cleanup = mountRef.current(board);
+    return () => {
+      cleanup?.();
+      boardRef.current = null;
+    };
+  }, [board, flow, boardRef, measure]);
+
+  useEffect(() => {
+    const created = new Board();
+    // Created here, not in a useState initializer, so Strict Mode's remount gets an undisposed board.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setBoard(created);
+    return () => created.dispose();
+  }, []);
+
+  // Keep the world-space center fixed when the board or the dock changes size.
+  useEffect(() => {
+    if (!board) return;
     const observer = new ResizeObserver(() => {
-      const editor = editorRef.current;
-      const root = rootRef.current;
-      if (!editor || !root) return;
       const next = measure();
-      const previousViewport = viewportRef.current;
-      reserve.current = next;
-      const nextViewport = setViewportBottom(editor, next);
-      if (!previousViewport) {
-        fitPage(editor, PAGE, nextViewport);
-        viewportRef.current = nextViewport;
-        return;
-      }
-      if (
-        previousViewport.w === nextViewport.w &&
-        previousViewport.h === nextViewport.h &&
-        Math.abs(nextViewport.bottom - previousViewport.bottom) < 40
-      ) {
-        viewportRef.current = nextViewport;
-        return;
-      }
-      preserveViewportCenter(editor, previousViewport, nextViewport);
-      viewportRef.current = nextViewport;
+      if (!next) return;
+      const previous = board.screen;
+      board.screen = next;
+      if (!board.flow) return;
+      if (previous.w === next.w && previous.h === next.h && Math.abs(next.bottom - previous.bottom) < 40) return;
+      preserveViewportCenter(board, previous);
     });
     if (rootRef.current) observer.observe(rootRef.current);
     if (dockRef.current) observer.observe(dockRef.current);
     return () => observer.disconnect();
-  }, [editorRef]);
+  }, [board, measure]);
 
-  // Hold Space to talk, unless focus is in a field or tldraw is editing text.
+  // Hold Space to talk, unless focus is in a field or a node label is being edited.
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.code !== "Space" || isTyping(event.target) || editorRef.current?.getEditingShapeId()) return;
-      // Capture phase, so tldraw's own Space (pan with the hand tool) never sees it.
+      if (event.code !== "Space" || isTyping(event.target)) return;
+      // Capture phase, so nothing on the board sees it.
       event.preventDefault();
       event.stopPropagation();
       if (event.type === "keydown") holdRef.current.start?.();
@@ -126,36 +146,94 @@ export function LiveCanvas({
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("keyup", onKey, true);
     };
-  }, [editorRef]);
+  }, []);
 
-  const handleMount = useCallback(
-    (editor: Editor) => {
-      editorRef.current = editor;
-      editor.user.updateUserPreferences({ colorScheme: colorScheme(isDark()) });
-      reserve.current = measure();
-      viewportRef.current = setViewportBottom(editor, reserve.current);
-      fitPage(editor, PAGE, viewportRef.current);
-      const cleanup = mountRef.current(editor);
-      return () => {
-        cleanup?.();
-        viewportRef.current = null;
-        editorRef.current = null;
-      };
-    },
-    [editorRef],
+  const onConnect = useCallback(
+    ({ source, target }: Connection) =>
+      board?.putEdge({ id: freshId(), type: "arrow", source, target, data: { label: "", color: "grey", pulse: 0 } }, "user"),
+    [board],
   );
+
+  const selected = [...state.nodes, ...state.edges].filter((element) => element.selected).map((element) => element.id);
 
   return (
     <div ref={rootRef} data-project-canvas className="relative min-h-0 flex-1">
       <div className="absolute inset-0">
-        <Tldraw onMount={handleMount} shapeUtils={shapeUtils} components={components} />
+        {board && (
+          <FlowLayer board={board}>
+            <ReactFlow<BoardNode, Arrow>
+              nodes={state.nodes}
+              edges={state.edges}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              onNodesChange={(changes) => board.applyNodeChanges(changes)}
+              onEdgesChange={(changes) => board.applyEdgeChanges(changes)}
+              onConnect={onConnect}
+              onInit={setFlow}
+              forceColorMode={dark ? "dark" : "light"}
+              panActivationKeyCode={null}
+              zoomOnDoubleClick={false}
+              minZoom={0.1}
+              maxZoom={4}
+            />
+          </FlowLayer>
+        )}
       </div>
 
-      {/* bottom-16 clears tldraw's toolbar, which sits bottom-center. */}
-      <div
-        ref={dockRef}
-        className="pointer-events-none absolute inset-x-0 bottom-16 z-[400] flex justify-center px-4"
-      >
+      {board && (
+        <div
+          role="toolbar"
+          aria-label="Board tools"
+          className="absolute top-2 left-2 z-[400] flex gap-0.5 rounded-lg border bg-background/90 p-0.5 shadow-sm backdrop-blur"
+        >
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Add box"
+            title="Add box"
+            onClick={() =>
+              addNode(board, {
+                id: freshId(),
+                type: "shape",
+                width: 160,
+                height: 90,
+                data: { kind: "rect", label: "", color: "blue", fill: "semi", pulse: 0, fadeIn: false },
+              })
+            }
+          >
+            <Square aria-hidden="true" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Add text"
+            title="Add text (double-click to edit)"
+            onClick={() =>
+              addNode(board, {
+                id: freshId(),
+                type: "text",
+                width: 200,
+                height: 40,
+                data: { text: "Text", size: "m", color: "black", align: "start", pulse: 0 },
+              })
+            }
+          >
+            <Type aria-hidden="true" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Delete selected"
+            title="Delete selected"
+            disabled={!selected.length}
+            onClick={() => board.remove(selected, "user")}
+          >
+            <Trash2 aria-hidden="true" />
+          </Button>
+        </div>
+      )}
+
+      <div ref={dockRef} className="pointer-events-none absolute inset-x-0 bottom-4 z-[400] flex justify-center px-4">
         <div className="pointer-events-auto flex w-full max-w-2xl flex-col gap-1.5">{children}</div>
       </div>
     </div>

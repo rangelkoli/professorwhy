@@ -2,10 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import type { Editor } from "tldraw";
 
 import { ChatComposer, type Suggestion } from "@/components/chat-composer";
 
+import type { Board } from "./board";
 import { LiveCanvas } from "./live-canvas";
 import { demoSlug } from "./simulation/demos";
 import narration from "./simulation/narration.json";
@@ -21,7 +21,7 @@ type Speech = { caption: string; audio: HTMLAudioElement | null };
 /** The live board with its offline demos, narrated from pre-rendered audio, so anyone can try it without an account. */
 export function DemoBoard() {
   const router = useRouter();
-  const editorRef = useRef<Editor | null>(null);
+  const boardRef = useRef<Board | null>(null);
   const playing = useRef(0);
   const stopSpeech = useRef(() => {});
   const mutedRef = useRef(false);
@@ -61,13 +61,13 @@ export function DemoBoard() {
     say(0);
   }
 
-  async function play(editor: Editor, demo: Demo) {
+  async function play(board: Board, demo: Demo) {
     const run = ++playing.current;
     stopSpeech.current();
     setError("");
-    editor.deleteShapes([...editor.getCurrentPageShapeIds()]);
+    board.clear();
     try {
-      const failure = await demo.run(editor);
+      const failure = await demo.run(board);
       if (run !== playing.current) return;
       if (failure) return setError(failure);
       narrate(demoSlug(demo.label));
@@ -76,9 +76,9 @@ export function DemoBoard() {
     }
   }
 
-  function onMount(editor: Editor) {
+  function onMount(board: Board) {
     const wanted = new URLSearchParams(window.location.search).get("play");
-    void play(editor, DEMOS.find(({ label }) => demoSlug(label) === wanted) ?? DEMOS[0]);
+    void play(board, DEMOS.find(({ label }) => demoSlug(label) === wanted) ?? DEMOS[0]);
   }
 
   function toggleMute() {
@@ -88,7 +88,7 @@ export function DemoBoard() {
   }
 
   return (
-    <LiveCanvas editorRef={editorRef} onMount={onMount}>
+    <LiveCanvas boardRef={boardRef} onMount={onMount}>
       {error && (
         <p role="alert" className="text-center text-xs text-destructive">
           {error}
@@ -106,7 +106,7 @@ export function DemoBoard() {
         suggestions={CHIPS}
         onSuggestion={(chip) => {
           const demo = DEMOS.find(({ label }) => label === chip.label);
-          if (demo && editorRef.current) void play(editorRef.current, demo);
+          if (demo && boardRef.current) void play(boardRef.current, demo);
         }}
         tutorSpeaking={Boolean(speech)}
         tutorCaption={speech?.caption}

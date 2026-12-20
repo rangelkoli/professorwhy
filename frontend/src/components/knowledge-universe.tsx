@@ -176,7 +176,6 @@ function screenNodeRadius(kind: NodeKind, degree: number, zoom: number): number 
 
 function hrefLabel(href: string): string {
   if (href.startsWith("/dashboard/projects/")) return "Open project topic";
-  if (href === "/dashboard/chat") return "Open in Chat";
   if (href === "/dashboard/notes") return "Open in Notes";
   return "Open source";
 }
@@ -1489,17 +1488,10 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
             All You Need to Know
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-            Your learning map builds itself automatically. Finish a project topic, capture a note,
-            or explore an idea in Chat and watch your concepts connect here.
+            Your learning map builds itself automatically. Finish a project topic or capture a note
+            and watch your concepts connect here.
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
-            <Link
-              href="/dashboard/chat"
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-brand-solid px-4 text-sm font-medium text-white shadow-xs transition-colors hover:bg-brand-solid-hover focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              <MessageSquare aria-hidden="true" className="size-3.5" />
-              Open Chat
-            </Link>
             <Link
               href="/dashboard/notes"
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-card px-4 text-sm font-medium text-foreground shadow-xs transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
@@ -2073,7 +2065,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
                   </ul>
                 ) : (
                   <p className="mt-2 text-xs text-muted-foreground">
-                    Standalone concept — explore related topics in Chat to link it with others.
+                    Standalone concept. Learn related topics to link it with others.
                   </p>
                 )}
               </div>
