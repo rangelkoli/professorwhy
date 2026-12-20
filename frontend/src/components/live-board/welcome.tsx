@@ -2,7 +2,7 @@ import { createShapeId, toRichText, type Editor } from "tldraw";
 
 import { controlFlow } from "./flow";
 import { runSimulation } from "./simulation/scene";
-import { lessons } from "./simulation/demos";
+import { demoLabel, lessons } from "./simulation/demos";
 
 function showNetwork(editor: Editor) {
   if (editor.getCurrentPageShapeIds().size) return;
@@ -53,12 +53,10 @@ function showNetwork(editor: Editor) {
 
 export type Demo = { label: string; run: (editor: Editor) => Promise<string | void> | void };
 
-const sentence = (name: string) => name[0].toUpperCase() + name.slice(1);
-
 /** Examples that play on the board without the model; the live composer offers them as starter chips. */
 export const DEMOS: Demo[] = [
   ...Object.entries(lessons).map(([name, lesson]) => ({
-    label: sentence(name),
+    label: demoLabel(name),
     run: async (editor: Editor) => (await runSimulation(editor, lesson)).error,
   })),
   { label: "Neural network", run: showNetwork },

@@ -3,6 +3,7 @@ import type { CSSProperties } from "react";
 import Link from "next/link";
 
 import { Brand } from "@/components/landing/brand";
+import { Demos } from "@/components/landing/demos";
 import { Lesson } from "@/components/landing/lesson";
 import { LessonCheck } from "@/components/landing/lesson-check";
 import { Motion } from "@/components/landing/motion";
@@ -83,7 +84,8 @@ export default function Home() {
       <header id="top" className="wrap">
         <Brand />
         <nav aria-label="Primary">
-          <a href="#how-it-works">How it works</a>
+          <a href="#how-it-works">What it does</a>
+          <a href="#demos">Demos</a>
           <Link href="/sign-in">Sign in</Link>
         </nav>
       </header>
@@ -91,13 +93,14 @@ export default function Home() {
         <section className="hero">
           <div className="pitch wrap">
             <h1>Ask why.<br />See it drawn.</h1>
-            <p>professorwhy explains your question step by step on a whiteboard, then quizzes you on what stuck.</p>
-            <Start note="Free to start. Sign up in a few seconds." />
+            <p>professorwhy is an AI tutor for any topic. It plans a course, teaches each step as a narrated whiteboard lesson, checks what you understood, and brings it back for review before you forget.</p>
+            <Start note="Free to start. The demos need no account." />
           </div>
           <Lesson />
         </section>
         <LessonCheck />
         <Tour />
+        <Demos />
         <section className="night" data-reveal>
           <div className="stars wrap" aria-hidden="true">
             <svg viewBox="0 0 100 100" preserveAspectRatio="none"><path d={"M" + stars.map(({ x, y }) => `${x} ${y}`).join("L")} /></svg>
@@ -113,7 +116,7 @@ export default function Home() {
           </div>
           <div className="wrap">
             <h2>What will you ask first?</h2>
-            <Start note="Ask your first why." />
+            <Start note="Ask your first why, or try a demo first." />
           </div>
           <Scene sizes="(max-width: 640px) 300vw, (max-width: 1200px) 120vw, 105vw" />
         </section>
@@ -124,7 +127,8 @@ export default function Home() {
           <nav aria-label="Footer">
             <a href="#lesson">Sample lesson</a>
             <a href="#check">Quiz</a>
-            <a href="#how-it-works">How it works</a>
+            <a href="#how-it-works">What it does</a>
+            <a href="#demos">Demos</a>
           </nav>
           <small>© professorwhy</small>
         </div>

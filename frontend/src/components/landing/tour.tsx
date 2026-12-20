@@ -1,50 +1,40 @@
-"use client"
-
-import { useState } from "react"
-
-type Step = {
-  title: string
-  text: string
-}
-
-const steps: Step[] = [
+const features = [
   {
-    title: "Ask a question",
-    text: "Start with something you want to understand, like “Why are mountains cold?”",
+    title: "Plans your course",
+    text: "Tell it what you want to learn. A few placement questions find what you already know, then it lays out a roadmap of topics.",
   },
   {
-    title: "Follow the path",
-    text: "The whiteboard lays out each step in order, so you always know where you are.",
+    title: "Teaches on a whiteboard",
+    text: "Each topic plays as a narrated lesson drawn step by step, with a quick check after every part.",
   },
   {
-    title: "Ask on any step",
-    text: "Pick a step and ask a follow-up without losing your place.",
+    title: "Reteaches when you’re stuck",
+    text: "Miss a check or say “lost me” and it detours into a simpler explanation, then picks up where you left off.",
   },
   {
-    title: "Keep your thread",
-    text: "Every project and conversation stays with your account.",
+    title: "Talks with you live",
+    text: "Ask out loud and a voice tutor answers while it draws diagrams and runs simulations on a shared board.",
+  },
+  {
+    title: "Brings it back before you forget",
+    text: "Finished topics become flashcards on a spaced-review schedule, so each review lands right before it would slip.",
+  },
+  {
+    title: "Remembers what you know",
+    text: "Chat, notes, and lessons feed a knowledge sheet and a mastery map, so the next lesson starts from where you are.",
   },
 ]
 
 export function Tour() {
-  const [active, setActive] = useState(0)
-
   return (
     <section className="tour" id="how-it-works" aria-labelledby="tour-title">
       <div className="wrap">
-        <h2 id="tour-title">Bring your own question</h2>
+        <h2 id="tour-title">What professorwhy does</h2>
         <ol>
-          {steps.map(({ title, text }, index) => (
+          {features.map(({ title, text }) => (
             <li key={title}>
-              <button type="button" aria-current={index === active ? "step" : undefined} onClick={() => setActive(index)}>
-                <strong>{title}</strong>
-                <span>{text}</span>
-                {index === active && (
-                  <svg viewBox="0 0 300 12" preserveAspectRatio="none" aria-hidden="true">
-                    <path d="M3 8C50 3 110 10 170 5S270 3 297 7" />
-                  </svg>
-                )}
-              </button>
+              <strong>{title}</strong>
+              <span>{text}</span>
             </li>
           ))}
         </ol>

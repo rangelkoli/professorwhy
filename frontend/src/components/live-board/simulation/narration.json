@@ -1,0 +1,50 @@
+{
+  "solar-system": [
+    "Here is Earth going once around the Sun, starting at the December solstice.",
+    "Watch the axis. It stays tilted about twenty-three and a half degrees and always points the same way in space.",
+    "So for half the year the north leans toward the Sun, and sunlight hits it more directly. That's northern summer.",
+    "Seasons come from that tilt, not from Earth getting closer to the Sun."
+  ],
+  "pendulum": [
+    "A pendulum is a weight on a string, swinging back and forth.",
+    "On the right, the angle over time traces a smooth wave. That's simple harmonic motion.",
+    "The time for one full swing is the period, two pi times the square root of length over g.",
+    "A one and a half meter string takes about two and a half seconds. A longer string swings slower, and the mass doesn't matter."
+  ],
+  "pendulum-energy": [
+    "Now let's follow the energy in a two meter pendulum.",
+    "At each turning point the bob stops for an instant, so all of its energy is potential energy from its height.",
+    "As it falls, height turns into speed. At the bottom it moves fastest, and the energy is all kinetic.",
+    "The total stays the same the whole time. The pendulum just trades height for speed and back."
+  ],
+  "bubble-sort": [
+    "Bubble sort puts these ten bars in order by comparing neighbors, one pair at a time.",
+    "If the left bar is taller, the two swap places. If not, we move on.",
+    "Each pass carries the largest unsorted bar all the way to the right end, where it stays.",
+    "Repeat until a pass makes no swaps, and the whole list is sorted."
+  ],
+  "projectile": [
+    "Here's a ball launched at forty-five degrees.",
+    "Split its velocity into two parts. The horizontal part never changes, because nothing pushes sideways.",
+    "Gravity only acts on the vertical part. It shrinks it to zero at the peak, then flips it downward.",
+    "Those two motions together make the curved path, a parabola. Forty-five degrees gives the longest range on flat ground."
+  ],
+  "wave-interference": [
+    "Two sources send out ripples at the same time, two wavelengths apart.",
+    "Where a crest from one meets a crest from the other, they add up into a bright lane. That's constructive interference.",
+    "Where a crest meets a trough, they cancel and the water stays quiet. That's destructive interference.",
+    "The curve on the right shows the brightness along the far edge. Move the sources further apart and you get more lanes."
+  ],
+  "unit-circle": [
+    "Here's a point going around a circle with a radius of one.",
+    "Track only its height, and plot that over time. It draws a sine wave.",
+    "Its sideways position draws cosine, the same wave shifted a quarter turn ahead.",
+    "One trip around the circle draws one full wave. The number of turns per second is the frequency."
+  ],
+  "neural-network": [
+    "This is a tiny neural network reading an image of a handwritten digit.",
+    "Each input node holds the brightness of one pixel.",
+    "Every arrow carries a weight. The hidden layer adds up its weighted inputs and passes the result forward.",
+    "The output is the network's guess, here a thirty percent chance that the digit is a seven. Training nudges the weights until those guesses get better."
+  ]
+}

@@ -441,3 +441,6 @@ export const lessons = {
   'wave interference': waves,
   'unit circle': unitCircle,
 }
+
+export const demoLabel = (name: string) => name[0].toUpperCase() + name.slice(1)
+export const demoSlug = (name: string) => name.toLowerCase().replaceAll(' ', '-')

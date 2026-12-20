@@ -27,7 +27,7 @@
 .landing a { color: inherit; text-decoration: none }
 .landing button { font: inherit; color: inherit; cursor: pointer }
 .landing h1,.landing h2,.landing p,.landing ol { margin: 0 }
-.landing ol { padding: 0; list-style: none }
+.landing :is(ol,ul) { margin: 0; padding: 0; list-style: none }
 .landing h1,.landing h2 { font-weight: 700; text-wrap: balance }
 .landing h1 { font-size: clamp(52px,7.1vw,120px); line-height: .94; letter-spacing: -.035em }
 .landing h2 { font-size: clamp(36px,4.6vw,68px); line-height: 1.02; letter-spacing: -.025em }
@@ -50,13 +50,17 @@
 .landing .blue { color: var(--m-blue) }
 
 /* Anything drawn by hand */
-.landing .air,.landing .sketch,.landing .pick-ring,.landing .tour li svg { overflow: visible; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round }
+.landing .air,.landing .sketch,.landing .pick-ring { overflow: visible; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round }
 .landing .molecule { fill: currentColor; stroke: none }
 
 /* Sign-up call to action */
 .landing .start { max-width: 470px }
 .landing .button { display: inline-flex; align-items: center; justify-content: center; width: fit-content; height: 64px; padding: 0 32px; border: 0; border-radius: 32px; background: var(--sun); color: var(--navy); font-weight: 650; white-space: nowrap; text-align: center; transition: background .2s }
 .landing .button:hover { background: #ffc871 }
+.landing .button.ghost { background: none; color: inherit; box-shadow: inset 0 0 0 2px currentColor }
+.landing .button.ghost:hover { background: #ffffff40 }
+.landing .start .actions { display: flex; flex-wrap: wrap; gap: 12px }
+.landing .night .start .actions { justify-content: center }
 /* On short laptop screens the peaks rise behind this line, so a halo of the dawn sky keeps it readable. */
 .landing .start p { margin-top: 12px; font-size: 16px; font-weight: 500; text-shadow: 0 0 3px #fff0d6, 0 0 8px #fff0d6, 0 0 14px #fff0d6 }
 .landing .night .start p { text-shadow: none }
@@ -120,13 +124,17 @@
 
 /* The app */
 .landing .tour { padding-block: var(--section); background: var(--mist) }
-.landing .tour ol { display: grid; grid-template-columns: repeat(4,1fr); gap: 32px; margin-top: clamp(32px,4vw,56px) }
-.landing .tour li button { position: relative; display: block; width: 100%; height: 100%; padding: 0 0 22px; border: 0; background: none; text-align: left }
+.landing .tour ol { display: grid; grid-template-columns: repeat(3,1fr); gap: 40px 32px; margin-top: clamp(32px,4vw,56px) }
+.landing .tour li { padding-top: 16px; border-top: 3px solid var(--m-blue) }
 .landing .tour li strong { display: block; margin-bottom: 6px; font-size: 21px; font-weight: 650; line-height: 1.25 }
 .landing .tour li span { color: var(--ink-2); font-size: 17px; line-height: 1.42; display: block }
-.landing .tour li button:hover strong { color: var(--m-blue) }
-.landing .tour li svg { position: absolute; inset: auto 0 0; width: 100%; height: 10px; color: var(--m-blue); stroke-width: 3.5 }
-.landing .tour li path { vector-effect: non-scaling-stroke }
+
+/* Demos: offline simulations that open on the live board without an account */
+.landing .demos { padding-block: var(--section) }
+.landing .demos .wrap > p { max-width: 36em; margin-top: 20px; font-size: 20px; color: var(--ink-2) }
+.landing .demos ul { display: grid; grid-template-columns: repeat(auto-fill,minmax(240px,1fr)); gap: 16px; margin-top: clamp(32px,4vw,48px) }
+.landing .demos a { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 22px 26px; border-radius: 24px; background: white; box-shadow: inset 0 0 0 1px var(--line); font-size: 20px; font-weight: 600; transition: box-shadow .2s, color .2s }
+.landing .demos a:hover { color: var(--m-blue); box-shadow: inset 0 0 0 2px var(--m-blue) }
 
 /* Night: the same mountains after dark, with a question for every star */
 .landing .night { position: relative; isolation: isolate; display: flex; flex-direction: column; min-height: max(100svh,860px); overflow: clip; background: linear-gradient(#06142f,#12306b 62%,#2c57a6); color: var(--chalk) }
@@ -178,22 +186,16 @@
   .landing .stars .sm.up { translate: -50% -100% }
 }
 @media(max-width: 640px) {
-  .landing .start > .button { width: 100% }
-  /* The footer repeats this link, and the header has room for one beside the brand. */
-  .landing > header nav a[href="#how-it-works"] { display: none }
+  .landing .start .button { flex: 1 1 100% }
+  /* The footer repeats the section links, and the header has room for one link beside the brand. */
+  .landing > header nav a[href^="#"] { display: none }
   .landing .answers { grid-template-columns: 1fr; gap: 12px }
   .landing .answers button { flex-direction: row; gap: 20px; padding: 20px 24px; font-size: 18px; text-align: left; border-radius: 32px }
   .landing .sketch { flex: none; width: 112px; stroke-width: 4 }
   .landing .answers .molecule { r: 5px }
   .landing .pick-ring { stroke-width: 3 }
   .landing .pick-ring rect { rx: 32px }
-  /* Steps become a list, and only the current one explains itself. */
-  .landing .tour ol { grid-template-columns: 1fr; gap: 4px; margin-bottom: 28px }
-  .landing .tour li button { padding: 10px 0 }
-  .landing .tour li strong { margin: 0 }
-  .landing .tour li [aria-current] strong { color: var(--m-blue) }
-  /* The closed steps keep their text for screen readers, so each button's name never changes. */
-  .landing .tour li button:not([aria-current]) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+  .landing .tour ol { grid-template-columns: 1fr; gap: 28px }
   .landing .night { min-height: 860px }
   .landing .stars { height: 250px; font-size: 16px }
   .landing footer .wrap { flex-direction: column; align-items: start }
@@ -228,7 +230,6 @@
   .landing .lesson p { animation: lp-fade .4s }
 
   .landing .pick-ring rect { transition: stroke-dashoffset .6s cubic-bezier(.5,0,.2,1) }
-  .landing .tour li svg { animation: lp-wipe 2s linear both }
   .landing .in .stars svg { animation: lp-wipe 2.5s cubic-bezier(.4,0,.2,1) backwards }
 
   @keyframes lp-range { from { opacity: 0; transform: translateY(var(--from)) } }
