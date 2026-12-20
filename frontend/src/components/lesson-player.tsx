@@ -1380,6 +1380,7 @@ function Stage({
                   projectId={projectId}
                   topicId={topicId}
                   itemKey={String(cursor.index)}
+                  rate={state.rate}
                   mode={liveMode}
                   next={liveNext}
                   overlay={onboardCard && <div className="live-lesson-overlay">{onboardCard}</div>}

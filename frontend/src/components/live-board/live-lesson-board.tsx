@@ -33,6 +33,7 @@ export function LiveLessonBoard({
   projectId,
   topicId,
   itemKey,
+  rate,
   mode,
   overlay,
   notes,
@@ -43,6 +44,7 @@ export function LiveLessonBoard({
   topicId: string;
   /** Changes when the cursor moves to a new timeline item. */
   itemKey: string;
+  rate: number;
   mode: "segment" | "checkpoint" | "reteach";
   /** Check card etc., floated over the whiteboard. The board stays usable underneath for working it out. */
   overlay?: ReactNode;
@@ -65,6 +67,12 @@ export function LiveLessonBoard({
   const [board, setBoard] = useState<Board | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [started, setStarted] = useState(false);
+  // The item whose teaching turn finished last; an answer to the learner clears it.
+  const [taughtItem, setTaughtItem] = useState<string | null>(null);
+  const itemRef = useRef(itemKey);
+  useEffect(() => {
+    itemRef.current = itemKey;
+  }, [itemKey]);
   const [loadError, setLoadError] = useState("");
   const [tutorNotes, setTutorNotes] = useState<string[]>([]);
   const [panelOpen, setPanelOpen] = useState(false);
@@ -75,6 +83,10 @@ export function LiveLessonBoard({
   useEffect(() => {
     onTurnDoneRef.current = onTurnDone;
   }, [onTurnDone]);
+
+  useEffect(() => {
+    session.current?.setRate(rate);
+  }, [board, rate]);
 
   // Saved state: the lesson revision and board version from the server, plus the restored message count.
   const revRef = useRef("");
@@ -157,7 +169,8 @@ export function LiveLessonBoard({
             message,
             board,
           }),
-          onDrained: () => {
+          onDrained: (action) => {
+            setTaughtItem(action === "start" ? itemRef.current : null);
             void saveBoard();
             onTurnDoneRef.current?.();
           },
@@ -310,7 +323,7 @@ export function LiveLessonBoard({
             tutorCaption={view.caption}
             tutorAudio={view.audio}
             onInterrupt={() => session.current?.interrupt()}
-            next={started ? next : undefined}
+            next={started && next ? { ...next, auto: taughtItem === itemKey && mode === "segment" } : undefined}
           />
         </LiveCanvas>
 

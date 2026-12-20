@@ -1,3 +1,4 @@
+import { speechTempo } from "./speech-tempo.ts";
 import { getAudioContext, trackNodeLevel } from "./speech.ts";
 import type { TokenGetter } from "./tts";
 
@@ -9,7 +10,7 @@ const LEAD_SECONDS = 0.16;
 const SUSPENDED_TICKS = 20;
 
 export type AudioProgress = { readonly duration: number; readonly currentTime: number };
-export type VoicePlayback = AudioProgress & { stop(): void };
+export type VoicePlayback = AudioProgress & { setRate(rate: number): void; stop(): void };
 
 export type SpeechHandlers = {
   onStart(): void;
@@ -38,13 +39,16 @@ export function streamSpeech(
 ): VoicePlayback {
   const controller = new AbortController();
   const context = getAudioContext();
-  const sources = new Set<AudioBufferSourceNode>();
+  const chunks = new Map<AudioBufferSourceNode, { at: number; end: number; mediaStart: number }>();
+  let original = new Float32Array();
   let stopped = false;
   let started = false;
   let finished = false;
   let streamEnded = false;
-  let duration = 0;
-  let firstStart = 0;
+  let rate = 1;
+  let stretch = speechTempo(rate, SAMPLE_RATE);
+  let inputFrames = 0;
+  let rendered = 0;
   let nextTime = 0;
   let carry: Uint8Array | null = null;
   let master: GainNode | null = null;
@@ -71,9 +75,8 @@ export function streamSpeech(
     }, 250);
   };
 
-  const releaseAudio = () => {
-    stopWatchdog();
-    for (const source of sources) {
+  const clearQueue = () => {
+    for (const source of chunks.keys()) {
       source.onended = null;
       try {
         source.stop();
@@ -82,7 +85,13 @@ export function streamSpeech(
         source.disconnect();
       } catch {}
     }
-    sources.clear();
+    chunks.clear();
+  };
+
+  const releaseAudio = () => {
+    stopWatchdog();
+    clearQueue();
+    original = new Float32Array();
     untrack?.();
     untrack = null;
     try {
@@ -111,35 +120,61 @@ export function streamSpeech(
     handlers.onError(message);
   };
 
-  const schedule = (samples: Float32Array<ArrayBuffer>) => {
-    if (stopped || finished || !context || samples.length === 0) return;
+  const currentTime = () => {
+    if (!context) return 0;
+    const now = context.currentTime;
+    for (const { at, end, mediaStart } of chunks.values()) {
+      if (now < end) return mediaStart + Math.max(0, now - at) * rate;
+    }
+    return Math.min(rendered, inputFrames / SAMPLE_RATE);
+  };
+
+  const schedule = (samples: Float32Array<ArrayBuffer>, resumeAt?: number) => {
+    if (stopped || finished || !context || !samples.length) return;
     const buffer = context.createBuffer(1, samples.length, SAMPLE_RATE);
     buffer.copyToChannel(samples, 0);
-    const source = context.createBufferSource();
-    source.buffer = buffer;
     if (!master) {
       master = context.createGain();
       untrack = trackNodeLevel(context, master);
     }
-    source.connect(master);
     armWatchdog();
-    const at = Math.max(context.currentTime + LEAD_SECONDS, nextTime);
-    if (!started) {
-      started = true;
-      firstStart = at;
-      handlers.onStart();
-    }
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(master);
+    const now = context.currentTime;
+    const at = resumeAt ?? (nextTime > 0 && nextTime >= now ? nextTime : now + LEAD_SECONDS);
     nextTime = at + buffer.duration;
-    duration += buffer.duration;
-    sources.add(source);
+    chunks.set(source, { at, end: nextTime, mediaStart: rendered });
+    rendered += buffer.duration * rate;
     source.onended = () => {
-      sources.delete(source);
-      try {
-        source.disconnect();
-      } catch {}
-      if (streamEnded && sources.size === 0) end();
+      chunks.delete(source);
+      source.disconnect();
+      if (streamEnded && chunks.size === 0) end();
     };
     source.start(at);
+    if (!started) {
+      started = true;
+      handlers.onStart();
+    }
+  };
+
+  const setRate = (nextRate: number) => {
+    if (!context || stopped || finished || nextRate === rate) return;
+    const now = context.currentTime;
+    const offset = Math.round(currentTime() * SAMPLE_RATE);
+    const pending = Array.from(chunks.values()).find(({ end }) => end > now);
+    clearQueue();
+    rate = nextRate;
+    stretch = speechTempo(rate, SAMPLE_RATE);
+    rendered = offset / SAMPLE_RATE;
+    nextTime = 0;
+    if (offset >= inputFrames) {
+      if (streamEnded) end();
+      return;
+    }
+
+    // Rebuild only unplayed speech from the original PCM to avoid stretching it twice.
+    schedule(stretch(original.subarray(offset, inputFrames), streamEnded), pending && Math.max(now, pending.at));
   };
 
   const run = async () => {
@@ -186,11 +221,19 @@ export function streamSpeech(
           if (done) break;
           const next = pcm16ToFloat32(value, carry);
           carry = next.carry;
-          schedule(next.samples);
+          if (inputFrames + next.samples.length > original.length) {
+            const grown = new Float32Array(Math.max(original.length * 2, inputFrames + next.samples.length));
+            grown.set(original);
+            original = grown;
+          }
+          original.set(next.samples, inputFrames);
+          inputFrames += next.samples.length;
+          schedule(stretch(next.samples, false));
         }
+        schedule(stretch(new Float32Array(), true));
         if (!started) throw new Error("No audio");
         streamEnded = true;
-        if (sources.size === 0) end();
+        if (chunks.size === 0) end();
         return;
       } catch (error) {
         if (stopped || finished || controller.signal.aborted) return;
@@ -198,6 +241,10 @@ export function streamSpeech(
           end();
           return;
         }
+        original = new Float32Array();
+        inputFrames = 0;
+        carry = null;
+        stretch = speechTempo(rate, SAMPLE_RATE);
         if (attempt < ATTEMPTS - 1) {
           await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
           continue;
@@ -211,12 +258,12 @@ export function streamSpeech(
 
   return {
     get duration() {
-      return duration;
+      return inputFrames / SAMPLE_RATE;
     },
     get currentTime() {
-      if (!started || !context) return 0;
-      return Math.max(0, Math.min(duration, context.currentTime - firstStart));
+      return currentTime();
     },
+    setRate,
     stop() {
       if (stopped) return;
       stopped = true;

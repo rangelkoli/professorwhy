@@ -12,7 +12,7 @@ import {
 } from "@/lib/live";
 import { getAudioContext } from "@/lib/speech";
 import type { TokenGetter } from "@/lib/tts";
-import { streamSpeech, type AudioProgress } from "@/lib/voice-player";
+import { streamSpeech, type AudioProgress, type VoicePlayback } from "@/lib/voice-player";
 
 import type { Board } from "./board";
 import { describeBoard, executeTool } from "./tools";
@@ -37,7 +37,7 @@ export type LiveSessionOptions = {
   /** Conversation to start with. */
   history?: ChatMessage[];
   /** Called after a turn has streamed and finished playing. */
-  onDrained?: () => void;
+  onDrained?: (action: LiveTurnAction) => void;
   /** Called when the turn endpoint answers 409 (stale lesson revision). */
   onConflict?: () => void;
   /** Intercepts a tool call before it runs on the board; true means handled, so the board skips it. */
@@ -63,7 +63,7 @@ type Turn = {
   player: ReturnType<typeof beatPlayer>;
   done: boolean;
   /** The sentence being spoken, so muting can cut it to a caption. */
-  speech: { playback: { stop(): void }; done: (spoken: boolean) => void } | null;
+  speech: { playback: VoicePlayback; done: (spoken: boolean) => void } | null;
 };
 
 type Recording = {
@@ -114,6 +114,7 @@ export class LiveSession {
     followups: [],
   };
   private history: ChatMessage[] = [];
+  private rate = 1;
   private generation = 0;
   private turn: Turn | null = null;
   private capture: Capture | null = null;
@@ -135,6 +136,11 @@ export class LiveSession {
   /** Replaces the conversation, e.g. after restoring it from the server. */
   restore(messages: ChatMessage[]) {
     this.history = [...messages];
+  }
+
+  setRate(rate: number) {
+    this.rate = rate;
+    this.turn?.speech?.playback.setRate(rate);
   }
 
   private set(patch: Partial<LiveView>) {
@@ -420,6 +426,7 @@ export class LiveSession {
               finish(false);
             },
           });
+          playback.setRate(this.rate);
           turn.speech = { playback, done: finish };
           return playback;
         },
@@ -427,7 +434,7 @@ export class LiveSession {
           if (turn !== this.turn) return;
           this.turn = null;
           this.dispatch("drained");
-          this.options.onDrained?.();
+          this.options.onDrained?.(action);
         },
       }),
     };

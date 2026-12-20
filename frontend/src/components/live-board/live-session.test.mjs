@@ -86,7 +86,7 @@ function setup(t, options = {}) {
     else clearInterval(timer);
   });
   replace("fakeLiveSpeech", (_sentence, _getToken, handlers) => {
-    const playback = { stopped: false, stop() { this.stopped = true; } };
+    const playback = { rate: 1, setRate(rate) { this.rate = rate; }, stopped: false, stop() { this.stopped = true; } };
     audio.push({ handlers, playback });
     queueMicrotask(handlers.onStart);
     return playback;
@@ -324,4 +324,20 @@ test("speech onset cancels pending followups even after playback has drained", a
   await setImmediate();
   assert.deepEqual(h.view.followups, []);
   h.session.stop();
+});
+
+test("lesson speed follows the current sentence and the next without restarting the turn", async (t) => {
+  const h = setup(t);
+  t.after(() => h.session.stop());
+  h.session.setRate(0.75);
+  h.session.drive("start");
+  await setImmediate();
+  assert.equal(h.audio[0].playback.rate, 0.75);
+  h.session.setRate(1.5);
+  assert.equal(h.audio[0].playback.rate, 1.5);
+  assert.equal(h.audio[0].playback.stopped, false);
+  h.audio[0].handlers.onEnd();
+  await setImmediate();
+  assert.equal(h.audio[1].playback.rate, 1.5);
+  assert.equal(h.turns.length, 1);
 });

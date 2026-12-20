@@ -156,8 +156,8 @@ export function ChatComposer({
   muted?: boolean;
   /** Shows a mute-voice toggle while the tutor answers. */
   onToggleMute?: () => void;
-  /** Step forward (Continue): takes the Talk and send slot while the input is empty and nobody is talking. */
-  next?: { label: string; onClick: () => void; disabled?: boolean };
+  /** Step forward (Continue): takes the Talk and send slot while the input is empty and nobody is talking. `auto` presses it after a short countdown. */
+  next?: { label: string; onClick: () => void; disabled?: boolean; auto?: boolean };
 }) {
   const [input, setInput] = useState("");
   const [appliedDraftSeq, setAppliedDraftSeq] = useState<number | null>(null);
@@ -549,6 +549,7 @@ export function ChatComposer({
                 disabled={next.disabled}
                 className="voice-primary is-pill voice-enter"
               >
+                {next.auto && !next.disabled && <AutoPress onPress={next.onClick} />}
                 <span>{next.label}</span>
                 <ArrowRight className="size-4" aria-hidden="true" />
               </button>
@@ -582,6 +583,26 @@ export function ChatComposer({
           </div>
         </div>
       </form>
+    </>
+  );
+}
+
+const AUTO_PRESS_MS = 3000;
+
+/** Presses the step forward once its countdown fill runs out; unmounting (typing, talking) cancels it. */
+function AutoPress({ onPress }: { onPress: () => void }) {
+  const press = useRef(onPress);
+  useEffect(() => {
+    press.current = onPress;
+  }, [onPress]);
+  useEffect(() => {
+    const timer = setTimeout(() => press.current(), AUTO_PRESS_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <>
+      <span aria-hidden="true" className="voice-autopress" style={{ animationDuration: `${AUTO_PRESS_MS}ms` }} />
+      <span className="sr-only">Continuing automatically in {AUTO_PRESS_MS / 1000} seconds.</span>
     </>
   );
 }

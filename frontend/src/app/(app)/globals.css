@@ -1060,6 +1060,24 @@
     font-weight: 500;
     white-space: nowrap;
   }
+  .voice-primary:has(.voice-autopress) {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+  }
+  .voice-autopress {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--vc-accent-hi);
+    transform-origin: left;
+    animation: vc-autopress linear both;
+  }
+  @keyframes vc-autopress {
+    from {
+      transform: scaleX(0);
+    }
+  }
   .voice-primary .vc-sq {
     width: 9px;
     height: 9px;
