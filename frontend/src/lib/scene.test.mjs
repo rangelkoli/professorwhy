@@ -9,6 +9,7 @@ import {
   motionEnd,
   motionStart,
   motionsOf,
+  promptScene,
   revealTime,
   STEP_SECONDS,
   stepRanks,
@@ -461,6 +462,26 @@ test("hasBeats tells a board script from a layout scene", () => {
   assert.equal(hasBeats({ beats: [{ say: "Hi.", write: [{ op: "clear" }] }] }), true);
   assert.equal(hasBeats({ root: { t: "row", kids: [] } }), false);
   assert.equal(hasBeats({ root: { t: "row", kids: [] }, beats: null }), false);
+});
+
+test("promptScene writes the title then the label in two beats", () => {
+  const scene = promptScene("Fractions", "From memory");
+
+  assert.equal(scene.title, "Fractions");
+  assert.equal(hasBeats(scene), true);
+  assert.deepEqual(
+    scene.beats.map((beat) => beat.say),
+    ["Fractions", "From memory"],
+  );
+  assert.deepEqual(
+    scene.beats.map((beat) => beat.write.map((action) => [action.op, action.text])),
+    [
+      [["text", "Fractions"]],
+      [["text", "From memory"]],
+    ],
+  );
+  assert.equal(scene.beats[1].write[0].small, true);
+  assert.ok(scene.beats[0].write[0].at[0] > 0);
 });
 
 test("layout carries an edge's motion into the placed edge", () => {

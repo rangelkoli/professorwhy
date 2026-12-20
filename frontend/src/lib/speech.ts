@@ -191,6 +191,10 @@ const NO_SPEECH_MS = 8000;
 const MAX_TURN_MS = 30000;
 const SPEECH_RMS = 0.02;
 const VOICED_MS = 300;
+const ONSET_MS = 160;
+const PLAYBACK_ONSET_MS = 280;
+const PLAYBACK_SPEECH_RMS = 0.055;
+const PLAYBACK_TAIL_MS = 200;
 const RECORDER_MIMES = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
 
 function recorderMime(): string | undefined {
@@ -204,129 +208,175 @@ export type ListenHandle = {
   finish: () => void;
 };
 
-/** Records one spoken turn from the microphone, stopping after a pause, and hands back the audio blob. */
+type VoiceOnset = {
+  onVoiceStart: () => void;
+  isPlaybackActive?: () => boolean;
+};
+
+type Recording = { recorder: MediaRecorder; chunks: Blob[] };
+
+/** With onset detection, the microphone stays armed until it captures one sustained turn. */
 export function listen(
   onAudio: (audio: Blob) => void,
   onEnd: () => void,
   onError: (message: string) => void,
+  onset?: VoiceOnset,
 ): ListenHandle {
   if (!listenAvailable()) {
     onError("Voice input is not supported in this browser");
     return { stop: () => {}, finish: () => {} };
   }
-  let stopped = false;
-  let finished = false;
+  let phase: "open" | "finishing" | "closed" = "open";
   let stream: MediaStream | null = null;
   let source: MediaStreamAudioSourceNode | null = null;
-  let recorder: MediaRecorder | null = null;
+  let recording: Recording | null = null;
   let timer: number | null = null;
-  const chunks: Blob[] = [];
+  let speechAt: number | null = null;
 
-  const cleanup = () => {
-    emitLevel(0);
+  const stopMeter = () => {
     if (timer !== null) window.clearInterval(timer);
     timer = null;
+  };
+
+  const discardRecording = () => {
+    const rec = recording?.recorder;
+    recording = null;
+    if (!rec) return;
+    rec.ondataavailable = rec.onstop = rec.onerror = null;
+    if (rec.state !== "inactive") rec.stop();
+  };
+
+  const close = () => {
+    if (phase === "closed") return;
+    phase = "closed";
+    stopMeter();
+    discardRecording();
     try {
       source?.disconnect();
     } catch {}
     source = null;
     stream?.getTracks().forEach((track) => track.stop());
     stream = null;
+    if (!onset?.isPlaybackActive?.()) emitLevel(0);
+  };
+
+  const fail = (message: string) => {
+    if (phase === "closed") return;
+    close();
+    onError(message);
   };
 
   const finish = (withAudio: boolean) => {
-    if (finished) return;
-    finished = true;
-    if (timer !== null) window.clearInterval(timer);
-    timer = null;
-    const rec = recorder;
-    if (!rec || rec.state === "inactive") {
-      cleanup();
+    if (phase !== "open") return;
+    const capture = recording;
+    if (!withAudio || !capture || capture.recorder.state === "inactive") {
+      close();
       onEnd();
       return;
     }
+    phase = "finishing";
+    stopMeter();
+    const { recorder: rec, chunks } = capture;
     rec.onstop = () => {
-      cleanup();
-      if (stopped) return;
-      const mime = rec.mimeType || "audio/webm";
-      const blob = withAudio && chunks.length > 0 ? new Blob(chunks, { type: mime }) : null;
-      if (blob) onAudio(blob);
+      if (phase !== "finishing") return;
+      close();
+      if (chunks.length > 0) onAudio(new Blob(chunks, { type: rec.mimeType || "audio/webm" }));
       onEnd();
     };
     rec.stop();
   };
 
+  const startRecording = (media: MediaStream) => {
+    const mime = recorderMime();
+    const rec = new MediaRecorder(media, mime ? { mimeType: mime } : undefined);
+    const chunks: Blob[] = [];
+    recording = { recorder: rec, chunks };
+    rec.ondataavailable = (event) => {
+      if (event.data.size > 0) chunks.push(event.data);
+    };
+    rec.onerror = () => fail("Could not record the microphone");
+    rec.onstop = () => fail("The microphone stopped recording");
+    rec.start(250);
+  };
+
   navigator.mediaDevices
-    .getUserMedia({ audio: true })
+    .getUserMedia({ audio: onset ? { echoCancellation: true, noiseSuppression: true } : true })
     .then((media) => {
-      if (stopped) {
+      if (phase !== "open") {
         media.getTracks().forEach((track) => track.stop());
         return;
       }
       stream = media;
       const audioContext = getAudioContext();
       if (!audioContext) {
-        finished = true;
-        cleanup();
-        onError("Audio is not supported in this browser");
+        fail("Audio is not supported in this browser");
         return;
       }
-      void audioContext.resume().catch(() => {});
       const analyser = audioContext.createAnalyser();
-      analyser.fftSize = 1024;
+      analyser.fftSize = onset ? 2048 : 1024;
       source = audioContext.createMediaStreamSource(media);
       source.connect(analyser);
       const samples = new Float32Array(analyser.fftSize);
-      const mime = recorderMime();
-      const rec = new MediaRecorder(media, mime ? { mimeType: mime } : undefined);
-      recorder = rec;
-      rec.ondataavailable = (event) => {
-        if (event.data.size > 0) chunks.push(event.data);
-      };
-      rec.start(250);
+      if (!onset) startRecording(media);
       const startedAt = performance.now();
-      let speechAt: number | null = null;
+      const interval = onset ? 40 : 100;
       let lastVoiceAt = startedAt;
       let voicedMs = 0;
+      let playbackUntil = -Infinity;
       timer = window.setInterval(() => {
-        if (finished || stopped) return;
+        if (phase !== "open") return;
         analyser.getFloatTimeDomainData(samples);
         let sum = 0;
         for (const sample of samples) sum += sample * sample;
         const rms = Math.sqrt(sum / samples.length);
-        emitLevel(rmsToLevel(rms));
         const now = performance.now();
-        if (rms > SPEECH_RMS) {
-          voicedMs += 100;
-          if (voicedMs >= VOICED_MS) {
+        const playing = onset?.isPlaybackActive?.() ?? false;
+        if (playing) playbackUntil = now + PLAYBACK_TAIL_MS;
+        else emitLevel(rmsToLevel(rms));
+
+        const guardingEcho = now <= playbackUntil;
+        const voiced = rms > (guardingEcho ? PLAYBACK_SPEECH_RMS : SPEECH_RMS);
+        if (onset && speechAt === null) {
+          if (!voiced) {
+            voicedMs = 0;
+            discardRecording();
+            return;
+          }
+          // Start on the candidate, not confirmation, so stopping the tutor does not clip the turn.
+          if (!recording) {
+            try {
+              startRecording(media);
+            } catch {
+              fail("Could not record the microphone");
+              return;
+            }
+          }
+          voicedMs += interval;
+          if (voicedMs < (guardingEcho ? PLAYBACK_ONSET_MS : ONSET_MS)) return;
+          speechAt = lastVoiceAt = now;
+          onset.onVoiceStart();
+          return;
+        }
+        if (voiced) {
+          voicedMs += interval;
+          if (voicedMs >= VOICED_MS || speechAt !== null) {
             speechAt ??= now;
             lastVoiceAt = now;
           }
         }
         if (speechAt !== null && now - lastVoiceAt > SILENCE_MS) finish(true);
-        else if (speechAt === null && now - startedAt > NO_SPEECH_MS) finish(false);
-        else if (now - startedAt > MAX_TURN_MS) finish(speechAt !== null);
-      }, 100);
+        else if (!onset && speechAt === null && now - startedAt > NO_SPEECH_MS) finish(false);
+        else if (now - (onset ? speechAt ?? now : startedAt) > MAX_TURN_MS) finish(speechAt !== null);
+      }, interval);
     })
     .catch((error: unknown) => {
-      if (finished || stopped) return;
-      finished = true;
-      cleanup();
       const name = (error as { name?: string } | null)?.name;
-      onError(name === "NotAllowedError" ? "Microphone access was denied" : "Could not start the microphone");
+      fail(name === "NotAllowedError" ? "Microphone access was denied" : "Could not start the microphone");
     });
 
   return {
-    stop: () => {
-      if (stopped) return;
-      stopped = true;
-      finished = true;
-      cleanup();
-    },
-    finish: () => {
-      if (stopped || finished) return;
-      finish(true);
-    },
+    stop: close,
+    finish: () => finish(!onset || speechAt !== null),
   };
 }
 
@@ -338,7 +388,7 @@ export type SpeakHandle = {
 
 /** Speaks `text`; `onEnd` fires once when it finishes. Errors leave `onEnd` unfired on purpose:
  * a blocked voice hands playback to the caller's timer instead of cutting the beat short. */
-export function speak(text: string, onEnd: () => void): SpeakHandle {
+export function speak(text: string, onEnd: () => void, rate = 1, onError?: () => void): SpeakHandle {
   if (!speechAvailable()) {
     return { settled: () => false, stop: () => {} };
   }
@@ -347,6 +397,7 @@ export function speak(text: string, onEnd: () => void): SpeakHandle {
   current = null;
   synth.cancel();
   const utter = new SpeechSynthesisUtterance(text);
+  utter.rate = rate;
   let settled = false;
   const release = () => {
     detach(utter);
@@ -361,6 +412,7 @@ export function speak(text: string, onEnd: () => void): SpeakHandle {
   utter.onerror = () => {
     settled = true;
     release();
+    onError?.();
   };
   current = utter;
   synth.speak(utter);

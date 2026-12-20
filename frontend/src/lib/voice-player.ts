@@ -94,6 +94,7 @@ export function streamSpeech(
   const end = () => {
     if (finished || stopped) return;
     finished = true;
+    controller.abort();
     releaseAudio();
     handlers.onEnd();
   };
@@ -105,12 +106,13 @@ export function streamSpeech(
       return;
     }
     finished = true;
+    controller.abort();
     releaseAudio();
     handlers.onError(message);
   };
 
   const schedule = (samples: Float32Array<ArrayBuffer>) => {
-    if (stopped || !context || samples.length === 0) return;
+    if (stopped || finished || !context || samples.length === 0) return;
     const buffer = context.createBuffer(1, samples.length, SAMPLE_RATE);
     buffer.copyToChannel(samples, 0);
     const source = context.createBufferSource();
@@ -142,7 +144,7 @@ export function streamSpeech(
 
   const run = async () => {
     await Promise.resolve();
-    if (stopped) return;
+    if (stopped || finished) return;
     if (!context) {
       fail("Audio is not supported");
       return;
@@ -155,17 +157,17 @@ export function streamSpeech(
           new Promise((_, reject) => setTimeout(() => reject(new Error("Audio is blocked")), 1000)),
         ]);
       } catch {}
-      if (stopped) return;
+      if (stopped || finished) return;
       if (!isRunning()) {
         fail("Audio is blocked");
         return;
       }
     }
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-      if (stopped) return;
+      if (stopped || finished) return;
       try {
         const token = await getToken(attempt > 0);
-        if (stopped) return;
+        if (stopped || finished) return;
         if (!token) throw new Error("Sign in to hear the tutor");
         const res = await fetch(`${API_URL}/api/tts/stream`, {
           method: "POST",
@@ -177,7 +179,7 @@ export function streamSpeech(
         const reader = res.body.getReader();
         for (;;) {
           const { done, value } = await reader.read();
-          if (stopped) {
+          if (stopped || finished) {
             void reader.cancel().catch(() => {});
             return;
           }
@@ -191,7 +193,7 @@ export function streamSpeech(
         if (sources.size === 0) end();
         return;
       } catch (error) {
-        if (stopped || controller.signal.aborted) return;
+        if (stopped || finished || controller.signal.aborted) return;
         if (started) {
           end();
           return;

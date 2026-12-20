@@ -34,7 +34,9 @@ import {
 
 import { BoardPlayer } from "@/components/board";
 import { DueLabel } from "@/components/due-label";
+import LessonMarkdown from "@/components/lesson-markdown";
 import MathText from "@/components/math-text";
+import { ProjectIllustration } from "@/components/project-illustration";
 import { preloadNoteEditor } from "@/components/project-notes";
 import { ProjectNotesDrawer } from "@/components/project-notes-drawer";
 import { SceneView } from "@/components/scene";
@@ -161,6 +163,7 @@ type Stage = {
   onExplain?: (ask: Ask) => void;
   asks: Ask[];
   section: number;
+  artwork?: { projectId: string; topicId: string };
   picked: Record<number, Answer>;
   onPick: (question: number, option: number) => void;
   onCommit: (question: number, choice: number, confidence: Confidence) => void;
@@ -248,7 +251,7 @@ const TICK = "M 3.5 13 C 6 14.5, 8 17, 9.5 20 C 12 13.5, 16 7.5, 21 3.5";
 const CROSS = "M 4.5 4 C 9 9, 15 15, 20 20.5 M 19.5 4 C 14 9.5, 9.5 15, 4 20";
 const ARROW = "M 2 8 C 8 7, 14 9, 20 8 M 14.5 3 C 16.5 5, 18.5 6.5, 20 8 C 18.5 9.5, 16.5 11, 14.5 13";
 
-function Check({
+export function Check({
   questions,
   index,
   next,
@@ -257,7 +260,7 @@ function Check({
   index: number;
   next: string[];
 }) {
-  const { onAsk, section, picked, onPick, onCommit } = useContext(StageContext);
+  const { onAsk, section, artwork, picked, onPick, onCommit } = useContext(StageContext);
   const q = index;
   const question = questions[q];
   const choice = picked[q]?.choice;
@@ -336,23 +339,28 @@ function Check({
           )}
           <div aria-live="polite">
             {answered && (
-              <Selectable
-                id={`check-${section}-${q}`}
-                part={question.explanation}
-                context={question.question}
-              >
-                <p className={`board-note board-verdict ${correct ? "is-right" : "is-wrong"}`}>
-                  {!correct && confidence === "certain" && (
-                    <>
-                      <strong>You were sure, so this one&rsquo;s worth a second look.</strong>{" "}
-                    </>
-                  )}
-                  <strong className={correct ? "marker-green" : "marker-red"}>
-                    {correct ? "Right." : "Not quite."}
-                  </strong>{" "}
-                  <MathText>{question.explanation}</MathText>
-                </p>
-              </Selectable>
+              <>
+                <Selectable
+                  id={`check-${section}-${q}`}
+                  part={question.explanation}
+                  context={question.question}
+                >
+                  <p className={`board-note board-verdict ${correct ? "is-right" : "is-wrong"}`}>
+                    {!correct && confidence === "certain" && (
+                      <>
+                        <strong>You were sure, so this one&rsquo;s worth a second look.</strong>{" "}
+                      </>
+                    )}
+                    <strong className={correct ? "marker-green" : "marker-red"}>
+                      {correct ? "Right." : "Not quite."}
+                    </strong>{" "}
+                    <MathText>{question.explanation}</MathText>
+                  </p>
+                </Selectable>
+                {artwork && (
+                  <ProjectIllustration {...artwork} className="mt-3 size-24 object-contain" />
+                )}
+              </>
             )}
           </div>
         </>
@@ -386,7 +394,7 @@ const TEACHBACK_STATUS: Record<TeachBackIdea["status"], string> = {
   contradicted: "Contradicted",
 };
 
-function TeachBackFeedback({ result }: { result: TeachBackResult }) {
+export function TeachBackFeedback({ result }: { result: TeachBackResult }) {
   return (
     <div role="status" aria-live="polite" className="mt-3">
       <p className="board-note">
@@ -405,7 +413,7 @@ function TeachBackFeedback({ result }: { result: TeachBackResult }) {
               {TEACHBACK_STATUS[item.status]}
             </span>
             <span className="text-pretty">
-              <MathText>{item.idea}</MathText>
+              <LessonMarkdown inline>{item.idea}</LessonMarkdown>
             </span>
           </li>
         ))}
@@ -413,14 +421,14 @@ function TeachBackFeedback({ result }: { result: TeachBackResult }) {
       {result.followUp && (
         <p className="board-note mt-2">
           <strong className="marker-blue">One thing to think about:</strong>{" "}
-          <MathText>{result.followUp}</MathText>
+          <LessonMarkdown inline>{result.followUp}</LessonMarkdown>
         </p>
       )}
     </div>
   );
 }
 
-function PartBody({ part, index, current }: { part: LessonPart; index: number; current: boolean }) {
+function PartBody({ part, index, current, intro }: { part: LessonPart; index: number; current: boolean; intro: ReactNode }) {
   const {
     section,
     teachBack,
@@ -442,6 +450,7 @@ function PartBody({ part, index, current }: { part: LessonPart; index: number; c
             <MathText>{part.prose}</MathText>
           </p>
         </Selectable>
+        {intro}
         {part.teachBack && (
           <div className="mt-5">
             <Selectable id={`${id}-teach`} part={part.teachBack} context={part.prose}>
@@ -495,7 +504,7 @@ function PartBody({ part, index, current }: { part: LessonPart; index: number; c
           {hasBeats(part.scene) ? (
             <BoardPlayer scene={part.scene} active={current} />
           ) : (
-            <SceneView scene={part.scene} active={current} className="block max-w-none" />
+            <SceneView scene={part.scene} active={current} className="block max-w-full" />
           )}
         </div>
       )}
@@ -544,6 +553,7 @@ type CardData = {
   kind: Card["kind"];
   index: number;
   current: boolean;
+  intro: boolean;
   title: string;
   objective?: string;
   misconception?: string;
@@ -578,9 +588,12 @@ const Measure = createContext<(id: string, height: number) => void>(() => {});
 
 const LessonCard = memo(function LessonCard({ id, data }: NodeProps<CardNode>) {
   const report = useContext(Measure);
-  const { asks } = useContext(StageContext);
+  const { asks, artwork } = useContext(StageContext);
   const ref = useRef<HTMLDivElement>(null);
   const { kind, index, current, title, objective, misconception, part, check, next } = data;
+  const intro = data.intro && current && artwork ? (
+    <ProjectIllustration {...artwork} className="mt-3 size-40 max-w-full object-contain" />
+  ) : null;
 
   // Report the real height, so the chain makes room as the card grows.
   const measure = useCallback(() => {
@@ -623,9 +636,10 @@ const LessonCard = memo(function LessonCard({ id, data }: NodeProps<CardNode>) {
                 <MathText>{misconception.replace(/[.!?]+$/, "")}</MathText>.
               </p>
             )}
+            {intro}
           </header>
         ) : kind === "part" ? (
-          <PartBody part={part!} index={index} current={current} />
+          <PartBody part={part!} index={index} current={current} intro={intro} />
         ) : kind === "check" ? (
           <Check questions={check!} index={index} next={suggestions({ next }, title)} />
         ) : (
@@ -745,6 +759,10 @@ function Board({
       kind: card.kind,
       index: card.kind === "header" ? 0 : card.index,
       current: index === position,
+      intro: card.kind === "header" || (
+        card.kind === "part" && card.index === 0 && !lesson.objective && !lesson.misconception &&
+        !lesson.parts[card.index]?.teachBack
+      ),
       title,
       objective: card.kind === "header" ? lesson.objective : undefined,
       misconception: card.kind === "header" ? lesson.misconception : undefined,
@@ -803,8 +821,14 @@ function Board({
     aimed.current = { position, writing };
     const duration = !opened.current ? 0 : moved || !writing ? MOVE_MS : 0;
     opened.current = true;
-    const frame = requestAnimationFrame(() => requestAnimationFrame(() => showRef.current(duration)));
-    return () => cancelAnimationFrame(frame);
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => showRef.current(duration));
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      if (inner) cancelAnimationFrame(inner);
+    };
   }, [aim, position, writing]);
 
   // Keep the current card centered when the board itself changes size (window, sidebar drag).
@@ -957,7 +981,7 @@ function LessonBar({
             last ? "min-w-32" : "min-w-11 min-[390px]:min-w-32"
           } sm:h-9 sm:px-4 ${
             completed
-              ? "border-emerald-600/30 bg-emerald-600/10 text-emerald-700 hover:bg-emerald-600/10"
+              ? "border-emerald-600/30 bg-emerald-600/10 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-600/10"
               : saving
                 ? "opacity-70"
                 : ""
@@ -1439,6 +1463,7 @@ export function LessonView({
       onExplain,
       asks: sectionAsks,
       section: sectionIndex,
+      artwork: { projectId, topicId },
       picked: sectionPicked,
       onPick: pick,
       onCommit: commit,
@@ -1456,6 +1481,8 @@ export function LessonView({
       onExplain,
       sectionAsks,
       sectionIndex,
+      projectId,
+      topicId,
       sectionPicked,
       pick,
       commit,
@@ -1492,7 +1519,7 @@ export function LessonView({
 
   if (needsExample) {
     return (
-      <div className="mx-auto w-full max-w-2xl overflow-y-auto px-4 py-10">
+      <div className="mx-auto w-full max-w-3xl overflow-y-auto px-4 py-10">
         <LessonPreparation
           key={JSON.stringify([projectId, topicId, sectionIndex])}
           projectId={projectId}
@@ -1515,7 +1542,8 @@ export function LessonView({
 
   return (
     <StageContext.Provider value={stage}>
-      <div ref={attachRoot} className="relative h-full min-h-0 w-full">
+      <div ref={attachRoot} className="relative flex h-full min-h-0 w-full">
+        <div className="relative flex min-w-0 flex-1 flex-col">
         {/* ponytail: text stays in the DOM so the lesson reads without the canvas */}
         <ol className="sr-only" aria-label="Lesson text">
           {sections.map((item, index) => (
@@ -1568,10 +1596,12 @@ export function LessonView({
           <NotebookPen aria-hidden="true" />
           Notes
         </Button>
+        </div>
         {notesOpen && (
           <ProjectNotesDrawer
             key={projectId}
             projectId={projectId}
+            topicId={topicId}
             title={title}
             onClose={() => setNotesOpen(false)}
           />

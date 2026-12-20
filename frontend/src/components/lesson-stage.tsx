@@ -5,38 +5,88 @@ import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { EpisodePlayer } from "@/components/lesson-player";
+import { LiveBoardIntro } from "@/components/live-board";
+import { ProjectIllustration } from "@/components/project-illustration";
 import { ReviewSession } from "@/components/review-session";
 import { TutorBoard } from "@/components/tutor-board";
-import { loadReviewQueue, type LessonTopic, type ReviewTopic } from "@/lib/lessons";
+import type { SheetProject } from "@/components/lesson-topics-sheet";
+import type { EpisodeResponse } from "@/lib/episode";
+import {
+  LessonHttpError,
+  loadEpisode,
+  loadReviewQueue,
+  type LessonTopic,
+  type ReviewTopic,
+} from "@/lib/lessons";
 
-/** The live tutor and the optional recall warm-up before it. */
+/** Which lesson surface to show: loading, the episode player, or the live tutor. */
+type View =
+  | { kind: "loading" }
+  | { kind: "tutor" }
+  | { kind: "player"; initial?: EpisodeResponse };
+
+/** The lesson surface, with an optional recall warm-up before it. */
 export function LessonStage({
   projectId,
   topicId,
   topic,
+  goal,
   reviewDue,
   prevHref,
   nextHref,
   prevTitle,
   nextTitle,
+  topicIndex,
+  topicTotal,
+  projectSummary,
+  projectList,
 }: {
   projectId: string;
   topicId: string;
   topic: LessonTopic;
-  /** Whether a topic other than this one is due, so the review queue is worth a fetch. */
-  reviewDue: boolean;
+  goal?: string;
+  /** How many topics are due, so the review queue is worth a fetch when above zero. */
+  reviewDue: number;
   prevHref?: string;
   nextHref?: string;
   prevTitle?: string;
   nextTitle?: string;
+  topicIndex?: number;
+  topicTotal?: number;
+  projectSummary?: SheetProject;
+  projectList?: SheetProject[];
 }) {
   const { getToken } = useAuth();
   // Latched at mount: a refresh mid-lesson must not swap the lesson for a warm-up.
-  const [checkReviews] = useState(reviewDue);
+  const [checkReviews] = useState(reviewDue > 0);
   const [warmup, setWarmup] = useState<ReviewTopic | "checking" | null>(
     checkReviews ? "checking" : null,
   );
   const [warmupDone, setWarmupDone] = useState(false);
+  const [view, setView] = useState<View>({ kind: "loading" });
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let next: View;
+      try {
+        const token = await getToken();
+        if (!token) throw new Error("Sign in to load this lesson");
+        next = { kind: "player", initial: await loadEpisode(token, projectId, topicId) };
+      } catch (error) {
+        // ponytail: anything but "no lesson yet" falls back to the live tutor, which has its own retry.
+        next =
+          error instanceof LessonHttpError && error.status === 404
+            ? { kind: "player" }
+            : { kind: "tutor" };
+      }
+      if (!cancelled) setView(next);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [getToken, projectId, topicId]);
 
   useEffect(() => {
     if (!checkReviews) return;
@@ -66,6 +116,15 @@ export function LessonStage({
       clearTimeout(timer);
     };
   }, [getToken, projectId, topicId, checkReviews]);
+
+  const nav = { projectId, topicId, topic, prevHref, nextHref, prevTitle, nextTitle };
+  if (view.kind === "loading") {
+    return (
+      <p role="status" className="px-4 pt-24 text-center text-xs text-muted-foreground">
+        Loading your lesson.
+      </p>
+    );
+  }
 
   if (!warmupDone && warmup === "checking") {
     return (
@@ -104,15 +163,32 @@ export function LessonStage({
     );
   }
 
+  if (view.kind === "tutor") {
+    return (
+      <LiveBoardIntro.Provider
+        value={
+          <ProjectIllustration
+            projectId={projectId}
+            topicId={topicId}
+            className="size-48 max-h-full max-w-[70%] object-contain"
+          />
+        }
+      >
+        <TutorBoard {...nav} />
+      </LiveBoardIntro.Provider>
+    );
+  }
   return (
-    <TutorBoard
-      projectId={projectId}
-      topicId={topicId}
-      topic={topic}
-      prevHref={prevHref}
-      nextHref={nextHref}
-      prevTitle={prevTitle}
-      nextTitle={nextTitle}
+    <EpisodePlayer
+      {...nav}
+      reviewDue={reviewDue}
+      topicIndex={topicIndex}
+      topicTotal={topicTotal}
+      projectSummary={projectSummary}
+      projectList={projectList}
+      goal={goal ?? topic.title}
+      initial={view.initial}
+      onTutor={() => setView({ kind: "tutor" })}
     />
   );
 }

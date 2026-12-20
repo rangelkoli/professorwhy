@@ -38,7 +38,10 @@ export async function textAudioUrl(text: string, getToken: TokenGetter): Promise
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ text }),
         });
-        if (!res.ok) throw new Error(`tts ${res.status}`);
+        if (!res.ok) {
+          if (res.status >= 400 && res.status < 500) return null;
+          throw new Error(`tts ${res.status}`);
+        }
         const url = URL.createObjectURL(await res.blob());
         remember(text, url);
         return url;
@@ -57,8 +60,10 @@ export async function textAudioUrl(text: string, getToken: TokenGetter): Promise
   }
 }
 
+type BeatAudio = Pick<Beat, "say" | "audio">;
+
 /** Cached blob URL for a beat's narration, or null to fall back to browser speech. */
-export async function beatAudioUrl(beat: Beat, getToken: TokenGetter): Promise<string | null> {
+export async function beatAudioUrl(beat: BeatAudio, getToken: TokenGetter): Promise<string | null> {
   if (beat.audio && typeof beat.audio === "string" && beat.audio.startsWith("/")) {
     try {
       const base = typeof location !== "undefined" ? location.origin : "http://localhost";
@@ -70,18 +75,23 @@ export async function beatAudioUrl(beat: Beat, getToken: TokenGetter): Promise<s
   return textAudioUrl(beat.say, getToken);
 }
 
-/** Starts fetching the narration of a scene's opening beats, so the first lines play without a wait. */
-export function warmBeats(beats: Beat[], getToken: TokenGetter, count = 2): void {
+/** Starts fetching the narration of a scene's beats, so lines play without a wait. */
+export function warmBeats(beats: BeatAudio[], getToken: TokenGetter, count = beats.length): void {
   for (const beat of beats.slice(0, count)) void beatAudioUrl(beat, getToken);
 }
 
+const durations = new Map<string, number | null>();
+
 export function audioDurationMs(url: string): Promise<number | null> {
+  if (durations.has(url)) return Promise.resolve(durations.get(url) ?? null);
   if (typeof Audio === "undefined") return Promise.resolve(null);
   return new Promise((resolve) => {
     const el = new Audio();
     const done = (ms: number | null) => {
       el.onloadedmetadata = null;
       el.onerror = null;
+      if (durations.size > 500) durations.clear();
+      durations.set(url, ms);
       resolve(ms);
     };
     el.onloadedmetadata = () =>

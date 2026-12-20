@@ -155,10 +155,87 @@ export type BoardAction =
   | ({ op: "move"; target: string; to: Point } & Cued)
   | { op: "clear" };
 
+export type MotionSimulationTrack = {
+  label: string;
+  object: "cart" | "ball" | "block";
+  speed: number;
+  acceleration: number;
+};
+
+export type ChangeSimulationTrack = { label: string; start: number; end: number };
+
+export type BeatSimulation =
+  | { kind: "motion"; seconds: number; tracks: MotionSimulationTrack[] }
+  | { kind: "change"; unit: string; tracks: ChangeSimulationTrack[] }
+  | { kind: "transfer"; label: string; stops: string[] };
+
+export const MAX_SIMULATION_AMOUNT = 1e9;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+const isSimulationLabel = (value: unknown, max: number) =>
+  typeof value === "string" && value.trim().length > 0 && value.length <= max;
+
+export function isBeatSimulation(value: unknown): value is BeatSimulation {
+  if (!isRecord(value)) return false;
+
+  if (value.kind === "motion") {
+    if (!isFiniteNumber(value.seconds) || value.seconds < 0.1 || value.seconds > 60) return false;
+    const seconds = value.seconds;
+    if (!Array.isArray(value.tracks) || value.tracks.length < 1 || value.tracks.length > 2) return false;
+    const tracks = Array.from(value.tracks);
+    const valid = tracks.every((track): track is MotionSimulationTrack => {
+      if (!isRecord(track) || !isSimulationLabel(track.label, 16)) return false;
+      if (track.object !== "cart" && track.object !== "ball" && track.object !== "block") return false;
+      if (!isFiniteNumber(track.speed) || track.speed < 0 || track.speed > MAX_SIMULATION_AMOUNT) return false;
+      if (!isFiniteNumber(track.acceleration) || track.acceleration < 0 || track.acceleration > MAX_SIMULATION_AMOUNT) return false;
+      const distance = track.speed * seconds + 0.5 * track.acceleration * seconds * seconds;
+      const speed = track.speed + track.acceleration * seconds;
+      return Number.isFinite(distance) && Number.isFinite(speed);
+    });
+    return valid && tracks.some((track) => track.speed > 0 || track.acceleration > 0);
+  }
+
+  if (value.kind === "change") {
+    if (!isSimulationLabel(value.unit, 8)) return false;
+    if (!Array.isArray(value.tracks) || value.tracks.length < 1 || value.tracks.length > 2) return false;
+    const tracks = Array.from(value.tracks);
+    const valid = tracks.every(
+      (track): track is ChangeSimulationTrack =>
+        isRecord(track) &&
+        isSimulationLabel(track.label, 16) &&
+        isFiniteNumber(track.start) &&
+        track.start >= 0 &&
+        track.start <= MAX_SIMULATION_AMOUNT &&
+        isFiniteNumber(track.end) &&
+        track.end >= 0 &&
+        track.end <= MAX_SIMULATION_AMOUNT,
+    );
+    return valid && tracks.some((track) => track.start !== track.end);
+  }
+
+  if (value.kind === "transfer") {
+    const stops = value.stops;
+    return (
+      isSimulationLabel(value.label, 16) &&
+      Array.isArray(stops) &&
+      stops.length >= 2 &&
+      stops.length <= 4 &&
+      Array.from(stops).every((stop) => isSimulationLabel(stop, 16)) &&
+      stops.every((stop, index) => index === 0 || stop.trim() !== stops[index - 1].trim())
+    );
+  }
+
+  return false;
+}
+
 export type Beat = {
   say: string;
   write: BoardAction[];
   focus?: string[];
+  simulation?: BeatSimulation;
   hold?: number;
   audio?: string;
 };
@@ -271,6 +348,7 @@ export type PatternBeat = {
   say: string;
   reveal?: string[];
   focus?: string[];
+  simulation?: BeatSimulation;
   hold?: number;
   audio?: string;
 };
@@ -291,6 +369,23 @@ export const isPatternScene = (scene: Scene): scene is PatternScene =>
 
 export const hasBeats = (scene: Scene): scene is BoardScene | PatternScene =>
   "beats" in scene && Array.isArray(scene.beats);
+
+/** A tiny two-beat board that writes a prompt title and label, used as a visual header before recall. */
+export function promptScene(title: string, label: string): BoardScene {
+  const write = (value: string, y: number, small = false): BoardAction => ({
+    op: "text",
+    text: value,
+    at: [260 - value.length * (small ? 3.48 : 4.64), y],
+    ...(small ? { small: true } : { tone: 1 }),
+  });
+  return {
+    title,
+    beats: [
+      { say: title, write: [write(title, 148)] },
+      { say: label, write: [write(label, 190, true)] },
+    ],
+  };
+}
 
 export type TextMeasure = (text: string, size: number) => number;
 

@@ -550,7 +550,7 @@ export function SceneView({
         el.style.transition = "none";
         el.style.transform = "";
         void el.getBoundingClientRect();
-        el.style.transition = `transform ${dur}s`;
+        el.style.transition = `transform ${dur}s cubic-bezier(0.22, 1, 0.36, 1)`;
       }
       for (const m of drawMoves) {
         m.path.style.transition = "none";
@@ -570,9 +570,17 @@ export function SceneView({
         if (el.style.opacity !== value) el.style.opacity = value;
       }
       for (const group of alongGroups) {
-        const active = group.filter((m) => t >= m.start).at(-1) ?? group[0];
+        const index = Math.max(0, group.findLastIndex((m) => t >= m.start));
+        const active = group[index] ?? group[0];
         const p = phase(t, active.start, motionDur(active.motion), active.motion.loop);
-        const point = alongPoint(active, p);
+        let point: { x: number; y: number };
+        if (index > 0) {
+          const from = alongPoint(group[index - 1], 1);
+          const to = alongPoint(active, 1);
+          point = { x: from.x + (to.x - from.x) * p, y: from.y + (to.y - from.y) * p };
+        } else {
+          point = alongPoint(active, p);
+        }
         active.el.style.transform = `translate(${point.x - active.cx}px, ${point.y - active.cy}px)`;
       }
       for (const m of swapMoves) {
@@ -585,7 +593,8 @@ export function SceneView({
         if (t >= m.start) {
           const elapsed = t - m.start;
           if (m.motion.dur === undefined || elapsed < m.motion.dur) {
-            opacity = 0.7 + 0.3 * Math.sin((2 * Math.PI * elapsed) / Math.max(0.1, m.motion.period));
+            const wave = 1 - Math.cos((2 * Math.PI * elapsed) / Math.max(0.1, m.motion.period));
+            opacity = 1 - 0.15 * wave;
           }
         }
         m.el.style.opacity = String(opacity);
@@ -671,14 +680,15 @@ export function SceneView({
             <marker
               key={tone}
               id={`${markers}-${tone}`}
-              viewBox="0 0 8 8"
-              refX={7}
-              refY={4}
-              markerWidth={7}
-              markerHeight={7}
+              viewBox="0 0 10 10"
+              refX={9}
+              refY={5}
+              markerWidth={9}
+              markerHeight={9}
+              markerUnits="userSpaceOnUse"
               orient="auto-start-reverse"
             >
-              <path d="M0 0 8 4 0 8z" fill={toneColor(tone)} />
+              <path d="M0 0 10 5 0 10z" fill={toneColor(tone)} />
             </marker>
           ))}
         </defs>

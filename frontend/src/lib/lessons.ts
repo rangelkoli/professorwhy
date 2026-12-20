@@ -1,6 +1,7 @@
 import { TEACHING_VERSION } from "./canvas.ts";
 import type { CanvasDoc, CanvasElement, CanvasOp, CanvasPhase, CanvasState, CanvasObjective } from "@/lib/canvas";
 import type { Scene } from "@/lib/scene";
+import type { Detour, DetourReason, Episode, EpisodeResponse, Rung, Session } from "@/lib/episode";
 
 export type LessonPart = { prose: string; scene?: Scene; teachBack?: string };
 export type LessonCheck = { question: string; options: string[]; explanation: string; answer: number };
@@ -392,10 +393,15 @@ export async function completeTopic(
   token: string,
   projectId: string,
   topicId: string,
+  softPass = false,
 ): Promise<TopicCompletion> {
   const res = await fetch(
     `${API_URL}/api/projects/${projectId}/topics/${encodeURIComponent(topicId)}/complete`,
-    { method: "POST", headers: auth(token) },
+    {
+      method: "POST",
+      headers: softPass ? { ...auth(token), "Content-Type": "application/json" } : auth(token),
+      ...(softPass ? { body: JSON.stringify({ soft_pass: true }) } : {}),
+    },
   );
   if (!res.ok) throw new Error(`Could not complete this topic (${res.status})`);
   return (await res.json()) as TopicCompletion;
@@ -432,11 +438,12 @@ export type ReviewQuestion = {
   options: string[];
   explanation: string;
   answer: number;
+  scene?: Scene | null;
 };
 
 export type ReviewRecall = { section: number; prompt: string };
 
-export type Preparation = { explanation: string; example: string };
+export type Preparation = { explanation: string; example: string; why?: string; scene?: Scene | null };
 
 export async function loadPreparation(
   token: string, projectId: string, topicId: string, section: number, signal: AbortSignal,
@@ -457,6 +464,7 @@ export type ReviewTopic = {
   due: string | null;
   recall: ReviewRecall | null;
   checks: ReviewQuestion[];
+  scene?: Scene | null;
 };
 
 export type ReviewQueue = { topics: ReviewTopic[] };
@@ -542,7 +550,12 @@ export async function submitReview(
 
 export type TeachBackIdea = { idea: string; status: "present" | "missing" | "contradicted" };
 
-export type TeachBackResult = { score: number; ideas: TeachBackIdea[]; followUp: string | null };
+export type TeachBackResult = {
+  score: number;
+  ideas: TeachBackIdea[];
+  followUp: string | null;
+  session?: Session;
+};
 
 export async function gradeTeachBack(
   token: string,
@@ -566,8 +579,14 @@ export async function gradeTeachBack(
     score: number;
     ideas: TeachBackIdea[];
     follow_up?: string | null;
+    session?: Session;
   };
-  return { score: raw.score, ideas: raw.ideas, followUp: raw.follow_up ?? null };
+  return {
+    score: raw.score,
+    ideas: raw.ideas,
+    followUp: raw.follow_up ?? null,
+    ...(raw.session ? { session: raw.session } : {}),
+  };
 }
 
 export type AskCard = "instruction" | "check" | "teachBack";
@@ -761,4 +780,109 @@ export async function tutorStream(
       handlers.onError(error instanceof Error ? error.message : "Request failed");
     }
   }
+}
+
+export class LessonHttpError extends Error {
+  status: number;
+
+  constructor(status: number, what: string) {
+    super(`Could not ${what} (${status})`);
+    this.status = status;
+  }
+}
+
+const lessonPath = (projectId: string, topicId: string) =>
+  `${API_URL}/api/projects/${projectId}/lessons/${encodeURIComponent(topicId)}`;
+
+async function postJson<T>(token: string, url: string, body: unknown, what: string): Promise<T> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { ...auth(token), "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new LessonHttpError(res.status, what);
+  return (await res.json()) as T;
+}
+
+/** 404 when there is no lesson yet, 422 when the stored lesson predates episodes. */
+export async function loadEpisode(token: string, projectId: string, topicId: string): Promise<EpisodeResponse> {
+  const res = await fetch(`${lessonPath(projectId, topicId)}/episode`, { headers: auth(token), cache: "no-store" });
+  if (!res.ok) throw new LessonHttpError(res.status, "load this lesson");
+  return (await res.json()) as EpisodeResponse;
+}
+
+export type LessonEventBody = { client_id: string; lesson_rev: string; type: string; payload: Record<string, unknown> };
+
+/** 409 means the lesson changed under the learner; 422 an event the session does not allow now. */
+export function postLessonEvent<R = Record<string, unknown>>(
+  token: string,
+  projectId: string,
+  topicId: string,
+  body: LessonEventBody,
+): Promise<{ session: Session; result?: R }> {
+  return postJson(token, `${lessonPath(projectId, topicId)}/events`, body, "save your progress");
+}
+
+export type DetourBody = {
+  lesson_rev: string;
+  index: number;
+  beat: number;
+  reason: DetourReason;
+  level: Rung;
+  concept_id?: string;
+  wrong_choice?: number;
+  missing_idea?: string;
+  question?: string;
+  heard: [number, number][];
+};
+
+export function requestDetour(token: string, projectId: string, topicId: string, body: DetourBody): Promise<Detour> {
+  return postJson(token, `${lessonPath(projectId, topicId)}/detour`, body, "find a simpler take");
+}
+
+export type ShortGradeResult = {
+  correct: boolean;
+  ideas: TeachBackIdea[];
+  followUp: string | null;
+  session: Session;
+};
+
+export function gradeShort(
+  token: string,
+  projectId: string,
+  topicId: string,
+  body: { index: number; text: string; client_id?: string },
+): Promise<ShortGradeResult> {
+  return postJson<ShortGradeResult>(
+    token,
+    `${lessonPath(projectId, topicId)}/short`,
+    body,
+    "grade your explanation",
+  );
+}
+
+/** Returns the chunk from storage or generates it, with the grown episode prefix. */
+export function loadChunk(
+  token: string,
+  projectId: string,
+  topicId: string,
+  chunkId: string,
+  rev: string,
+): Promise<EpisodeResponse> {
+  return postJson(
+    token,
+    `${lessonPath(projectId, topicId)}/chunks/${encodeURIComponent(chunkId)}`,
+    { lesson_rev: rev },
+    "write the next part",
+  );
+}
+
+export function draftLesson(
+  token: string,
+  projectId: string,
+  topicId: string,
+  goal: string,
+  topic: LessonTopic,
+): Promise<Lesson | Episode> {
+  return postJson(token, `${API_URL}/api/lessons`, { project_id: projectId, topic_id: topicId, goal, topic }, "write this lesson");
 }
