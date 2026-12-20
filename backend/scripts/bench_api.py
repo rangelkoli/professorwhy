@@ -82,7 +82,7 @@ async def main_():
             "GET notes": lambda: client.get(f"/api/projects/{p}/notes"),
             "GET note": lambda: client.get(f"/api/projects/{p}/note"),
             "GET /api/chat": lambda: client.get("/api/chat"),
-            "GET /api/general-chat": lambda: client.get("/api/general-chat"),
+            "GET /api/chats": lambda: client.get("/api/chats"),
             "GET /api/mastery/nodes": lambda: client.get("/api/mastery/nodes"),
         }
         report = {}
