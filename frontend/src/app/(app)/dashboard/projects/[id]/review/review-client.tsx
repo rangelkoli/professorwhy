@@ -7,19 +7,35 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { ReviewSession } from "@/components/review-session";
+import { RevisionFeed } from "@/components/revision-feed";
 import { Button } from "@/components/ui/button";
 import { loadReviewQueue, ReviewQueueError, type ReviewTopic } from "@/lib/lessons";
+import type { RevisionSummary } from "@/lib/revision";
 
-export function ReviewClient({ id }: { id: string }) {
+type QueueState = ReviewTopic[] | "loading" | "error" | "not-found";
+
+export function ReviewClient({
+  id,
+  projectTitle,
+  revision,
+  initialNow,
+}: {
+  id: string;
+  projectTitle: string;
+  revision: RevisionSummary | null;
+  initialNow?: string;
+}) {
   const { getToken } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
   const fromTopic = searchParams.get("topic");
-  const [topics, setTopics] = useState<ReviewTopic[] | "loading" | "error" | "not-found">("loading");
+  const [started, setStarted] = useState(false);
+  const [topics, setTopics] = useState<QueueState>("loading");
   const [attempt, setAttempt] = useState(0);
   const home = `/dashboard/projects/${id}${fromTopic ? `?topic=${encodeURIComponent(fromTopic)}` : ""}`;
 
   useEffect(() => {
+    if (!started) return;
     let cancelled = false;
     (async () => {
       if (!/^\d+$/.test(id)) {
@@ -38,25 +54,55 @@ export function ReviewClient({ id }: { id: string }) {
     return () => {
       cancelled = true;
     };
-  }, [getToken, id, attempt]);
+  }, [attempt, getToken, id, started]);
+
+  function startRevision() {
+    setTopics("loading");
+    setAttempt((n) => n + 1);
+    setStarted(true);
+  }
+
+  function backToRevision() {
+    setStarted(false);
+    setTopics("loading");
+    router.refresh();
+  }
 
   // ReviewSession brings its own max-width and padding, so only the other states are wrapped here.
   const notice = "mx-auto w-full max-w-2xl px-4 py-10";
 
   return (
     <div data-project-canvas className="flex min-h-0 w-full flex-1 flex-col">
-      {topics !== "not-found" && (
-      <div className="mx-auto w-full max-w-2xl px-4 pt-6">
-        <Link
-          href={home}
-          className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
-        >
-          <ArrowLeft className="size-4" aria-hidden />
-          Back to project
-        </Link>
-      </div>
+      {!(started && topics === "not-found") && (
+        <div className="mx-auto flex w-full max-w-2xl flex-wrap items-center gap-4 px-4 pt-6">
+          <Link
+            href={home}
+            className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            <ArrowLeft className="size-4" aria-hidden />
+            Back to project
+          </Link>
+          {started && (
+            <button
+              type="button"
+              onClick={backToRevision}
+              className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              <ArrowLeft className="size-4" aria-hidden />
+              Back to revision
+            </button>
+          )}
+        </div>
       )}
-      {topics === "loading" ? (
+      {!started ? (
+        <RevisionFeed
+          projectId={id}
+          projectTitle={projectTitle}
+          revision={revision}
+          onStart={startRevision}
+          initialNow={initialNow}
+        />
+      ) : topics === "loading" ? (
         <div className={`${notice} flex flex-col gap-3`}>
           <div className="h-4 w-24 animate-pulse rounded bg-muted" />
           <div className="h-7 w-2/3 animate-pulse rounded bg-muted" />
@@ -70,7 +116,7 @@ export function ReviewClient({ id }: { id: string }) {
           <p className="mt-2 text-sm text-muted-foreground">
             This project may have been deleted. Pick another from your dashboard.
           </p>
-          <Link href="/dashboard" className="mt-3 inline-flex text-sm font-medium text-[#5B3FD0] underline">
+          <Link href="/dashboard" className="mt-3 inline-flex text-sm font-medium text-brand underline">
             Back to dashboard
           </Link>
         </div>

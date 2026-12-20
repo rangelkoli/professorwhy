@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { dueCount, dueLabel, isDue, nextDue } from "./review.ts";
+import {
+  calibrationSummary,
+  dueCount,
+  dueLabel,
+  interleaveByTopic,
+  isDue,
+  nextDue,
+} from "./review.ts";
 
 const now = new Date(2026, 11, 16, 10, 0, 0);
 const at = (ms) => new Date(now.getTime() + ms).toISOString();
@@ -38,4 +45,52 @@ test("nextDue returns the earliest time, legacy first", () => {
   assert.equal(nextDue(undefined), null);
   assert.equal(nextDue({ a: at(5 * H), b: at(2 * H) }), at(2 * H));
   assert.equal(nextDue({ a: at(H), b: "" }), "");
+});
+
+test("interleaveByTopic round-robins across topics and keeps per-topic order", () => {
+  const topics = [
+    { topic_id: "a", checks: ["a1", "a2", "a3"] },
+    { topic_id: "b", checks: ["b1", "b2"] },
+    { topic_id: "c", checks: [] },
+  ];
+  const mixed = interleaveByTopic(topics);
+  assert.deepEqual(
+    mixed.map((item) => `${item.topic.topic_id}:${item.check}`),
+    ["a:a1", "b:b1", "a:a2", "b:b2", "a:a3"],
+  );
+  assert.deepEqual(
+    mixed.map((item) => item.checkIndex),
+    [0, 0, 1, 1, 2],
+  );
+  assert.deepEqual(interleaveByTopic([]), []);
+  assert.deepEqual(interleaveByTopic([{ topic_id: "x", checks: [] }]), []);
+});
+
+test("calibrationSummary counts confident misses and lucky guesses", () => {
+  assert.deepEqual(
+    calibrationSummary(
+      [
+        { confidence: "certain" },
+        { confidence: "fairly_sure" },
+        { confidence: "guessing" },
+        { confidence: "guessing" },
+        { confidence: "certain" },
+        {},
+      ],
+      [
+        { correct: false },
+        { correct: false },
+        { correct: true },
+        { correct: false },
+        { correct: true },
+        { correct: false },
+      ],
+    ),
+    { confidentWrong: 2, guessingRight: 1 },
+  );
+  assert.deepEqual(calibrationSummary([], []), { confidentWrong: 0, guessingRight: 0 });
+  assert.deepEqual(calibrationSummary([{ confidence: "guessing" }], []), {
+    confidentWrong: 0,
+    guessingRight: 0,
+  });
 });

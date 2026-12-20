@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 
 import { loadProjects } from "@/lib/projects";
+import { loadRevision, type RevisionSummary } from "@/lib/revision";
 
 import { ReviewClient } from "./review-client";
 
@@ -32,6 +33,15 @@ export default async function ReviewPage({ params }: { params: Promise<{ id: str
   const { id } = await params;
   if (!/^\d+$/.test(id)) notFound();
   const projects = await loadProjects();
-  if (!projects.some((project) => project.id === id)) notFound();
-  return <ReviewClient id={id} />;
+  const project = projects.find((item) => item.id === id);
+  if (!project) notFound();
+  let revision: RevisionSummary | null = null;
+  try {
+    const { getToken } = await auth();
+    const token = await getToken();
+    if (token) revision = await loadRevision(token, id);
+  } catch {
+    revision = null;
+  }
+  return <ReviewClient id={id} projectTitle={project.title} revision={revision} initialNow={new Date().toISOString()} />;
 }
