@@ -1,6 +1,7 @@
 import { BOARD_H, BOARD_W } from "./board.ts";
 import {
   ICON_NAMES,
+  isBeatSimulation,
   isPatternScene,
   PATTERN_NAMES,
   type Beat,
@@ -16,6 +17,8 @@ import {
 } from "./scene.ts";
 
 const M = 24;
+const TOP = 46;
+const BOTTOM = 344;
 const toneOf = (item: { tone?: Tone }, fallback: Tone = 1): Tone => item.tone ?? fallback;
 
 type Entry = { id: string; actions: BoardAction[] };
@@ -78,7 +81,7 @@ const straightLabelAt = (from: Point, to: Point, amount: number, t = 0.5): Point
 const STRUCTURAL: Partial<Record<PatternName, string[]>> = {
   compare: ["left:title", "right:title"],
   transform: ["before:title", "after:title"],
-  plot: ["axes"],
+  plot: ["axes", "grid"],
   timeline: ["timeline:line"],
   quadrant: ["axes"],
 };
@@ -130,29 +133,39 @@ const flow: LayoutFn = (raw, variant = "horizontal") => {
   const entries: Entry[] = [];
   const positions: Point[] = [];
   const size = { w: 0, h: 54 };
+  const midY = (TOP + BOTTOM) / 2;
 
   if (variant === "vertical") {
-    size.w = 240;
-    size.h = 34;
-    const gap = n > 4 ? 22 : 28;
+    size.w = 300;
+    size.h = n <= 4 ? 48 : n === 5 ? 40 : 34;
+    const gap = n <= 4 ? 24 : n === 5 ? 22 : 20;
     const total = n * size.h + (n - 1) * gap;
-    const y0 = (BOARD_H - total) / 2;
+    const y0 = TOP + (BOTTOM - TOP - total) / 2;
     for (let i = 0; i < n; i++) positions.push([(BOARD_W - size.w) / 2, y0 + i * (size.h + gap)]);
   } else if (variant === "snake" || n > 4) {
-    size.w = 132;
-    const gapX = 22;
+    size.w = 140;
+    size.h = 72;
+    const gapX = 20;
     const x0 = (BOARD_W - (3 * size.w + 2 * gapX)) / 2;
+    const shortRow = n === 5;
+    const rowY = [TOP + 48, TOP + 48 + 128];
     for (let i = 0; i < n; i++) {
       const row = i < 3 ? 0 : 1;
-      const col = i < 3 ? i : 2 - (i - 3);
-      positions.push([x0 + col * (size.w + gapX), row === 0 ? 98 : 226]);
+      if (row === 0) {
+        positions.push([x0 + i * (size.w + gapX), rowY[0]]);
+      } else {
+        const slot = 2 - (i - 3);
+        const rowX = shortRow ? (BOARD_W - (2 * size.w + gapX)) / 2 : x0;
+        positions.push([rowX + slot * (size.w + gapX), rowY[1]]);
+      }
     }
   } else {
-    size.w = n === 2 ? 140 : n === 3 ? 120 : 102;
-    const gap = n === 2 ? 64 : n === 3 ? 40 : 24;
+    size.w = n === 2 ? 190 : n === 3 ? 142 : 112;
+    size.h = n === 2 ? 78 : n === 3 ? 72 : 64;
+    const gap = n === 2 ? 40 : n === 3 ? 22 : 14;
     const total = n * size.w + (n - 1) * gap;
     const x0 = (BOARD_W - total) / 2;
-    const y = 150;
+    const y = midY - size.h / 2;
     for (let i = 0; i < n; i++) positions.push([x0 + i * (size.w + gap), y]);
   }
 
@@ -165,13 +178,12 @@ const flow: LayoutFn = (raw, variant = "horizontal") => {
         markBox(items[i - 1], positions[i - 1], size.w, size.h),
         markBox(item, positions[i], size.w, size.h),
       );
-      const wrap = positions[i][1] !== positions[i - 1][1] && variant !== "vertical";
       actions.push({
         op: "arrow",
         from: ends.from,
         to: ends.to,
         tone: toneOf(item, 2),
-        curve: wrap,
+        curve: false,
       });
     }
     actions.push(...itemMark(item, positions[i], size.w, size.h, 1));
@@ -189,11 +201,19 @@ const compare: LayoutFn = (raw, variant = "split") => {
   const entries: Entry[] = [];
   const order: string[] = [];
   const table = variant === "table";
-  const panel = { w: table ? 212 : 220, h: table ? 36 : 40, titleH: 42, y: 28, titleY: 28, itemY: 92, step: table ? 50 : 54 };
+  const panel = {
+    w: 216,
+    titleY: table ? 52 : 50,
+    titleH: table ? 40 : 44,
+    itemH: table ? 38 : 46,
+    gap: table ? 14 : 12,
+  };
   const panels = [
-    { key: "left", side: left, x: table ? 24 : 26, tone: 1 as Tone },
-    { key: "right", side: right, x: table ? 284 : 274, tone: 2 as Tone },
+    { key: "left", side: left, x: 24, tone: 1 as Tone },
+    { key: "right", side: right, x: 280, tone: 2 as Tone },
   ];
+  const regionTop = 110;
+  const regionBottom = BOTTOM - 8;
 
   for (const panelSide of panels) {
     const titleActions: BoardAction[] = [
@@ -202,11 +222,11 @@ const compare: LayoutFn = (raw, variant = "split") => {
     if (panelSide.key === "left") {
       titleActions.push({
         op: "stroke",
-        points: [[260, 22], [260, table ? 330 : 338]],
+        points: [[260, TOP + 2], [260, BOTTOM - 6]],
         tone: "muted",
       });
       if (table) {
-        titleActions.push({ op: "stroke", points: [[24, 80], [496, 80]], tone: "muted" });
+        titleActions.push({ op: "stroke", points: [[24, 100], [496, 100]], tone: "muted" });
       }
     }
     entries.push({ id: `${panelSide.key}:title`, actions: titleActions });
@@ -214,16 +234,22 @@ const compare: LayoutFn = (raw, variant = "split") => {
   }
 
   const maxItems = Math.max(left.items.length, right.items.length);
+  const h = maxItems <= 2 && !table ? 56 : panel.itemH;
+  const gap = maxItems <= 2 && !table ? 16 : panel.gap;
+  const total = maxItems * h + Math.max(0, maxItems - 1) * gap;
+  const itemY = regionTop + Math.max(0, (regionBottom - regionTop - total) / 2);
+  const step = h + gap;
+
   for (let i = 0; i < maxItems; i++) {
     for (const panelSide of panels) {
       const item = panelSide.side.items[i];
       if (!item) continue;
-      const at: Point = [panelSide.x, panel.itemY + i * panel.step];
-      const actions = itemMark(item, at, panel.w, panel.h, panelSide.tone);
+      const at: Point = [panelSide.x, itemY + i * step];
+      const actions = itemMark(item, at, panel.w, h, panelSide.tone);
       if (table && (panelSide.key === "left" || !left.items[i])) {
         actions.push({
           op: "stroke",
-          points: [[24, at[1] + panel.h + 6], [496, at[1] + panel.h + 6]],
+          points: [[24, at[1] + h + 7], [496, at[1] + h + 7]],
           tone: "muted",
         });
       }
@@ -239,17 +265,17 @@ const cycle: LayoutFn = (raw, variant = "ring") => {
   const { items } = raw as { items: PatternItem[] };
   const n = items.length;
   const loop = variant === "loop" && n <= 4;
-  const w = loop ? 110 : n >= 6 ? 106 : 124;
-  const h = 46;
+  const w = loop ? (n <= 3 ? 130 : 106) : n <= 4 ? 128 : 106;
+  const h = loop ? 56 : n <= 4 ? 56 : 46;
   const cx = BOARD_W / 2;
-  const cy = BOARD_H / 2;
-  const rx = 150;
-  const ry = 104;
+  const cy = (TOP + BOTTOM) / 2;
+  const rx = 160;
+  const ry = 110;
   const positions: Point[] = loop
     ? items.map((_, i) => {
-        const gap = 24;
+        const gap = n <= 3 ? 30 : 18;
         const total = n * w + (n - 1) * gap;
-        return [(BOARD_W - total) / 2 + i * (w + gap), 132];
+        return [(BOARD_W - total) / 2 + i * (w + gap), TOP + 82];
       })
     : items.map((_, i) => {
         const angle = -Math.PI / 2 + (i * 2 * Math.PI) / n;
@@ -269,7 +295,7 @@ const cycle: LayoutFn = (raw, variant = "ring") => {
         from: ends.from,
         to: ends.to,
         tone: toneOf(item, 2),
-        curve: !loop && n <= 4,
+        curve: !loop,
       });
     }
     actions.push(...itemMark(item, positions[i], w, h, 2));
@@ -283,8 +309,10 @@ const cycle: LayoutFn = (raw, variant = "ring") => {
           from: [lastCx, bottom],
           to: [firstCx, bottom],
           tone: toneOf(items[0], 2),
-          curve: n <= 4,
-          ...(n <= 4 ? { label: "repeat", labelAt: [(lastCx + firstCx) / 2, bottom + 42] } : {}),
+          curve: true,
+          bend: 36,
+          label: "repeat",
+          labelAt: [(lastCx + firstCx) / 2, bottom + 48],
         });
       } else {
         const ends = edge(
@@ -296,7 +324,7 @@ const cycle: LayoutFn = (raw, variant = "ring") => {
           from: ends.from,
           to: ends.to,
           tone: toneOf(items[0], 2),
-          curve: n <= 4,
+          curve: true,
         });
       }
     }
@@ -311,53 +339,53 @@ const trace: LayoutFn = (raw, variant = "array") => {
   const cells: { at: Point; w: number; h: number }[] = [];
 
   if (variant === "stack") {
-    const w = 76;
-    const h = Math.min(38, (BOARD_H - 70 - (n - 1) * 5) / n);
-    const gap = 5;
+    const w = 120;
+    const gap = 6;
+    const h = Math.min(42, (BOTTOM - TOP - (n - 1) * gap) / n);
     const total = n * h + (n - 1) * gap;
-    const y0 = (BOARD_H - total) / 2;
+    const y0 = TOP + (BOTTOM - TOP - total) / 2;
     const x = (BOARD_W - w) / 2;
     for (let i = 0; i < n; i++) cells.push({ at: [x, y0 + i * (h + gap)], w, h });
   } else if (variant === "matrix") {
     const cols = Math.ceil(Math.sqrt(n));
     const rows = Math.ceil(n / cols);
-    const w = 64;
-    const h = 46;
-    const gapX = 10;
-    const gapY = 30;
+    const w = 72;
+    const h = 52;
+    const gapX = 12;
+    const gapY = 28;
     const x0 = (BOARD_W - (cols * w + (cols - 1) * gapX)) / 2;
-    const y0 = (BOARD_H - (rows * h + (rows - 1) * gapY)) / 2;
+    const y0 = TOP + (BOTTOM - TOP - (rows * h + (rows - 1) * gapY)) / 2;
     for (let i = 0; i < n; i++) {
       const col = i % cols;
       const row = Math.floor(i / cols);
       cells.push({ at: [x0 + col * (w + gapX), y0 + row * (h + gapY)], w, h });
     }
   } else {
-    const gap = 10;
-    const w = Math.min(64, (BOARD_W - 2 * M - (n - 1) * gap) / n);
-    const h = 54;
+    const gap = 8;
+    const w = Math.min(66, (BOARD_W - 2 * M - (n - 1) * gap) / n);
+    const h = 68;
     const total = n * w + (n - 1) * gap;
     const x0 = (BOARD_W - total) / 2;
-    const y = 172;
+    const y = 196;
     for (let i = 0; i < n; i++) cells.push({ at: [x0 + i * (w + gap), y], w, h });
   }
 
   const pointerAt = (i: number): Point => {
     const cell = cells[Math.max(0, Math.min(n - 1, i))];
-    if (variant === "stack") return [cell.at[0] + cell.w + 22, cell.at[1] + cell.h / 2];
+    if (variant === "stack") return [cell.at[0] + cell.w + 24, cell.at[1] + cell.h / 2];
     if (variant === "matrix") return [cell.at[0] + cell.w / 2, cell.at[1] - 16];
     return [cell.at[0] + cell.w / 2, cell.at[1] - 26];
   };
 
   const pointerActions: BoardAction[] = [
-    { op: "circle", id: "pointer", at: pointerAt(0), r: 6, tone: 3 },
+    { op: "circle", id: "pointer", at: pointerAt(0), r: 7, tone: 3 },
   ];
   if (pointerLabel) {
     pointerActions.push({
       op: "text",
       id: "pointer:label",
       text: pointerLabel,
-      at: [M, 36],
+      at: [M, 44],
       small: true,
       tone: 3,
     });
@@ -365,10 +393,19 @@ const trace: LayoutFn = (raw, variant = "array") => {
 
   const entries: Entry[] = [{ id: "pointer", actions: pointerActions }];
   items.forEach((item, i) => {
-    entries.push({
-      id: item.id,
-      actions: itemMark(item, cells[i].at, cells[i].w, cells[i].h, 1),
-    });
+    const cell = cells[i];
+    const actions = itemMark(item, cell.at, cell.w, cell.h, 1);
+    if (variant !== "stack") {
+      const indexText = String(i);
+      actions.push({
+        op: "text",
+        text: indexText,
+        at: [cell.at[0] + cell.w / 2 - textWidth(indexText, 12) / 2, cell.at[1] + cell.h + 8],
+        small: true,
+        tone: "muted",
+      });
+    }
+    entries.push({ id: item.id, actions });
   });
 
   return {
@@ -388,15 +425,15 @@ const transform: LayoutFn = (raw, variant = "side") => {
   const order: string[] = [];
 
   if (variant === "stacked") {
-    const colW = 140;
-    const colX = [114, 266];
-    const boxH = 30;
-    const titleH = 32;
+    const colW = 230;
+    const colX = [24, 266];
+    const boxH = 36;
+    const titleH = 28;
     const panel = (key: "before" | "after", side: { title?: string; items: PatternItem[] }, y: number, tone: Tone) => {
       const title = side.title ?? (key === "before" ? "Before" : "After");
       entries.push({
         id: `${key}:title`,
-        actions: [{ op: "box", at: [colX[0], y], w: 292, h: titleH, label: title, tone }],
+        actions: [{ op: "box", at: [24, y], w: 472, h: titleH, label: title, tone }],
       });
       order.push(`${key}:title`);
       side.items.forEach((item, i) => {
@@ -406,48 +443,56 @@ const transform: LayoutFn = (raw, variant = "side") => {
         const x = single ? BOARD_W / 2 - colW / 2 : colX[col];
         entries.push({
           id: item.id,
-          actions: itemMark(item, [x, y + titleH + 8 + row * 38], colW, boxH, tone),
+          actions: itemMark(item, [x, y + titleH + 8 + row * (boxH + 6)], colW, boxH, tone),
         });
         order.push(item.id);
       });
     };
-    panel("before", before, 18, 1);
+    panel("before", before, 48, 1);
     entries.push({
       id: "transform:arrow",
       actions: [
         {
           op: "arrow",
-          from: [260, 128],
-          to: [260, 172],
+          from: [260, 166],
+          to: [260, 202],
           tone: 2,
           label: label ? fitLabel(label, 72, 11) : undefined,
-          labelAt: [318, 150],
+          labelAt: [318, 184],
         },
       ],
     });
     order.push("transform:arrow");
-    panel("after", after, 180, 3);
+    panel("after", after, 208, 3);
     return { entries, order };
   }
 
   const panels = [
-    { key: "before", side: before, x: 24, tone: 1 as Tone },
-    { key: "after", side: after, x: 306, tone: 3 as Tone },
+    { key: "before", side: before, x: 20, tone: 1 as Tone },
+    { key: "after", side: after, x: 308, tone: 3 as Tone },
   ];
-  const w = 190;
-  const h = 40;
+  const w = 192;
+  const titleH = 44;
+  const titleY = 50;
+  const regionTop = 112;
+  const regionBottom = BOTTOM - 6;
 
   for (const panel of panels) {
     const title = panel.side.title ?? (panel.key === "before" ? "Before" : "After");
     entries.push({
       id: `${panel.key}:title`,
-      actions: [{ op: "box", at: [panel.x, 28], w, h: 42, label: title, tone: panel.tone }],
+      actions: [{ op: "box", at: [panel.x, titleY], w, h: titleH, label: title, tone: panel.tone }],
     });
     order.push(`${panel.key}:title`);
+    const count = panel.side.items.length;
+    const h = count <= 2 ? 56 : 46;
+    const gap = count <= 2 ? 16 : 12;
+    const total = count * h + Math.max(0, count - 1) * gap;
+    const y0 = regionTop + Math.max(0, (regionBottom - regionTop - total) / 2);
     panel.side.items.forEach((item, i) => {
       entries.push({
         id: item.id,
-        actions: itemMark(item, [panel.x, 92 + i * 54], w, h, panel.tone),
+        actions: itemMark(item, [panel.x, y0 + i * (h + gap)], w, h, panel.tone),
       });
       order.push(item.id);
     });
@@ -457,11 +502,11 @@ const transform: LayoutFn = (raw, variant = "side") => {
         actions: [
           {
             op: "arrow",
-            from: [222, 190],
-            to: [298, 190],
+            from: [218, 194],
+            to: [302, 194],
             tone: 2,
-            label: label ? fitLabel(label, 88, 11) : undefined,
-            labelAt: [260, 170],
+            label: label ? fitLabel(label, 80, 11) : undefined,
+            labelAt: [260, 168],
           },
         ],
       });
@@ -480,19 +525,51 @@ const cause: LayoutFn = (raw, variant = "chain") => {
   };
   const entries: Entry[] = [];
   const order: string[] = [];
-  const triggerBox = { at: [22, 148] as Point, w: 136, h: 60 };
-  const effectBox = { at: [352, 148] as Point, w: 146, h: 60 };
-  const mech = mechanism.map((item, i) => {
-    const total = mechanism.length * 46 + (mechanism.length - 1) * 24;
-    const y = 178 - total / 2 + i * 70;
-    return { item, at: [192, y] as Point, w: 136, h: 46 };
-  });
-  const endpoints: Record<string, string[]> = {};
+  const midY = (TOP + BOTTOM) / 2;
+  const fan = variant === "fan";
+  const m = mechanism.length;
+  let triggerBox: { at: Point; w: number; h: number };
+  let effectBox: { at: Point; w: number; h: number };
+  let mech: { item: PatternItem; at: Point; w: number; h: number }[];
 
+  if (fan) {
+    triggerBox = { at: [20, midY - 38], w: 126, h: 76 };
+    effectBox = { at: [374, midY - 38], w: 126, h: 76 };
+    const mw = 128;
+    const mh = m >= 3 ? 56 : 64;
+    const mgap = m >= 3 ? 18 : 24;
+    const total = m * mh + Math.max(0, m - 1) * mgap;
+    const y0 = midY - total / 2;
+    mech = mechanism.map((item, i) => ({
+      item,
+      at: [196, y0 + i * (mh + mgap)] as Point,
+      w: mw,
+      h: mh,
+    }));
+  } else {
+    const tw = m >= 3 ? 94 : m === 2 ? 104 : 112;
+    const mw = m >= 3 ? 80 : m === 2 ? 98 : 112;
+    const ew = m >= 3 ? 102 : m === 2 ? 114 : 124;
+    const gap = m >= 3 ? 12 : m === 2 ? 22 : 30;
+    const h = m >= 3 ? 60 : 68;
+    const total = tw + m * mw + ew + (m + 1) * gap;
+    let x = (BOARD_W - total) / 2;
+    const y = midY - h / 2;
+    triggerBox = { at: [x, y], w: tw, h };
+    x += tw + gap;
+    mech = mechanism.map((item) => {
+      const slot = { item, at: [x, y] as Point, w: mw, h };
+      x += mw + gap;
+      return slot;
+    });
+    effectBox = { at: [x, y], w: ew, h };
+  }
+
+  const endpoints: Record<string, string[]> = {};
   entries.push({ id: trigger.id, actions: itemMark(trigger, triggerBox.at, triggerBox.w, triggerBox.h, 1) });
   order.push(trigger.id);
 
-  if (variant === "fan") {
+  if (fan) {
     for (const slot of mech) {
       endpoints[slot.item.id] = [trigger.id];
       const ends = edge(
@@ -510,7 +587,7 @@ const cause: LayoutFn = (raw, variant = "chain") => {
     }
     const effectActions: BoardAction[] = [];
     const sources = mech.length ? mech : [{ item: trigger, ...triggerBox }];
-    endpoints[effect.id] = mech.length ? mech.map((m) => m.item.id) : [trigger.id];
+    endpoints[effect.id] = mech.length ? mech.map((slot) => slot.item.id) : [trigger.id];
     for (const source of sources) {
       const ends = edge(
         markBox(source.item, source.at, source.w, source.h),
@@ -576,11 +653,11 @@ const plot: LayoutFn = (raw, variant) => {
   const kind = variant === "line" ? "line" : variant === "bars" ? "bars" : rawKind;
 
   if (variant === "horizontalBars") {
-    const left = 104;
-    const right = 484;
-    const top = 48;
-    const bottom = 322;
-    const room = right - left - 54;
+    const left = 112;
+    const right = 490;
+    const top = 64;
+    const bottom = 316;
+    const room = right - left - 60;
     const max = Math.max(1e-9, ...values.map((v) => Math.max(0, v.value)), threshold ?? 0);
     const slot = (bottom - top) / values.length;
     const axes: BoardAction[] = [
@@ -588,7 +665,7 @@ const plot: LayoutFn = (raw, variant) => {
       { op: "stroke", points: [[left, bottom], [right, bottom]], tone: "muted" },
     ];
     if (yLabel) {
-      axes.push({ op: "text", text: fitLabel(yLabel, 170, 12), at: [left, 20], small: true, tone: "muted" });
+      axes.push({ op: "text", text: fitLabel(yLabel, 170, 12), at: [left, 46], small: true, tone: "muted" });
     }
     if (threshold !== undefined) {
       const x = left + (Math.max(0, threshold) / max) * room;
@@ -598,25 +675,33 @@ const plot: LayoutFn = (raw, variant) => {
         axes.push({
           op: "text",
           text: fitted,
-          at: [right - textWidth(fitted, 12) - 4, 20],
+          at: [right - textWidth(fitted, 12) - 4, 46],
           small: true,
           tone: 5,
         });
       }
     }
-    const entries: Entry[] = [{ id: "axes", actions: axes }];
-    const order = ["axes"];
+    const grid: BoardAction[] = [0.25, 0.5, 0.75].map((frac) => ({
+      op: "stroke" as const,
+      points: [[left + room * frac, top], [left + room * frac, bottom]] as Point[],
+      tone: "muted" as const,
+    }));
+    const entries: Entry[] = [
+      { id: "axes", actions: axes },
+      { id: "grid", actions: grid },
+    ];
+    const order = ["axes", "grid"];
     values.forEach((v, i) => {
       const cy = top + slot * (i + 0.5);
-      const barH = Math.min(34, slot * 0.6);
+      const barH = Math.min(34, slot * 0.62);
       const len = Math.max(2, (Math.max(0, v.value) / max) * room);
-      const fitted = fitLabel(v.label, 92, 12);
+      const fitted = fitLabel(v.label, 96, 12);
       const labelW = textWidth(fitted, 12);
       entries.push({
         id: `v${i}`,
         actions: [
           { op: "box", at: [left, cy - barH / 2], w: len, h: barH, tone: 1 },
-          { op: "text", text: fitted, at: [Math.max(4, left - labelW - 8), cy - 8], small: true, tone: "muted" },
+          { op: "text", text: fitted, at: [Math.max(4, left - labelW - 10), cy - 8], small: true, tone: "muted" },
           { op: "text", text: formatValue(v.value), at: [Math.min(right - 12, left + len + 8), cy - 8], small: true },
         ],
       });
@@ -627,8 +712,8 @@ const plot: LayoutFn = (raw, variant) => {
 
   const left = 64;
   const right = 492;
-  const top = 52;
-  const base = 304;
+  const top = 74;
+  const base = 306;
   const room = base - top - 18;
   const max = Math.max(1e-9, ...values.map((v) => Math.max(0, v.value)), threshold ?? 0);
   const slot = (right - left) / values.length;
@@ -637,7 +722,7 @@ const plot: LayoutFn = (raw, variant) => {
     { op: "stroke", points: [[left, base], [right, base]], tone: "muted" },
     { op: "stroke", points: [[left, top], [left, base]], tone: "muted" },
   ];
-  if (yLabel) axes.push({ op: "text", text: fitLabel(yLabel, 170, 12), at: [left, 20], small: true, tone: "muted" });
+  if (yLabel) axes.push({ op: "text", text: fitLabel(yLabel, 170, 12), at: [left, 48], small: true, tone: "muted" });
   if (threshold !== undefined) {
     const y = base - (Math.max(0, threshold) / max) * room;
     axes.push({ op: "stroke", points: [[left, y], [right, y]], tone: 5 });
@@ -646,32 +731,41 @@ const plot: LayoutFn = (raw, variant) => {
       axes.push({
         op: "text",
         text: fitted,
-        at: [right - textWidth(fitted, 12) - 4, 20],
+        at: [right - textWidth(fitted, 12) - 4, Math.max(46, y - 16)],
         small: true,
         tone: 5,
       });
     }
   }
+  const grid: BoardAction[] = [0.25, 0.5, 0.75].map((frac) => ({
+    op: "stroke" as const,
+    points: [[left, base - room * frac], [right, base - room * frac]] as Point[],
+    tone: "muted" as const,
+  }));
 
-  const entries: Entry[] = [{ id: "axes", actions: axes }];
-  const order = ["axes"];
+  const entries: Entry[] = [
+    { id: "axes", actions: axes },
+    { id: "grid", actions: grid },
+  ];
+  const order = ["axes", "grid"];
   const points = values.map((v, i) => [
     left + slot * (i + 0.5),
     base - (Math.max(0, v.value) / max) * room,
   ] as Point);
 
   if (kind === "bars") {
-    const barW = Math.min(48, slot * 0.6);
+    const barW = Math.min(52, slot * 0.6);
     values.forEach((v, i) => {
       const [cx, y] = points[i];
       const h = Math.max(2, base - y);
       const valueText = formatValue(v.value);
+      const label = fitLabel(v.label, slot - 6, 12);
       entries.push({
         id: `v${i}`,
         actions: [
           { op: "box", at: [cx - barW / 2, base - h], w: barW, h, tone: 1 },
-          { op: "text", text: valueText, at: [centeredText(valueText, cx, 12), base - h - 18], small: true },
-          { op: "text", text: fitLabel(v.label, slot - 6, 12), at: [centeredText(fitLabel(v.label, slot - 6, 12), cx, 12), base + 8], small: true, tone: "muted" },
+          { op: "text", text: valueText, at: [centeredText(valueText, cx, 12), Math.max(46, base - h - 18)], small: true },
+          { op: "text", text: label, at: [centeredText(label, cx, 12), base + 10], small: true, tone: "muted" },
         ],
       });
       order.push(`v${i}`);
@@ -683,9 +777,10 @@ const plot: LayoutFn = (raw, variant) => {
       if (i > 0) {
         actions.push({ op: "stroke", points: [points[i - 1], [cx, y]], tone: 1 });
       }
-      actions.push({ op: "circle", at: [cx, y], r: 4, tone: 1 });
-      actions.push({ op: "text", text: formatValue(v.value), at: [centeredText(formatValue(v.value), cx, 12), y - 18], small: true });
-      actions.push({ op: "text", text: fitLabel(v.label, slot - 6, 12), at: [centeredText(fitLabel(v.label, slot - 6, 12), cx, 12), base + 8], small: true, tone: "muted" });
+      actions.push({ op: "circle", at: [cx, y], r: 5, tone: 1 });
+      actions.push({ op: "text", text: formatValue(v.value), at: [centeredText(formatValue(v.value), cx, 12), Math.max(46, y - 18)], small: true });
+      const label = fitLabel(v.label, slot - 6, 12);
+      actions.push({ op: "text", text: label, at: [centeredText(label, cx, 12), base + 10], small: true, tone: "muted" });
       entries.push({ id: `v${i}`, actions });
       order.push(`v${i}`);
     });
@@ -705,26 +800,28 @@ const hierarchy: LayoutFn = (raw, variant = "tree") => {
 
   const entries: Entry[] = [];
   const order: string[] = [];
-  const h = 42;
   const columns = variant === "columns";
   const levelCount = Math.max(1, levels.length);
-  const yPitch = (BOARD_H - 2 * M - h) / Math.max(1, levelCount - 1);
-  const yFor = (level: number) => M + level * yPitch;
-  const columnStep = (BOARD_W - 2 * M - 124) / Math.max(1, levelCount - 1);
+  const contentH = BOTTOM - TOP;
+  const h = columns ? 46 : levelCount <= 2 ? 56 : levelCount === 3 ? 52 : 46;
+  const yPitch = (contentH - h) / Math.max(1, levelCount - 1);
+  const yFor = (level: number) => TOP + level * yPitch;
+  const colW = 116;
+  const columnStep = (BOARD_W - 2 * M - colW) / Math.max(1, levelCount - 1);
 
   const placed = new Map<string, { at: Point; w: number }>();
   levels.forEach((nodes, level) => {
     if (columns) {
-      const w = 124;
-      const pitch = Math.min(54, (BOARD_H - 40 - h) / Math.max(1, nodes.length - 1));
-      const total = (nodes.length - 1) * pitch;
-      const y0 = (BOARD_H - (h + total)) / 2;
-      const x = 24 + level * columnStep;
-      nodes.forEach((node, i) => placed.set(node.id, { at: [x, y0 + i * pitch], w }));
+      const pitch = Math.min(54, (contentH - h) / Math.max(1, nodes.length - 1));
+      const total = (nodes.length - 1) * pitch + h;
+      const y0 = TOP + (contentH - total) / 2;
+      const x = M + level * columnStep;
+      nodes.forEach((node, i) => placed.set(node.id, { at: [x, y0 + i * pitch], w: colW }));
       return;
     }
     const gap = 14;
-    const w = Math.max(36, Math.min(104, (BOARD_W - 2 * M - (nodes.length - 1) * gap) / nodes.length));
+    const cap = level === 0 ? 132 : 128;
+    const w = Math.max(44, Math.min(cap, (BOARD_W - 2 * M - (nodes.length - 1) * gap) / nodes.length));
     const total = nodes.length * w + (nodes.length - 1) * gap;
     const x0 = (BOARD_W - total) / 2;
     nodes.forEach((node, i) => placed.set(node.id, { at: [x0 + i * (w + gap), yFor(level)], w }));
@@ -773,26 +870,50 @@ const timeline: LayoutFn = (raw, variant = "horizontal") => {
   const { events } = raw as { events: PatternItem[] };
   const n = events.length;
   const vertical = variant === "vertical";
+  const midY = (TOP + BOTTOM) / 2;
   const line: BoardAction[] = vertical
-    ? [{ op: "stroke", points: [[116, 32], [116, 328]], tone: "muted", arrow: true }]
-    : [{ op: "stroke", points: [[48, 194], [472, 194]], tone: "muted", arrow: true }];
+    ? [{ op: "stroke", points: [[96, TOP + 2], [96, BOTTOM - 8]], tone: "muted", arrow: true }]
+    : [{ op: "stroke", points: [[40, midY], [480, midY]], tone: "muted", arrow: true }];
   const entries: Entry[] = [{ id: "timeline:line", actions: line }];
   const order = ["timeline:line"];
-  const w = 100;
-  const h = 44;
+
+  if (vertical) {
+    const h = n <= 3 ? 56 : n === 4 ? 52 : n === 5 ? 46 : 42;
+    const x = 132;
+    const w = 340;
+    const top = TOP + h / 2 + 2;
+    const bottom = BOTTOM - h / 2 - 8;
+    events.forEach((event, i) => {
+      const cy = top + (i * (bottom - top)) / Math.max(1, n - 1);
+      const tone = toneOf(event, 2);
+      const actions: BoardAction[] = [
+        { op: "stroke", points: [[96, cy], [x, cy]], tone: "muted" },
+        { op: "circle", at: [96, cy], r: 8, tone },
+        ...itemMark(event, [x, cy - h / 2], w, h, tone),
+      ];
+      entries.push({ id: event.id, actions });
+      order.push(event.id);
+    });
+    return { entries, order };
+  }
+
+  const w = n === 2 ? 170 : n === 3 ? 128 : n === 4 ? 100 : n === 5 ? 76 : 64;
+  const h = n <= 3 ? 56 : n === 4 ? 52 : n === 5 ? 46 : 42;
+  const gap = n === 2 ? 40 : n === 3 ? 20 : n === 4 ? 18 : n === 5 ? 14 : 10;
+  const total = n * w + (n - 1) * gap;
+  const x0 = (BOARD_W - total) / 2;
+  const stem = 18;
 
   events.forEach((event, i) => {
-    const actions: BoardAction[] = [];
-    if (vertical) {
-      const y = 60 + (i * 240) / Math.max(1, n - 1);
-      actions.push({ op: "circle", at: [116, y], r: 8, tone: toneOf(event, 2) });
-      actions.push(...itemMark(event, [156, y - h / 2], 190, h, toneOf(event, 2)));
-    } else {
-      const x = 80 + (i * (BOARD_W - 160)) / Math.max(1, n - 1);
-      const boxY = n > 4 && i % 2 === 1 ? 236 : 108;
-      actions.push({ op: "circle", at: [x, 194], r: 8, tone: toneOf(event, 2) });
-      actions.push(...itemMark(event, [x - w / 2, boxY], w, h, toneOf(event, 2)));
-    }
+    const x = x0 + w / 2 + i * (w + gap);
+    const tone = toneOf(event, 2);
+    const above = i % 2 === 0;
+    const boxY = above ? midY - stem - h : midY + stem;
+    const actions: BoardAction[] = [
+      { op: "stroke", points: [[x, above ? boxY + h : boxY], [x, midY]], tone: "muted" },
+      { op: "circle", at: [x, midY], r: 8, tone },
+      ...itemMark(event, [x - w / 2, boxY], w, h, tone),
+    ];
     entries.push({ id: event.id, actions });
     order.push(event.id);
   });
@@ -803,11 +924,14 @@ const timeline: LayoutFn = (raw, variant = "horizontal") => {
 const build: LayoutFn = (raw, variant = "stack") => {
   const { layers } = raw as { layers: PatternItem[] };
   const n = layers.length;
-  const h = 48;
-  const gap = 14;
+  const h = n >= 5 ? 46 : 52;
+  const gap = n >= 5 ? 10 : 14;
+  const total = n * h + (n - 1) * gap;
+  const y0 = TOP + (BOTTOM - TOP - total) / 2;
+  const pyramid = variant === "pyramid";
   const entries: Entry[] = layers.map((layer, i) => {
-    const w = variant === "pyramid" ? 150 + (n - 1 - i) * 35 : 240;
-    const y = 302 - (i + 1) * h - i * gap;
+    const w = pyramid ? 170 + (n - 1 - i) * 50 : 300 - i * 22;
+    const y = y0 + (n - 1 - i) * (h + gap);
     return {
       id: layer.id,
       actions: itemMark(layer, [(BOARD_W - w) / 2, y], w, h, ((i % 5) + 1) as Tone),
@@ -822,20 +946,20 @@ const state: LayoutFn = (raw) => {
     transitions: { id: string; from: string; to: string; label?: string }[];
   };
   const n = states.length;
-  const w = n >= 5 ? 104 : 116;
-  const h = 46;
+  const two = n === 2;
+  const w = two ? 150 : 120;
+  const h = two ? 64 : 52;
   const cx = BOARD_W / 2;
-  const cy = BOARD_H / 2;
-  const positions: Point[] =
-    n === 2
-      ? [
-          [70, 150],
-          [334, 150],
-        ]
-      : states.map((_, i) => {
-          const angle = -Math.PI / 2 + (i * 2 * Math.PI) / n;
-          return [cx + 150 * Math.cos(angle) - w / 2, cy + 100 * Math.sin(angle) - h / 2];
-        });
+  const cy = (TOP + BOTTOM) / 2;
+  const positions: Point[] = two
+    ? [
+        [44, cy - h / 2],
+        [326, cy - h / 2],
+      ]
+    : states.map((_, i) => {
+        const angle = -Math.PI / 2 + (i * 2 * Math.PI) / n;
+        return [cx + 160 * Math.cos(angle) - w / 2, cy + 112 * Math.sin(angle) - h / 2];
+      });
   const entries: Entry[] = states.map((item, i) => ({
     id: item.id,
     actions: itemMark(item, positions[i], w, h, ((i % 5) + 1) as Tone),
@@ -855,16 +979,20 @@ const state: LayoutFn = (raw) => {
     const actions: BoardAction[] = [];
     if (transition.from === transition.to) {
       const center = centerOf(fromPos, w, h);
-      const below = center[1] > BOARD_H / 2;
-      const edgeY = below ? fromPos[1] + h : fromPos[1];
-      const archY = below ? edgeY + 30 : edgeY - 30;
+      const preferBelow = center[1] > BOARD_H / 2;
+      const topEdge = fromPos[1];
+      const bottomEdge = fromPos[1] + h;
+      const canAbove = topEdge - 34 >= TOP;
+      const below = preferBelow || !canAbove;
+      const edgeY = below ? bottomEdge : topEdge;
+      const archY = below ? Math.min(BOTTOM - 8, edgeY + 32) : edgeY - 32;
       actions.push({
         op: "stroke",
         points: [
-          [center[0] - 18, edgeY],
-          [center[0] - 28, archY],
-          [center[0] + 28, archY],
-          [center[0] + 18, edgeY],
+          [center[0] - 20, edgeY],
+          [center[0] - 32, archY],
+          [center[0] + 32, archY],
+          [center[0] + 20, edgeY],
         ],
         arrow: true,
         tone,
@@ -876,7 +1004,7 @@ const state: LayoutFn = (raw) => {
           text: label,
           at: [
             centeredText(label, center[0], 12),
-            below ? Math.min(BOARD_H - 16, edgeY + 34) : Math.max(4, edgeY - 48),
+            below ? Math.min(BOARD_H - 12, archY + 14) : Math.max(TOP, archY - 14),
           ],
           small: true,
           tone: "muted",
@@ -891,7 +1019,7 @@ const state: LayoutFn = (raw) => {
         (other) => other.from === transition.to && other.to === transition.from,
       );
       const curved = hasReverse;
-      const bend = hasReverse ? 32 : undefined;
+      const bend = hasReverse ? 34 : undefined;
       const arrowLen = Math.hypot(ends.to[0] - ends.from[0], ends.to[1] - ends.from[1]);
       const ringDistance = Math.min(Math.abs(fi - ti), n - Math.abs(fi - ti));
       actions.push({
@@ -909,7 +1037,7 @@ const state: LayoutFn = (raw) => {
                 11,
               ),
               ...(curved
-                ? { labelAt: curveLabelAt(ends.from, ends.to, bend ?? 32) }
+                ? { labelAt: curveLabelAt(ends.from, ends.to, bend ?? 34) }
                 : n >= 3
                   ? { labelAt: straightLabelAt(ends.from, ends.to, 8, ringDistance > 1 ? 0.3 : 0.5) }
                   : {}),
@@ -930,17 +1058,17 @@ const network: LayoutFn = (raw) => {
     edges: { id: string; from: string; to: string; label?: string }[];
   };
   const n = nodes.length;
-  const w = n >= 6 ? 96 : 108;
-  const h = n >= 6 ? 40 : 44;
+  const w = n === 2 ? 140 : n >= 6 ? 100 : 114;
+  const h = n === 2 ? 56 : n >= 6 ? 44 : 50;
   const cx = BOARD_W / 2;
-  const cy = BOARD_H / 2;
-  const rx = n >= 6 ? 168 : 155;
-  const ry = n >= 6 ? 112 : 104;
+  const cy = (TOP + BOTTOM) / 2;
+  const rx = n >= 6 ? 166 : 158;
+  const ry = n >= 6 ? 112 : 108;
   const positions: Point[] =
     n === 2
       ? [
-          [74, 158],
-          [338, 158],
+          [40, cy - h / 2],
+          [340, cy - h / 2],
         ]
       : nodes.map((_, i) => {
           const angle = -Math.PI / 2 + (i * 2 * Math.PI) / n;
@@ -1020,47 +1148,37 @@ const quadrant: LayoutFn = (raw) => {
     items: (PatternItem & { x: number; y: number })[];
     quadrants?: [string, string, string, string];
   };
+  const titleSpots: Point[] = [
+    [36, 62],
+    [376, 62],
+    [36, 318],
+    [376, 318],
+  ];
   const axes: BoardAction[] = [
     { op: "stroke", points: [[260, 330], [260, 26]], tone: "muted", arrow: true },
     { op: "stroke", points: [[26, 180], [494, 180]], tone: "muted", arrow: true },
-    { op: "text", text: fitLabel(xLabel, 200, 12), at: [centeredText(fitLabel(xLabel, 200, 12), 260, 12), 336], small: true, tone: "muted" },
-    { op: "text", text: fitLabel(yLabel, 180, 12), at: [M, 8], small: true, tone: "muted" },
+    { op: "text", text: fitLabel(xLabel, 200, 12), at: [centeredText(fitLabel(xLabel, 200, 12), 260, 12), 340], small: true, tone: "muted" },
+    { op: "text", text: fitLabel(yLabel, 180, 12), at: [M, 46], small: true, tone: "muted" },
   ];
+  const placed: { x: number; y: number; w: number; h: number }[] = [];
   if (quadrants) {
-    const spots: Point[] = [
-      [44, 34],
-      [392, 34],
-      [44, 322],
-      [392, 322],
-    ];
     quadrants.forEach((label, i) => {
-      axes.push({ op: "text", text: fitLabel(label, 118, 12), at: spots[i], small: true, tone: "muted" });
+      const fitted = fitLabel(label, 118, 12);
+      axes.push({ op: "text", text: fitted, at: titleSpots[i], small: true, tone: "muted" });
+      placed.push({ x: titleSpots[i][0], y: titleSpots[i][1], w: textWidth(fitted, 12), h: 12 });
     });
   }
   const entries: Entry[] = [{ id: "axes", actions: axes }];
   const order = ["axes"];
-  const boxW = items.length >= 4 ? 84 : 100;
-  const boxH = items.length >= 4 ? 30 : 36;
-  const placed: { x: number; y: number; w: number; h: number }[] = [];
-  if (quadrants) {
-    const spots: Point[] = [
-      [44, 34],
-      [392, 34],
-      [44, 322],
-      [392, 322],
-    ];
-    quadrants.forEach((label, i) => {
-      const fitted = fitLabel(label, 118, 12);
-      placed.push({ x: spots[i][0], y: spots[i][1], w: textWidth(fitted, 12), h: 12 });
-    });
-  }
+  const boxW = items.length >= 4 ? 96 : 112;
+  const boxH = items.length >= 4 ? 36 : 42;
   const hits = (x: number, y: number) =>
     placed.some((r) => x < r.x + r.w + 2 && x + boxW + 2 > r.x && y < r.y + r.h + 2 && y + boxH + 2 > r.y);
-  const clampX = (x: number) => Math.max(26, Math.min(494 - boxW, x));
-  const clampY = (y: number) => Math.max(26, Math.min(334 - boxH, y));
+  const clampX = (x: number) => Math.max(22, Math.min(498 - boxW, x));
+  const clampY = (y: number) => Math.max(48, Math.min(BOTTOM - 4 - boxH, y));
   const nudges: [number, number][] = [[0, 0]];
   for (let k = 1; k <= 6; k++) {
-    nudges.push([0, -k * (boxH + 4)], [0, k * (boxH + 4)], [-k * (boxW + 4), 0], [k * (boxW + 4), 0]);
+    nudges.push([0, -k * (boxH + 6)], [0, k * (boxH + 6)], [-k * (boxW + 6), 0], [k * (boxW + 6), 0]);
   }
   items.forEach((item, i) => {
     const px = 96 + (Math.max(0, Math.min(100, item.x)) / 100) * 328;
@@ -1089,18 +1207,27 @@ const quadrant: LayoutFn = (raw) => {
 const steps: LayoutFn = (raw) => {
   const { steps: items } = raw as { steps: PatternItem[] };
   const n = items.length;
-  const spacing = 64;
-  const h = 42;
-  const total = n * h + (n - 1) * (spacing - h);
-  const y0 = (BOARD_H - total) / 2;
+  const h = 48;
+  const pitch = n === 2 ? 110 : n === 3 ? 90 : n === 4 ? 74 : 62;
+  const total = (n - 1) * pitch + h;
+  const y0 = TOP + (BOTTOM - TOP - total) / 2;
+  const cx = 88;
+  const cardX = 122;
+  const cardW = 326;
   const entries: Entry[] = items.map((item, i) => {
-    const y = y0 + i * spacing;
+    const y = y0 + i * pitch;
+    const cy = y + h / 2;
     const actions: BoardAction[] = [];
-    if (i > 0) {
-      actions.push({ op: "arrow", from: [260, y - spacing + h], to: [260, y], tone: 2, curve: false });
+    if (i === 0) {
+      actions.push({
+        op: "stroke",
+        points: [[cx, cy], [cx, y0 + (n - 1) * pitch + h / 2]],
+        tone: "muted",
+      });
     }
-    actions.push({ op: "circle", at: [72, y + h / 2], r: 14, label: String(i + 1), tone: 2 });
-    actions.push(...itemMark(item, [116, y], 288, h, toneOf(item, ((i % 5) + 1) as Tone)));
+    actions.push({ op: "stroke", points: [[cx + 15, cy], [cardX, cy]], tone: "muted" });
+    actions.push({ op: "circle", at: [cx, cy], r: 15, label: String(i + 1), tone: 2 });
+    actions.push(...itemMark(item, [cardX, y], cardW, h, toneOf(item, ((i % 5) + 1) as Tone)));
     return { id: item.id, actions };
   });
   return { entries, order: items.map((item) => item.id) };
@@ -1251,6 +1378,7 @@ export function compilePattern(scene: PatternScene): BoardScene {
       write,
       ...(focus.length ? { focus } : {}),
       hold: patternBeat.hold ?? 0.45,
+      ...(patternBeat.simulation !== undefined ? { simulation: patternBeat.simulation } : {}),
       ...(patternBeat.audio ? { audio: patternBeat.audio } : {}),
     });
   });
@@ -1484,6 +1612,7 @@ export function validatePatternScene(value: unknown): string | null {
     if (!isObject(beat) || typeof beat.say !== "string" || beat.say.trim().length === 0 || beat.say.length > 500) return "invalid beat";
     if ("write" in beat) return "pattern beat cannot carry write";
     if (beat.hold !== undefined && (!isFiniteNum(beat.hold) || beat.hold < 0 || beat.hold > 5)) return "invalid hold";
+    if (beat.simulation !== undefined && !isBeatSimulation(beat.simulation)) return "invalid simulation";
     for (const key of ["reveal", "focus"] as const) {
       const refs = beat[key];
       if (refs === undefined) continue;

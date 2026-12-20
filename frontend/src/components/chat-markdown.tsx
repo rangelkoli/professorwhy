@@ -42,7 +42,7 @@ const markdownComponents: Components = {
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      className="underline underline-offset-2 hover:text-[#5B3FD0]"
+      className="underline underline-offset-2 hover:text-brand"
     >
       {children}
     </a>

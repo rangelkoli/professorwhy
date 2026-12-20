@@ -228,8 +228,8 @@ export function Chat({
                     key={prompt}
                     type="button"
                     disabled={busy}
-                    onClick={() => setDraft({ text: prompt, seq: Date.now() })}
-                    className="rounded-full border border-border bg-card px-3.5 py-1.5 text-xs text-foreground/85 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-[#7251FA]/40 hover:bg-[#7251FA]/[0.04] hover:text-foreground disabled:opacity-50"
+                    onClick={() => setDraft((prev) => ({ text: prompt, seq: (prev?.seq ?? 0) + 1 }))}
+                    className="rounded-full border border-border bg-card px-3.5 py-1.5 text-xs text-foreground/85 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-brand/40 hover:bg-brand/[0.04] hover:text-foreground disabled:opacity-50"
                   >
                     {prompt}
                   </button>

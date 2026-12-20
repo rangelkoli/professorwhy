@@ -51,11 +51,11 @@ export function ObjectivesPopover({ objectives }: { objectives: CanvasObjective[
                   key={item.id}
                   className={`flex items-start gap-2 rounded-xl border px-2.5 py-1.5 text-sm ${
                     item.mastered
-                      ? "border-[#5B3FD0] bg-[#5B3FD0]/10 text-foreground"
+                      ? "border-brand bg-brand/10 text-foreground"
                       : "border-border text-muted-foreground"
                   }`}
                 >
-                  <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-[#5B3FD0]">
+                  <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-brand">
                     {item.mastered ? (
                       <Check aria-hidden="true" className="size-4" />
                     ) : (

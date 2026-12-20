@@ -97,7 +97,7 @@ function Preview({ kind, code }: { kind: ArtifactKind; code: string }) {
           {hasBeats(scene) ? (
             <BoardPlayer scene={scene} />
           ) : (
-            <SceneView scene={scene} className="block max-w-none" />
+            <SceneView scene={scene} className="block max-w-full" />
           )}
         </div>
       </PreviewBoundary>

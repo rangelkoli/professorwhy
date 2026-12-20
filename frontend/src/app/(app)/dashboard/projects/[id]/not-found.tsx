@@ -9,7 +9,7 @@ export default function ProjectNotFound() {
       </p>
       <Link
         href="/dashboard"
-        className="mt-4 inline-flex rounded-full bg-[#5B3FD0] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#7251FA]"
+        className="mt-4 inline-flex rounded-full bg-brand-solid px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-brand-solid-hover"
       >
         Back to dashboard
       </Link>

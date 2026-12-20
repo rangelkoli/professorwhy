@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { BOARD_H, BOARD_W, visibleMarks } from "./board.ts";
 import { PATTERN_SCENES, VARIANT_SCENES } from "./pattern-fixtures.ts";
-import { compilePattern } from "./patterns.ts";
+import { compilePattern, validatePatternScene } from "./patterns.ts";
 import { isPatternScene, PATTERN_NAMES } from "./scene.ts";
 
 const inBounds = (action) => {
@@ -217,6 +217,21 @@ test("re-revealing an id does not draw its marks again", () => {
   const second = compiled.beats[1].write;
   assert.equal(second.filter((a) => a.id === "a").length, 0);
   assert.equal(second.filter((a) => a.op === "box" && a.id === "b").length, 1);
+});
+
+test("pattern compilation carries a beat simulation into the board scene", () => {
+  const simulation = {
+    kind: "motion",
+    seconds: 2,
+    tracks: [{ label: "Cart", object: "cart", speed: 0, acceleration: 3 }],
+  };
+  const compiled = compilePattern({
+    title: "Moving carts",
+    pattern: "flow",
+    data: { items: [{ id: "a", label: "Start" }, { id: "b", label: "Finish" }] },
+    beats: [{ say: "The cart starts moving.", reveal: ["a"], simulation }],
+  });
+  assert.deepEqual(compiled.beats[0].simulation, simulation);
 });
 
 test("notes live inside box marks and trace label does not follow the pointer", () => {
@@ -777,4 +792,30 @@ test("cause fan reveals prerequisites before its effect", () => {
   assert.ok(ids.indexOf("t") < ids.indexOf("e"));
   assert.ok(ids.indexOf("m0") < ids.indexOf("e"));
   assert.ok(ids.indexOf("m1") < ids.indexOf("e"));
+});
+
+test("validatePatternScene rejects malformed pattern scenes", () => {
+  const base = {
+    title: "Flow",
+    pattern: "flow",
+    data: { items: [{ id: "a", label: "A" }, { id: "b", label: "B" }] },
+    beats: [{ say: "A then B.", reveal: ["a"], focus: ["a"] }],
+  };
+  assert.equal(validatePatternScene(base), null);
+  assert.match(validatePatternScene({ ...base, pattern: "nope" }), /unknown pattern/);
+  assert.match(validatePatternScene({ ...base, variant: "bogus" }), /variant/);
+  assert.match(
+    validatePatternScene({
+      ...base,
+      data: { items: [{ id: "a", label: "A" }, { id: "a", label: "B" }] },
+    }),
+    /duplicate/,
+  );
+  assert.match(
+    validatePatternScene({
+      ...base,
+      beats: [{ say: "A.", reveal: ["a"], focus: ["a"], write: [] }],
+    }),
+    /cannot carry write/,
+  );
 });

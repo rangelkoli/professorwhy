@@ -1,5 +1,7 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono, Shantell_Sans } from "next/font/google";
+
+import { ThemeInit } from "@/components/theme-toggle";
 
 // ponytail: the landing page draws in Gabarito and Shantell only, so the app fonts load when used
 const geistSans = Geist({
@@ -27,13 +29,23 @@ export const metadata: Metadata = {
     "professorwhy explains your question step by step on a whiteboard, then quizzes you on what stuck.",
 };
 
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  interactiveWidget: "resizes-content",
+};
+
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
+      suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} ${shantellSans.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="min-h-full flex flex-col">
+        <ThemeInit />
+        {children}
+      </body>
     </html>
   );
 }

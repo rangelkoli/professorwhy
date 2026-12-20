@@ -10,6 +10,7 @@ import {
   parseSceneCode,
   svgDataUri,
 } from "./artifact.ts";
+import { isBeatSimulation } from "./scene.ts";
 
 test("artifactKind only accepts the three visual fences", () => {
   assert.equal(artifactKind("scene"), "scene");
@@ -56,6 +57,53 @@ test("parseSceneCode accepts a board script and rejects malformed beats", () => 
     parseSceneCode(JSON.stringify({ beats: [{ say: "Edges.", write: [] }], edges: [] })),
     null,
   );
+});
+
+test("beat simulations validate their bounds and survive raw scene parsing", () => {
+  const motion = {
+    kind: "motion",
+    seconds: 2,
+    tracks: [
+      { label: "Empty cart", object: "cart", speed: 0, acceleration: 4 },
+      { label: "Loaded cart", object: "cart", speed: 0, acceleration: 2 },
+    ],
+  };
+  const change = { kind: "change", unit: "m/s²", tracks: [{ label: "Speed", start: 0, end: 12 }] };
+  const transfer = { kind: "transfer", label: "Package", stops: ["Depot", "Hub", "Store"] };
+  for (const simulation of [motion, change, transfer]) {
+    assert.equal(isBeatSimulation(simulation), true);
+    const scene = { beats: [{ say: "Watch the result.", write: [{ op: "clear" }], simulation }] };
+    assert.deepEqual(parseSceneCode(JSON.stringify(scene)).beats[0].simulation, simulation);
+  }
+  const pattern = {
+    title: "Motion",
+    pattern: "flow",
+    data: { items: [{ id: "a", label: "Start" }, { id: "b", label: "Finish" }] },
+    beats: [{ say: "The carts move.", reveal: ["a"], simulation: motion }],
+  };
+  assert.deepEqual(parseSceneCode(JSON.stringify(pattern)).beats[0].simulation, motion);
+  assert.equal(
+    parseSceneCode(JSON.stringify({ ...pattern, beats: [{ ...pattern.beats[0], simulation: { ...motion, seconds: 0 } }] })),
+    null,
+  );
+
+  const invalid = [
+    { ...motion, seconds: 0.09 },
+    { ...motion, tracks: [{ ...motion.tracks[0], speed: -1 }] },
+    { ...motion, tracks: [{ ...motion.tracks[0], acceleration: 1e9 + 1 }] },
+    { ...motion, tracks: [{ ...motion.tracks[0], speed: 0, acceleration: 0 }] },
+    { ...change, tracks: [{ label: "Same", start: 2, end: 2 }] },
+    { ...change, unit: "meters/sec" },
+    { ...transfer, stops: ["Depot", "Depot"] },
+    { ...transfer, stops: ["A", "B", "C", "D", "E"] },
+  ];
+  for (const simulation of invalid) {
+    assert.equal(isBeatSimulation(simulation), false);
+    assert.equal(
+      parseSceneCode(JSON.stringify({ beats: [{ say: "Bad simulation.", write: [{ op: "clear" }], simulation }] })),
+      null,
+    );
+  }
 });
 
 test("parseSceneCode accepts pattern scenes and new board actions", () => {

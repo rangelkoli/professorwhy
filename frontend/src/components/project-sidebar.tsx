@@ -2,6 +2,7 @@
 
 import { UserAvatar, useClerk } from "@clerk/nextjs";
 import {
+  AudioLines,
   Check,
   ChevronRight,
   ListChecks,
@@ -17,12 +18,41 @@ import {
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useSyncExternalStore } from "react";
+
+const noopSubscribe = () => () => {};
+const groupListeners = new Set<() => void>();
+
+function subscribeGroups(listener: () => void) {
+  groupListeners.add(listener);
+  return () => {
+    groupListeners.delete(listener);
+  };
+}
+
+function readGroupsSnapshot() {
+  try {
+    return localStorage.getItem("pw_project_groups") ?? "{}";
+  } catch {
+    return "{}";
+  }
+}
+
+function writeGroups(next: Record<string, boolean>) {
+  try {
+    localStorage.setItem("pw_project_groups", JSON.stringify(next));
+  } catch {
+    // Storage may be unavailable; grouping still works for this session.
+  }
+  for (const listener of groupListeners) listener();
+}
 
 import type { Project, Topic } from "@/lib/projects";
 import { DueCount } from "@/components/due-label";
 import { preloadNoteEditor } from "@/components/project-notes";
+import { ProjectIllustration } from "@/components/project-illustration";
 import { ProjectLogo } from "@/components/project-logo";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Sidebar,
@@ -54,8 +84,8 @@ function TopicMark({ status }: { status: Topic["status"] }) {
 
   if (status === "current") {
     return (
-      <span className="flex size-4 shrink-0 items-center justify-center rounded-full border-2 border-[#7251FA] bg-sidebar">
-        <span className="size-1 rounded-full bg-[#7251FA]" />
+      <span className="flex size-4 shrink-0 items-center justify-center rounded-full border-2 border-brand bg-sidebar">
+        <span className="size-1 rounded-full bg-brand-solid" />
       </span>
     );
   }
@@ -77,33 +107,22 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
   const searchParams = useSearchParams();
   const currentProjectId = pathname.match(/^\/dashboard\/projects\/([^/]+)/)?.[1];
   const isDashboardHome = pathname === "/dashboard";
-  const isMastery = pathname === "/dashboard/mastery";
+  const isKnowledge = pathname === "/dashboard/knowledge";
   const isNotes = pathname === "/dashboard/notes";
   const isChat = pathname === "/dashboard/chat";
   const isNew = pathname === "/dashboard/new";
-  const [mounted, setMounted] = useState(false);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [expandedReady, setExpandedReady] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-    try {
-      const saved = localStorage.getItem("pw_project_groups");
-      if (saved) setExpanded(JSON.parse(saved));
-    } catch {
-      // Ignore a corrupt saved map.
+  const mounted = useSyncExternalStore(noopSubscribe, () => true, () => false);
+  const rawExpanded = useSyncExternalStore(subscribeGroups, readGroupsSnapshot, () => "{}");
+  let expanded: Record<string, boolean> = {};
+  try {
+    const parsed: unknown = JSON.parse(rawExpanded);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      expanded = parsed as Record<string, boolean>;
     }
-    setExpandedReady(true);
-  }, []);
-
-  useEffect(() => {
-    if (!expandedReady) return;
-    try {
-      localStorage.setItem("pw_project_groups", JSON.stringify(expanded));
-    } catch {
-      // Storage may be unavailable; grouping still works for this session.
-    }
-  }, [expanded, expandedReady]);
+  } catch {
+    expanded = {};
+  }
+  const expandedReady = mounted;
 
   const wasMobileOpen = useRef(false);
   useEffect(() => {
@@ -116,6 +135,8 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
   useEffect(() => {
     setOpenMobile(false);
   }, [pathname, searchParams, setOpenMobile]);
+
+  if (/^\/dashboard\/projects\/[^/]+$/.test(pathname) && searchParams.get("topic")) return null;
 
   return (
     <Sidebar id={sidebarId} collapsible="icon">
@@ -170,18 +191,18 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
           <SidebarMenuItem>
             <SidebarMenuButton
               asChild
-              aria-label="Mastery map"
-              tooltip="Mastery map"
-              isActive={isMastery}
+              aria-label="All You Need to Know"
+              tooltip="All You Need to Know"
+              isActive={isKnowledge}
               className="font-medium"
             >
               <Link
-                href="/dashboard/mastery"
-                aria-current={isMastery ? "page" : undefined}
+                href="/dashboard/knowledge"
+                aria-current={isKnowledge ? "page" : undefined}
               >
                 <Network />
                 <span className="group-data-[collapsible=icon]:hidden">
-                  Mastery map
+                  All You Need to Know
                 </span>
               </Link>
             </SidebarMenuButton>
@@ -202,6 +223,14 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
               >
                 <NotebookPen />
                 <span className="group-data-[collapsible=icon]:hidden">Notes</span>
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton asChild aria-label="Live whiteboard" tooltip="Live whiteboard" isActive={pathname === "/dashboard/live"} className="font-medium">
+              <Link href="/dashboard/live" aria-current={pathname === "/dashboard/live" ? "page" : undefined}>
+                <AudioLines />
+                <span className="group-data-[collapsible=icon]:hidden">Live whiteboard</span>
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
@@ -250,9 +279,7 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                     key={project.id}
                     asChild
                     open={isOpen}
-                    onOpenChange={(next) =>
-                      setExpanded((prev) => ({ ...prev, [project.id]: next }))
-                    }
+                    onOpenChange={(next) => writeGroups({ ...expanded, [project.id]: next })}
                     className="group/project"
                   >
                     <SidebarMenuItem>
@@ -283,10 +310,17 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                             }
                           }}
                         >
-                          <ProjectLogo
+                          <ProjectIllustration
                             projectId={project.id}
-                            title={project.title}
-                            logo={project.logo}
+                            alt=""
+                            className="size-4 shrink-0 overflow-hidden rounded-[3px]"
+                            fallback={
+                              <ProjectLogo
+                                projectId={project.id}
+                                title={project.title}
+                                logo={project.logo}
+                              />
+                            }
                           />
                           <span className="truncate">{project.title}</span>
                           <span className="ml-auto shrink-0 text-[11px] tabular-nums text-sidebar-foreground/65 group-data-[collapsible=icon]:hidden">
@@ -294,7 +328,7 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                           </span>
                           <DueCount
                             reviewDue={project.review_due}
-                            className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-[#7251FA] px-1 text-[10px] font-medium tabular-nums text-white group-data-[collapsible=icon]:hidden"
+                            className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-brand-solid px-1 text-[10px] font-medium tabular-nums text-white group-data-[collapsible=icon]:hidden"
                           />
                         </Link>
                       </SidebarMenuButton>
@@ -364,7 +398,7 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                                 <span className="min-w-0 flex-1 truncate">Review quiz</span>
                                 <DueCount
                                   reviewDue={project.review_due}
-                                  className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-[#7251FA] px-1 text-[10px] font-medium tabular-nums text-white"
+                                  className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-brand-solid px-1 text-[10px] font-medium tabular-nums text-white"
                                 />
                               </Link>
                             </SidebarMenuSubButton>
@@ -416,6 +450,7 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                   Account
                 </span>
               </button>
+              <ThemeToggle className="size-8 text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-sidebar-ring" />
               <button
                 type="button"
                 onClick={() => signOut({ redirectUrl: "/" })}

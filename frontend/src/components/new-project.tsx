@@ -939,7 +939,7 @@ function Review({
                     {row.body || "No objective yet"}
                   </p>
                   {row.known && (
-                    <span className="flex shrink-0 items-center gap-1 font-medium text-emerald-700">
+                    <span className="flex shrink-0 items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
                       <Check aria-hidden="true" className="size-3.5" />
                       Already solid
                     </span>

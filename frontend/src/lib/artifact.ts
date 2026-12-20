@@ -1,6 +1,6 @@
 import { BOARD_H, BOARD_W } from "./board.ts";
 import { compilePattern, validatePatternScene } from "./patterns.ts";
-import { ICON_NAMES, PATTERN_NAMES, type Beat, type BoardAction, type PatternScene, type Point, type Scene } from "./scene.ts";
+import { ICON_NAMES, PATTERN_NAMES, isBeatSimulation, type Beat, type BoardAction, type PatternScene, type Point, type Scene } from "./scene.ts";
 
 export type ArtifactKind = "scene" | "html" | "svg";
 
@@ -211,7 +211,7 @@ function isAction(action: unknown): boolean {
 
 function isBeat(beat: unknown): beat is Beat {
   if (!beat || typeof beat !== "object") return false;
-  const b = beat as { say?: unknown; write?: unknown; hold?: unknown; focus?: unknown; audio?: unknown };
+  const b = beat as { say?: unknown; write?: unknown; hold?: unknown; focus?: unknown; audio?: unknown; simulation?: unknown };
   return (
     typeof b.say === "string" &&
     b.say.trim().length > 0 &&
@@ -221,6 +221,7 @@ function isBeat(beat: unknown): beat is Beat {
     b.write.length <= 8 &&
     b.write.every(isAction) &&
     (b.audio === undefined || typeof b.audio === "string") &&
+    (b.simulation === undefined || isBeatSimulation(b.simulation)) &&
     (b.hold === undefined || (isNum(b.hold) && b.hold >= 0 && b.hold <= 5)) &&
     (b.focus === undefined ||
       (Array.isArray(b.focus) &&

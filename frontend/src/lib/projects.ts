@@ -23,6 +23,7 @@ export type Project = {
   logo?: string | null;
   depth?: Depth;
   review_due?: Record<string, string>;
+  schedule?: { target_date: string; days: number[] } | null;
 };
 
 // ponytail: the sidebar and the page render in one pass, so they share a single request

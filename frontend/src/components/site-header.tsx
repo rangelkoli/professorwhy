@@ -4,6 +4,7 @@ import { SignInButton, SignUpButton, UserButton, Show } from "@clerk/nextjs";
 import { usePathname } from "next/navigation";
 import Image from "next/image";
 
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 
 export function SiteHeader() {
@@ -19,6 +20,7 @@ export function SiteHeader() {
         <span className="text-sm font-medium">professorwhy</span>
       </a>
       <div className="flex items-center gap-3">
+        <ThemeToggle />
         <Show when="signed-out">
           <SignInButton>
             <Button variant="ghost" size="sm">

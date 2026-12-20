@@ -1,6 +1,6 @@
 "use client";
 
-import { ChatComposer, type Attachment } from "@/components/chat-composer";
+import { ChatComposer } from "@/components/chat-composer";
 
 export function ProjectChat({
   onAsk,
@@ -11,8 +11,7 @@ export function ProjectChat({
   askingAbout?: string | null;
   busy?: boolean;
 }) {
-  async function send(content: string, _attachments: Attachment[]) {
-    // ponytail: attachments are not part of lesson doubts; the ask endpoint takes words.
+  async function send(content: string) {
     onAsk(content);
     return true;
   }
@@ -31,6 +30,7 @@ export function ProjectChat({
           <ChatComposer
             onSubmit={send}
             busy={busy}
+            allowAttachments={false}
             placeholder={askingAbout ? "Ask about this part…" : "Ask a doubt about this lesson…"}
           />
         </div>

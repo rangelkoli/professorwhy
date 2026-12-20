@@ -3,6 +3,8 @@ import Link from "next/link";
 
 import { DeleteProject } from "@/components/delete-project";
 import { DueLabel } from "@/components/due-label";
+import { ProjectIllustration } from "@/components/project-illustration";
+import { ProjectLogo } from "@/components/project-logo";
 import type { Project, Topic } from "@/lib/projects";
 import { dueCount, nextDue } from "@/lib/review";
 
@@ -38,7 +40,7 @@ function ProgressRing({ percent }: { percent: number }) {
           strokeLinecap="round"
           strokeDasharray={circumference}
           strokeDashoffset={offset}
-          className="text-[#7251FA]"
+          className="text-brand"
         />
       )}
     </svg>
@@ -55,7 +57,7 @@ function projectRank(project: Project) {
 
 function segmentTone(topic: Topic, isCurrent: boolean) {
   if (topic.status === "done") return "bg-emerald-600";
-  if (isCurrent) return "bg-[#7251FA]";
+  if (isCurrent) return "bg-brand-solid";
   return "bg-muted";
 }
 
@@ -135,7 +137,7 @@ export function Overview({ projects }: { projects: Project[] }) {
         <h2 className="flex items-center gap-2 text-sm font-semibold">
           Your projects
           {totalDue > 0 && (
-            <span className="rounded-full bg-[#5B3FD0]/10 px-2 py-0.5 text-[11px] font-medium text-[#5B3FD0] tabular-nums">
+            <span className="rounded-full bg-brand/10 px-2 py-0.5 text-[11px] font-medium text-brand tabular-nums">
               {totalDue} due for revision
             </span>
           )}
@@ -158,7 +160,7 @@ export function Overview({ projects }: { projects: Project[] }) {
           </p>
           <Link
             href="/dashboard/new"
-            className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-[#5B3FD0] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#7251FA]"
+            className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-brand-solid px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-solid-hover"
           >
             <Plus className="size-3.5" />
             Start your first project
@@ -196,79 +198,95 @@ export function Overview({ projects }: { projects: Project[] }) {
                 key={project.id}
                 className="flex flex-col rounded-2xl border border-border bg-card p-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)] transition-[border-color,box-shadow] hover:border-foreground/20 hover:shadow-[0_4px_14px_rgba(0,0,0,0.05)]"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="min-w-0 flex-1">
-                  <Link
-                    href={`/dashboard/projects/${project.id}`}
-                    className="group flex min-w-0 items-center gap-2"
-                  >
-                    {isActive && (
-                      <span
-                        aria-hidden="true"
-                        className="size-2 shrink-0 rounded-full bg-[#7251FA]"
-                      />
-                    )}
-                    {isComplete && (
-                      <span
-                        aria-hidden="true"
-                        className="size-2 shrink-0 rounded-full bg-emerald-600"
-                      />
-                    )}
-                    <span
-                      title={project.title}
-                      className="line-clamp-2 text-[15px] font-semibold tracking-tight transition-colors group-hover:text-[#5B3FD0]"
-                    >
-                      {project.title}
-                    </span>
-                  </Link>
-                  </h3>
-                  <span className="flex shrink-0 items-center gap-1.5">
-                    {due > 0 && (
-                      <Link
-                        href={reviewHref}
-                        aria-label={`Review ${due} due ${due === 1 ? "topic" : "topics"} in ${project.title}`}
-                        className="rounded-full bg-[#5B3FD0]/10 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-[#5B3FD0] transition-colors hover:bg-[#5B3FD0]/20 focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
-                      >
-                        {due} due
-                      </Link>
-                    )}
-                    <span className="rounded-full border border-border bg-muted/40 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                      {done}/{total} {total === 1 ? "topic" : "topics"}
-                    </span>
-                  </span>
-                </div>
+                <div className="flex min-w-0 items-start gap-3">
+                  <ProjectIllustration
+                    projectId={project.id}
+                    alt=""
+                    className="size-11 shrink-0 overflow-hidden rounded-xl border border-border/60 bg-muted/40"
+                    fallback={
+                      <span className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-border/60 bg-muted/40">
+                        <ProjectLogo
+                          projectId={project.id}
+                          title={project.title}
+                          logo={project.logo}
+                          className="size-5"
+                        />
+                      </span>
+                    }
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="min-w-0 flex-1">
+                        <Link
+                          href={`/dashboard/projects/${project.id}`}
+                          className="group flex min-w-0 items-center gap-2"
+                        >
+                          {isActive && (
+                            <span
+                              aria-hidden="true"
+                              className="size-2 shrink-0 rounded-full bg-brand-solid"
+                            />
+                          )}
+                          {isComplete && (
+                            <span
+                              aria-hidden="true"
+                              className="size-2 shrink-0 rounded-full bg-emerald-600"
+                            />
+                          )}
+                          <span
+                            title={project.title}
+                            className="line-clamp-2 text-[15px] font-semibold tracking-tight transition-colors group-hover:text-brand"
+                          >
+                            {project.title}
+                          </span>
+                        </Link>
+                      </h3>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        {due > 0 && (
+                          <Link
+                            href={reviewHref}
+                            aria-label={`Review ${due} due ${due === 1 ? "topic" : "topics"} in ${project.title}`}
+                            className="rounded-full bg-brand/10 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-brand transition-colors hover:bg-brand/20 focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
+                          >
+                            {due} due
+                          </Link>
+                        )}
+                        <span className="rounded-full border border-border bg-muted/40 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                          {done}/{total} {total === 1 ? "topic" : "topics"}
+                        </span>
+                      </span>
+                    </div>
 
-                {total > 0 && (
-                  <div
-                    aria-hidden="true"
-                    className="mt-3.5 flex gap-1.5"
-                  >
-                    {project.topics.map((topic) => (
-                      <span
-                        key={topic.id}
-                        className={`h-1.5 flex-1 rounded-full ${segmentTone(
-                          topic,
-                          next?.id === topic.id,
-                        )}`}
-                      />
-                    ))}
+                    {total > 0 && (
+                      <div aria-hidden="true" className="mt-3.5 flex gap-1.5">
+                        {project.topics.map((topic) => (
+                          <span
+                            key={topic.id}
+                            className={`h-1.5 flex-1 rounded-full ${segmentTone(
+                              topic,
+                              next?.id === topic.id,
+                            )}`}
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    <p className="mt-2.5 truncate text-xs text-muted-foreground">
+                      {next ? `Next up: ${next.title}` : "Every topic complete"}
+                    </p>
+                    {due === 0 && upcoming !== null && (
+                      <p className="mt-1 truncate text-xs text-muted-foreground">
+                        Revision: <DueLabel due={upcoming} />
+                      </p>
+                    )}
                   </div>
-                )}
-
-                <p className="mt-2.5 truncate text-xs text-muted-foreground">
-                  {next ? `Next up: ${next.title}` : "Every topic complete"}
-                </p>
-                {due === 0 && upcoming !== null && (
-                  <p className="mt-1 truncate text-xs text-muted-foreground">
-                    Revision: <DueLabel due={upcoming} />
-                  </p>
-                )}
+                </div>
 
                 <div className="mt-4 flex items-center justify-between gap-2 border-t border-border/60 pt-3">
                   <DeleteProject projectId={project.id} title={project.title} />
                   <Link
                     href={actionHref}
-                    className="group inline-flex items-center gap-1 text-xs font-medium text-[#5B3FD0] transition-colors hover:text-[#7251FA]"
+                    className="group inline-flex items-center gap-1 text-xs font-medium text-brand transition-colors hover:text-brand-hover"
                   >
                     {actionLabel}
                     <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" />

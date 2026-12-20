@@ -4,7 +4,7 @@ import { useAuth } from "@clerk/nextjs";
 import { PanelLeftClose, PanelLeftOpen, Pencil, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -25,8 +25,18 @@ function readCollapsed() {
   return match?.slice(COOKIE.length + 1) === "false";
 }
 
+const collapsedListeners = new Set<() => void>();
+
+function subscribeCollapsed(listener: () => void) {
+  collapsedListeners.add(listener);
+  return () => {
+    collapsedListeners.delete(listener);
+  };
+}
+
 function writeCollapsed(collapsed: boolean) {
   document.cookie = `${COOKIE}=${collapsed ? "false" : "true"}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`;
+  for (const listener of collapsedListeners) listener();
 }
 
 function errorMessage(error: unknown) {
@@ -40,14 +50,10 @@ export function ChatListSidebar({ onNavigate }: { onNavigate?: () => void }) {
   const { getToken } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
-  const [collapsed, setCollapsed] = useState(false);
+  const collapsed = useSyncExternalStore(subscribeCollapsed, readCollapsed, () => false);
   const [chats, setChats] = useState<ChatThread[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
-
-  useEffect(() => {
-    setCollapsed(readCollapsed());
-  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -76,9 +82,7 @@ export function ChatListSidebar({ onNavigate }: { onNavigate?: () => void }) {
   }, [getToken, pathname, reload]);
 
   function toggle() {
-    const next = !collapsed;
-    setCollapsed(next);
-    writeCollapsed(next);
+    writeCollapsed(!collapsed);
   }
 
   function retry() {

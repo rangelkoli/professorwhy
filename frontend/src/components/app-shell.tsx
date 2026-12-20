@@ -1,9 +1,9 @@
 import { cookies } from "next/headers";
-import Link from "next/link";
 import type { ReactNode } from "react";
 
+import { AppMobileHeader } from "@/components/app-mobile-header";
 import { ProjectSidebar } from "@/components/project-sidebar";
-import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { loadProjects } from "@/lib/projects";
 
@@ -24,14 +24,9 @@ export async function AppShell({ children }: { children: ReactNode }) {
           Skip to content
         </a>
         <ProjectSidebar projects={projects} />
-        <SidebarInset id="main-content" tabIndex={-1} className="has-data-[project-canvas]:h-dvh has-data-[project-canvas]:overflow-hidden">
-          <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 md:hidden">
-            <SidebarTrigger id="sidebar-trigger" className="size-10" />
-            <Link href="/dashboard" className="text-sm font-semibold tracking-tight">
-              professorwhy
-            </Link>
-          </header>
-          <div className="flex w-full flex-1 flex-col p-6 has-data-[project-canvas]:min-h-0 has-data-[project-canvas]:p-0 has-data-[dashboard-shell]:p-0">{children}</div>
+        <SidebarInset id="main-content" tabIndex={-1} className="has-active-canvas:h-dvh has-active-canvas:overflow-hidden">
+          <AppMobileHeader />
+          <div className="flex w-full flex-1 flex-col p-6 has-active-canvas:min-h-0 has-active-canvas:p-0 has-data-[dashboard-shell]:p-0">{children}</div>
         </SidebarInset>
       </SidebarProvider>
     </TooltipProvider>

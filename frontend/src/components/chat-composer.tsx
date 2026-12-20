@@ -1,7 +1,7 @@
 "use client";
 
-import { ArrowUp, Check, FileText, Mic, Plus, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowUp, Check, FileText, Mic, Play, Plus, Volume2, VolumeX, X } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ObjectivesPopover } from "@/components/objectives-popover";
 import { Alert, AlertTitle } from "@/components/ui/alert";
@@ -10,6 +10,20 @@ import { onVoiceLevel } from "@/lib/speech";
 import type { AudioProgress } from "@/lib/voice-player";
 
 export type Attachment = { name: string; content: string };
+/** A chip above the composer: a question to send, or a demo to play (`demo`). */
+export type Suggestion = { label: string; demo?: boolean };
+
+type Mode = "resting" | "listening" | "transcribing" | "preparing" | "speaking" | "thinking";
+
+// What a screen reader hears for each mode; the ring and glow come from the `is-<mode>` class.
+const STATUS: Record<Mode, string> = {
+  resting: "",
+  listening: "Listening",
+  transcribing: "Transcribing",
+  preparing: "Professor Why is getting ready",
+  speaking: "Professor Why is speaking",
+  thinking: "Thinking",
+};
 
 const MAX_FILES = 5;
 const MAX_FILE_BYTES = 100_000;
@@ -38,6 +52,13 @@ function ListeningTimer() {
 function TutorCaption({ text, audio }: { text: string; audio?: AudioProgress | null }) {
   const words = text.trim().split(/\s+/).filter(Boolean);
   const [now, setNow] = useState(0);
+  const caption = useRef<HTMLParagraphElement>(null);
+  // Keeps the spoken word on the last visible line when the caption is height-capped.
+  useEffect(() => {
+    const box = caption.current;
+    const word = box?.querySelector<HTMLElement>(".vc-now");
+    if (box && word) box.scrollTop = Math.max(0, word.offsetTop + word.offsetHeight - box.clientHeight);
+  }, [now]);
   useEffect(() => {
     if (words.length < 2) return;
     if (audio) {
@@ -65,7 +86,7 @@ function TutorCaption({ text, audio }: { text: string; audio?: AudioProgress | n
     );
   }
   return (
-    <p className="voice-caption" aria-label="Tutor caption">
+    <p ref={caption} className="voice-caption" aria-label="Tutor caption">
       {words.map((word, index) => (
         <span key={index}>
           {index > 0 && " "}
@@ -97,12 +118,21 @@ export function ChatComposer({
   onFinishListening,
   onInterrupt,
   draft,
+  allowAttachments = true,
+  variant = "default",
+  suggestions,
+  onSuggestion,
+  latency,
+  muted,
+  onToggleMute,
 }: {
   onSubmit: (content: string, attachments: Attachment[]) => Promise<boolean>;
   draft?: { text: string; seq: number } | null;
+  allowAttachments?: boolean;
   busy?: boolean;
   disabled?: boolean;
-  placeholder?: string;
+  /** A node (with a kbd hint, say) is drawn over the empty input; a string is the native placeholder. */
+  placeholder?: ReactNode;
   voiceActive?: boolean;
   onMic?: () => void;
   micDisabled?: boolean;
@@ -116,15 +146,29 @@ export function ChatComposer({
   listenCycle?: number;
   onFinishListening?: () => void;
   onInterrupt?: () => void;
+  /** "live" is the frosted composer of the live whiteboard: a one-line pill at rest, sans type, state rings. */
+  variant?: "default" | "live";
+  suggestions?: Suggestion[];
+  onSuggestion?: (suggestion: Suggestion) => void;
+  /** Speed badge text, shown while the tutor answers. */
+  latency?: string;
+  muted?: boolean;
+  /** Shows a mute-voice toggle while the tutor answers. */
+  onToggleMute?: () => void;
 }) {
   const [input, setInput] = useState("");
+  const [appliedDraftSeq, setAppliedDraftSeq] = useState<number | null>(null);
+  if (draft && draft.seq !== appliedDraftSeq) {
+    setAppliedDraftSeq(draft.seq);
+    setInput(draft.text);
+  }
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [files, setFiles] = useState<Attachment[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   const sending = useRef(false);
   const form = useRef<HTMLFormElement>(null);
-  const mode = listening
+  const mode: Mode = listening
     ? "listening"
     : transcribing
       ? "transcribing"
@@ -136,20 +180,25 @@ export function ChatComposer({
             ? "thinking"
             : "resting";
 
-  const statusText =
-    mode === "listening"
-      ? "Listening"
-      : mode === "transcribing"
-        ? "Transcribing"
-        : mode === "preparing"
-          ? "Professor Why is getting ready"
-          : mode === "speaking"
-            ? "Professor Why is speaking"
-            : mode === "thinking"
-              ? "Thinking"
-              : voiceActive
-                ? "Voice mode on"
-                : "";
+  const statusText = mode === "resting" && voiceActive ? "Voice mode on" : STATUS[mode];
+  const live = variant === "live";
+  const compact = live && mode === "resting" && !input.includes("\n");
+  const replying = mode === "speaking" || mode === "preparing" || mode === "thinking";
+  const canInterrupt = replying && Boolean(onInterrupt);
+  const content = input.trim();
+  const hasDraft = Boolean(content) || (allowAttachments && files.length > 0);
+  const sendDisabled = disabled || !hasDraft || (busy && !(onInterrupt && content));
+  const action = hasDraft
+    ? "send"
+    : canInterrupt
+      ? "interrupt"
+      : mode === "listening" && onFinishListening
+        ? "finish"
+        : "send";
+  const interrupting = action === "interrupt";
+  const finishing = action === "finish";
+  const answering = live && replying;
+  const canSpeakToInterrupt = canInterrupt && voiceActive;
 
   useEffect(
     () => onVoiceLevel((level) => form.current?.style.setProperty("--vc-level", level.toFixed(3))),
@@ -157,20 +206,18 @@ export function ChatComposer({
   );
 
   useEffect(() => {
-    if (!draft) return;
-    setInput(draft.text);
-    textareaRef.current?.focus();
-  }, [draft?.seq]);
+    if (draft) textareaRef.current?.focus();
+  }, [draft]);
 
   useEffect(() => {
-    if (mode !== "speaking" || !onInterrupt) return;
+    if (!canInterrupt) return;
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       const target = event.target as HTMLElement | null;
       if (
         target?.closest('[role="dialog"]') ||
         target?.isContentEditable ||
-        /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "")
+        (target !== textareaRef.current && /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? ""))
       ) {
         return;
       }
@@ -179,7 +226,7 @@ export function ChatComposer({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, onInterrupt]);
+  }, [canInterrupt, onInterrupt]);
 
   async function addFiles(selected: FileList | null) {
     if (!selected) return;
@@ -220,13 +267,12 @@ export function ChatComposer({
 
   async function send(e: React.FormEvent) {
     e.preventDefault();
-    const content = input.trim();
-    if ((!content && files.length === 0) || busy || disabled || sending.current) return;
+    if (sendDisabled || sending.current) return;
+    const sent = allowAttachments ? files : [];
 
     // Clear now so typing during the reply is kept; put the draft back only if the send failed.
     sending.current = true;
     const draft = input;
-    const sent = files;
     setInput("");
     setFiles([]);
     setAttachError(null);
@@ -238,11 +284,6 @@ export function ChatComposer({
     }
   }
 
-  const sendDisabled = busy || disabled || (!input.trim() && files.length === 0);
-  const interrupting = mode === "speaking" || mode === "preparing";
-  const finishing = mode === "listening" && Boolean(onFinishListening);
-  const replyHidden = mode === "speaking" || mode === "preparing" || mode === "thinking";
-
   return (
     <>
       {attachError && (
@@ -250,12 +291,29 @@ export function ChatComposer({
           <AlertTitle>{attachError}</AlertTitle>
         </Alert>
       )}
+      {suggestions && suggestions.length > 0 && (
+        <ul className="voice-suggestions" aria-label="Suggestions">
+          {suggestions.map((suggestion) => (
+            <li key={suggestion.label}>
+              <button
+                type="button"
+                className="voice-suggestion"
+                onClick={() => onSuggestion?.(suggestion)}
+                disabled={disabled}
+              >
+                {suggestion.demo && <Play className="size-2.5 fill-current" aria-label="Demo:" />}
+                {suggestion.label}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <form
         ref={form}
         onSubmit={send}
         role={mode === "resting" ? undefined : "group"}
         aria-label={mode === "resting" ? undefined : "Voice conversation"}
-        className={`voice-composer${mode === "resting" ? "" : ` is-${mode}`}${voiceActive ? " is-voice" : ""}`}
+        className={`voice-composer${mode === "resting" ? "" : ` is-${mode}`}${voiceActive ? " is-voice" : ""}${live ? " is-live" : ""}${compact ? " is-compact" : ""}`}
       >
         <p role="status" aria-live="polite" className="sr-only">
           {statusText}
@@ -265,7 +323,7 @@ export function ChatComposer({
           <i />
           <i />
         </span>
-        {files.length > 0 && (
+        {allowAttachments && files.length > 0 && (
           <ul className="flex flex-wrap gap-1.5 px-2 pt-2">
             {files.map((file) => (
               <li
@@ -291,25 +349,37 @@ export function ChatComposer({
             <TutorCaption key={tutorCaption} text={tutorCaption} audio={tutorAudio} />
           </div>
         )}
-        {!replyHidden && (
-          <textarea
-            ref={textareaRef}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                e.currentTarget.form?.requestSubmit();
-              }
-            }}
-            rows={1}
-            maxLength={MAX_MESSAGE_CHARS}
-            placeholder={mode === "listening" ? "Listening…" : placeholder}
-            aria-label="Message"
-            disabled={disabled}
-            className="field-sizing-content max-h-[30dvh] min-h-12 w-full resize-none bg-transparent px-2.5 pt-2 pb-1.5 font-marker text-base leading-6 caret-[#5b3fd0] outline-none [scrollbar-width:thin] placeholder:text-muted-foreground/85 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[#5b3fd0] disabled:opacity-50 md:max-h-48 dark:caret-[#a897ff] dark:focus-visible:outline-[#a897ff]"
-          />
+        {typeof placeholder !== "string" && placeholder && !input && mode === "resting" && (
+          <span className="voice-placeholder" aria-hidden="true">
+            {placeholder}
+          </span>
         )}
+        <textarea
+          ref={textareaRef}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              e.currentTarget.form?.requestSubmit();
+            }
+          }}
+          rows={1}
+          maxLength={MAX_MESSAGE_CHARS}
+          placeholder={
+            mode === "listening"
+              ? "Listening…"
+              : typeof placeholder === "string"
+                ? placeholder
+                : mode !== "resting"
+                  ? "Type a message…"
+                  : undefined
+          }
+          aria-label="Message"
+          aria-keyshortcuts={canInterrupt ? "Escape" : undefined}
+          disabled={disabled}
+          className={live ? "voice-input" : "field-sizing-content max-h-[30dvh] min-h-12 w-full resize-none bg-transparent px-2.5 pt-2 pb-1.5 font-marker text-base leading-6 caret-[#5b3fd0] outline-none [scrollbar-width:thin] placeholder:text-muted-foreground/85 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[#5b3fd0] disabled:opacity-50 md:max-h-48 dark:caret-[#a897ff] dark:focus-visible:outline-[#a897ff]"}
+        />
         <div className="voice-toolbar">
           <div className="voice-side">
             {mode === "listening" && (
@@ -364,7 +434,19 @@ export function ChatComposer({
                   <span className="voice-who">Professor Why</span>
                   <span className="voice-meta">
                     <span className="voice-meta-long">
-                      {mode === "preparing" ? "getting ready" : "Esc to interrupt"}
+                      {canSpeakToInterrupt ? (
+                        "Speak to interrupt"
+                      ) : mode === "preparing" ? (
+                        "getting ready"
+                      ) : !canInterrupt ? (
+                        "speaking"
+                      ) : live ? (
+                        <>
+                          <kbd className="voice-kbd">Esc</kbd> to interrupt
+                        </>
+                      ) : (
+                        "Esc to interrupt"
+                      )}
                     </span>
                   </span>
                 </span>
@@ -384,30 +466,52 @@ export function ChatComposer({
                 </span>
               </div>
             )}
-            <input
-              ref={fileInput}
-              type="file"
-              multiple
-              accept={TEXT_ACCEPT}
-              className="hidden"
-              onChange={(e) => {
-                void addFiles(e.target.files);
-                e.target.value = "";
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => fileInput.current?.click()}
-              disabled={busy || disabled}
-              aria-label="Attach files"
-              title="Attach text files"
-              className="voice-icon-btn"
-            >
-              <Plus className="size-4" />
-            </button>
+            {allowAttachments && (
+              <>
+                <input
+                  ref={fileInput}
+                  type="file"
+                  multiple
+                  accept={TEXT_ACCEPT}
+                  className="hidden"
+                  onChange={(e) => {
+                    void addFiles(e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInput.current?.click()}
+                  disabled={busy || disabled}
+                  aria-label="Attach files"
+                  title="Attach text files"
+                  className="voice-icon-btn"
+                >
+                  <Plus className="size-4" />
+                </button>
+              </>
+            )}
             {objectives && objectives.length > 0 && <ObjectivesPopover objectives={objectives} />}
           </div>
           <div className="voice-side voice-side-end">
+            {answering && latency && (
+              <span className="voice-badge" title="First token · whole turn">
+                <i aria-hidden="true" />
+                {latency}
+              </span>
+            )}
+            {answering && onToggleMute && (
+              <button
+                type="button"
+                onClick={onToggleMute}
+                aria-pressed={Boolean(muted)}
+                aria-label="Mute voice"
+                title={muted ? "Voice off: captions only" : "Mute voice"}
+                className="voice-icon-btn"
+              >
+                {muted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
+              </button>
+            )}
             {onMic && !voiceActive && (
               <button
                 type="button"

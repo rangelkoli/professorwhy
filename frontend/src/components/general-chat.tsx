@@ -207,12 +207,12 @@ export function GeneralChat({ chatId }: { chatId?: number }) {
       setSendError(
         accepted ? "Your message was saved, but no reply was generated." : errorText,
       );
-      if (freshChat && threadId === undefined) {
+      if (freshChat && !accepted) {
         setMessages(previous ?? []);
       } else if (!freshChat) {
         reloadHistory();
       }
-      if (freshChat && threadId !== undefined) {
+      if (freshChat && threadId !== undefined && accepted) {
         router.replace(`/dashboard/chat/${threadId}`);
       }
       return accepted;
@@ -263,7 +263,7 @@ export function GeneralChat({ chatId }: { chatId?: number }) {
                     type="button"
                     disabled={busy}
                     onClick={() => void send(prompt, [])}
-                    className="rounded-full border border-border bg-card px-3.5 py-1.5 text-xs text-foreground/85 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-[#7251FA]/40 hover:bg-[#7251FA]/[0.04] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
+                    className="rounded-full border border-border bg-card px-3.5 py-1.5 text-xs text-foreground/85 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-brand/40 hover:bg-brand/[0.04] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
                   >
                     {prompt}
                   </button>
