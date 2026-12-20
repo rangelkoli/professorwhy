@@ -12,3 +12,7 @@ node_modules/
 out/
 backend/models/
 backend/.cache/
+
+.impeccable/
+frontend/.cache-film/
+graphify-out/
