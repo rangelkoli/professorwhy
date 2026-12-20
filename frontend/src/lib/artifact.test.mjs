@@ -143,14 +143,14 @@ test("buildHtmlDocument wraps fragments with a strict CSP and resize bridge", ()
   assert.ok(doc.includes("<div>hi</div>"));
 });
 
-test("buildHtmlDocument injects into full documents without duplicating wrappers", () => {
+test("buildHtmlDocument puts the CSP ahead of all model markup, even a full document", () => {
   const doc = buildHtmlDocument(
-    "<!doctype html><html><head><style>p{color:red}</style></head><body><p>x</p></body></html>",
+    "<script>leak()</script><!doctype html><html><head><style>p{color:red}</style></head><body><p>x</p></body></html>",
   );
   assert.equal((doc.match(/Content-Security-Policy/g) ?? []).length, 1);
-  assert.ok(doc.indexOf("Content-Security-Policy") < doc.indexOf("p{color:red}"));
-  assert.ok(doc.includes(`<p>x</p>${"<script>"}`));
-  assert.equal((doc.match(/<\/body>/g) ?? []).length, 1);
+  assert.ok(doc.indexOf("Content-Security-Policy") < doc.indexOf("<script>leak()"));
+  assert.ok(doc.includes("p{color:red}"));
+  assert.ok(doc.endsWith("</body></html>"));
 });
 
 test("svgDataUri encodes the svg and clamps heights", () => {

@@ -52,7 +52,7 @@ from pydantic import (
 
 import agent
 from app import canvas, db, episode, illustrations, live, live_followups, live_lesson, review, stt, style, tts
-from app.auth import require_auth
+from app.auth import chat_owner, require_auth, throttle
 from app.simulations import IllustratedBeat
 
 logger = logging.getLogger(__name__)
@@ -67,7 +67,19 @@ async def lifespan(_: FastAPI):
         await asyncio.wait(_spawned, timeout=5)
 
 
-app = FastAPI(title="professorwhy API", lifespan=lifespan)
+# ponytail: 2 MB covers every JSON body here; /api/stt raises its own cap for audio.
+MAX_BODY_BYTES = 2_000_000
+DOCS = os.getenv("API_DOCS") == "1"
+app = FastAPI(
+    title="professorwhy API",
+    lifespan=lifespan,
+    max_body_size=MAX_BODY_BYTES,
+    docs_url="/docs" if DOCS else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if DOCS else None,
+)
+LLM_QUOTA = Depends(throttle("llm", 60))
+VOICE_QUOTA = Depends(throttle("voice", 300))
 
 app.add_middleware(
     CORSMiddleware,
@@ -179,11 +191,11 @@ Sources = Annotated[list[Source], BeforeValidator(usable_sources)]
 
 
 class Topic(BaseModel):
-    id: str
-    title: str
-    body: str = ""
+    id: Annotated[str, StringConstraints(max_length=200)]
+    title: Annotated[str, StringConstraints(max_length=300)]
+    body: Annotated[str, StringConstraints(max_length=4000)] = ""
     status: Literal["done", "current", "todo"] = "todo"
-    requires: list[str] | None = None
+    requires: Annotated[list[Annotated[str, StringConstraints(max_length=200)]], Field(max_length=32)] | None = None
     sources: Sources = []
 
 
@@ -2246,13 +2258,6 @@ class AskRequest(BaseModel):
     cursor_index: Annotated[int, Field(ge=0)] | None = None
 
 
-async def chat_owner(user: dict = Depends(require_auth)) -> str:
-    user_id = user.get("sub")
-    if not isinstance(user_id, str) or not user_id:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    return user_id
-
-
 app.include_router(live.router, dependencies=[Depends(chat_owner)])
 app.include_router(live_followups.router, dependencies=[Depends(chat_owner)])
 app.include_router(live_lesson.router, dependencies=[Depends(chat_owner)])
@@ -2274,7 +2279,7 @@ class TtsRequest(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
-@app.post("/api/tts")
+@app.post("/api/tts", dependencies=[VOICE_QUOTA])
 async def text_to_speech(req: TtsRequest, user_id: str = Depends(chat_owner)) -> Response:
     try:
         wav = await asyncio.to_thread(tts.synthesize, req.text)
@@ -2288,7 +2293,7 @@ async def text_to_speech(req: TtsRequest, user_id: str = Depends(chat_owner)) ->
     )
 
 
-@app.post("/api/tts/stream")
+@app.post("/api/tts/stream", dependencies=[VOICE_QUOTA])
 async def text_to_speech_stream(req: TtsRequest, user_id: str = Depends(chat_owner)) -> StreamingResponse:
     gen = None
     try:
@@ -2341,7 +2346,7 @@ async def get_projects(response: Response, user_id: str = Depends(chat_owner)) -
     return ProjectList.model_validate({"projects": await db.projects(user_id)})
 
 
-@app.post("/api/projects")
+@app.post("/api/projects", dependencies=[LLM_QUOTA])
 async def create_project(
     req: ProjectCreate, user_id: str = Depends(chat_owner)
 ) -> Project:
@@ -2529,7 +2534,7 @@ _stt_slots = asyncio.Semaphore(2)
 MAX_AUDIO_BYTES = 8_000_000
 
 
-@app.post("/api/stt")
+@app.post("/api/stt", dependencies=[VOICE_QUOTA], max_body_size=MAX_AUDIO_BYTES)
 async def speech_to_text(request: Request, user_id: str = Depends(chat_owner)) -> dict:
     length = request.headers.get("content-length")
     if length and length.isdigit() and int(length) > MAX_AUDIO_BYTES:
@@ -2559,7 +2564,7 @@ async def speech_to_text(request: Request, user_id: str = Depends(chat_owner)) -
     return {"text": text}
 
 
-@app.post("/api/projects/{project_id}/topics/{topic_id}/tutor/stream")
+@app.post("/api/projects/{project_id}/topics/{topic_id}/tutor/stream", dependencies=[LLM_QUOTA])
 async def stream_tutor(
     project_id: int, topic_id: str, req: TutorRequest, user_id: str = Depends(chat_owner)
 ) -> StreamingResponse:
@@ -2858,7 +2863,7 @@ def usable_logo(reply: str) -> str | None:
     return svg
 
 
-@app.post("/api/projects/{project_id}/logo")
+@app.post("/api/projects/{project_id}/logo", dependencies=[LLM_QUOTA])
 async def draw_logo(project_id: int, user_id: str = Depends(chat_owner)) -> Logo:
     """The project's logo, drawn once and then kept. A later call returns the stored one."""
     project = await db.project(user_id, project_id)
@@ -2894,7 +2899,7 @@ async def with_sources(conclusion: Conclusion) -> Conclusion:
     return conclusion.model_copy(update={"roadmap": roadmap})
 
 
-@app.post("/api/probe")
+@app.post("/api/probe", dependencies=[LLM_QUOTA])
 async def probe(req: ProbeRequest, user_id: str = Depends(chat_owner)) -> Reply:
     allowed = allowed_kinds(req.turns, req.skip)
     turns = [turn.model_dump() for turn in req.turns]
@@ -2918,7 +2923,7 @@ async def probe(req: ProbeRequest, user_id: str = Depends(chat_owner)) -> Reply:
     raise HTTPException(status_code=502, detail="Could not draft a diagnostic")
 
 
-@app.post("/api/roadmap/expand")
+@app.post("/api/roadmap/expand", dependencies=[LLM_QUOTA])
 async def expand_roadmap_route(req: RoadmapRequest, user_id: str = Depends(chat_owner)) -> ExpandedRoadmap:
     roadmap = [topic.model_dump(exclude_none=True, exclude={"sources"}) for topic in req.roadmap]
     for _ in range(2):
@@ -3129,7 +3134,7 @@ async def put_project_note(
     return NoteOut(blocks=stored)
 
 
-@app.post("/api/projects/{project_id}/note/auto")
+@app.post("/api/projects/{project_id}/note/auto", dependencies=[LLM_QUOTA])
 async def generate_project_note(
     project_id: int, req: AutoNoteRequest, user_id: str = Depends(chat_owner)
 ) -> NoteOut:
@@ -3162,7 +3167,7 @@ async def generate_project_note(
     return NoteOut(blocks=saved)
 
 
-@app.post("/api/projects/{project_id}/note/suggest")
+@app.post("/api/projects/{project_id}/note/suggest", dependencies=[LLM_QUOTA])
 async def suggest_project_note(
     project_id: int, req: NoteSuggestRequest, response: Response, user_id: str = Depends(chat_owner)
 ) -> dict:
@@ -3265,7 +3270,7 @@ async def graded_teachback(objective: str, rubric: list[str], text: str) -> Teac
     raise HTTPException(status_code=502, detail="Could not grade this explanation")
 
 
-@app.post("/api/lessons/teachback", response_model_exclude_none=True)
+@app.post("/api/lessons/teachback", dependencies=[LLM_QUOTA], response_model_exclude_none=True)
 async def post_teachback(
     req: TeachBackRequest, user_id: str = Depends(chat_owner)
 ) -> TeachBackResult:
@@ -3324,7 +3329,7 @@ class ShortResult(BaseModel):
     session: dict | None = None
 
 
-@app.post("/api/projects/{project_id}/lessons/{topic_id}/short", response_model_exclude_none=True)
+@app.post("/api/projects/{project_id}/lessons/{topic_id}/short", dependencies=[LLM_QUOTA], response_model_exclude_none=True)
 async def post_short(
     project_id: int, topic_id: str, req: ShortRequest, user_id: str = Depends(chat_owner)
 ) -> ShortResult:
@@ -3618,7 +3623,7 @@ async def detour_body(key: dict, prompt: dict, stored: dict, index: int) -> dict
     raise HTTPException(status_code=502, detail="Could not draw this detour")
 
 
-@app.post("/api/projects/{project_id}/lessons/{topic_id}/detour")
+@app.post("/api/projects/{project_id}/lessons/{topic_id}/detour", dependencies=[LLM_QUOTA])
 async def post_detour(
     project_id: int, topic_id: str, req: DetourRequest, user_id: str = Depends(chat_owner)
 ) -> dict:
@@ -3784,7 +3789,7 @@ async def save_review_gaps(
         logger.warning("Review hook failed: %s", type(exc).__name__)
 
 
-@app.post("/api/projects/{project_id}/reviews/{topic_id}")
+@app.post("/api/projects/{project_id}/reviews/{topic_id}", dependencies=[LLM_QUOTA])
 async def post_review(
     project_id: int, topic_id: str, req: ReviewSubmit, user_id: str = Depends(chat_owner)
 ) -> ReviewResult:
@@ -4340,7 +4345,7 @@ async def _generate_chunk(
         _settle_chunk(key, future)
 
 
-@app.post("/api/lessons")
+@app.post("/api/lessons", dependencies=[LLM_QUOTA])
 async def draft_lesson(
     req: LessonRequest, background_tasks: BackgroundTasks, user_id: str = Depends(chat_owner)
 ) -> dict:
@@ -4465,7 +4470,7 @@ async def log_ask(*event) -> None:
         logger.warning("Ask log failed: %s", type(exc).__name__)
 
 
-@app.post("/api/lessons/ask")
+@app.post("/api/lessons/ask", dependencies=[LLM_QUOTA])
 async def ask_lesson(req: AskRequest, user_id: str = Depends(chat_owner)) -> StreamingResponse:
     """One question about one part of a lesson, answered as it is written."""
     project, stored = await asyncio.gather(

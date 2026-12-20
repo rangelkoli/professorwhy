@@ -709,7 +709,7 @@ def test_aborted_or_unconfigured_turn_persists_nothing(live_state, monkeypatch):
     res = post_turn(rev, action="ask", message="hi")
     assert res.status_code == 200
     events = read_sse(res.text)
-    assert events == [{"type": "text", "delta": "Hel"}, {"type": "error", "message": "Fireworks returned 500"}]
+    assert events == [{"type": "text", "delta": "Hel"}, {"type": "error", "message": "Live turn failed"}]
     assert live_state["appends"] == []
     assert live_state["live"] == {}
 

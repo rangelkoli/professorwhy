@@ -93,7 +93,7 @@ def test_turn_stops_after_max_steps_and_reports_stream_errors():
         raise RuntimeError("Fireworks returned 500")
 
     events = run(live.turn_events([{"role": "user", "content": "hi"}], "", broken, "m"))
-    assert events == [{"type": "text", "delta": "Hel"}, {"type": "error", "message": "Fireworks returned 500"}]
+    assert events == [{"type": "text", "delta": "Hel"}, {"type": "error", "message": "Live turn failed"}]
 
 
 def test_route_frames_each_event_as_sse_data(monkeypatch):

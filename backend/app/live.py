@@ -9,16 +9,18 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Annotated, Literal
 
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+
+from app.auth import throttle
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 URL = "https://api.fireworks.ai/inference/v1/chat/completions"
-MAX_STEPS = 6
+MAX_STEPS = 10
 
 COLOR = {"type": "string", "description": "CSS color, e.g. #2563eb"}
 NUM = {"type": "number"}
@@ -189,7 +191,7 @@ Board layout:
 class LiveMessage(BaseModel):
     role: Literal["user", "assistant", "tool"]
     content: Annotated[str, Field(max_length=50_000)] = ""
-    tool_calls: list[dict] | None = None
+    tool_calls: Annotated[list[dict], Field(max_length=16)] | None = None
     tool_call_id: str | None = None
 
 
@@ -313,7 +315,7 @@ async def turn_events(
             added += [{"role": "tool", "tool_call_id": c["id"], "content": "ok"} for c in calls.complete]
     except Exception as exc:
         logger.exception("Live turn failed")
-        yield {"type": "error", "message": str(exc)[:300] or type(exc).__name__}
+        yield {"type": "error", "message": "Live turn failed"}
         return
     total_ms = round((time.perf_counter() - start) * 1000)
     yield {"type": "done", "messages": added, "model": model, "first_token_ms": first_token_ms or total_ms, "total_ms": total_ms}
@@ -362,7 +364,7 @@ async def turn_stream(
             yield sse(event)
 
 
-@router.post("/api/live/turn")
+@router.post("/api/live/turn", dependencies=[Depends(throttle("live", 40))])
 async def live_turn(req: LiveRequest) -> StreamingResponse:
     messages = [m.model_dump(exclude_none=True) for m in req.messages]
     return stream_response(turn_stream(messages, req.board))

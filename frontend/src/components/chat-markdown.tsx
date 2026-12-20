@@ -37,6 +37,8 @@ const markdownComponents: Components = {
   li: ({ children }) => <li className="pl-0.5">{children}</li>,
   strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
   em: ({ children }) => <em className="italic">{children}</em>,
+  // Model output can carry injected text; a remote <img> would leak data with no click.
+  img: ({ alt }) => (alt ? <span>{alt}</span> : null),
   a: ({ href, children }) => (
     <a
       href={href}

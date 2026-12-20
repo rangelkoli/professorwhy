@@ -5,8 +5,9 @@ import logging
 import os
 
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from app.auth import throttle
 from app.live import URL, LiveRequest
 
 logger = logging.getLogger(__name__)
@@ -50,7 +51,7 @@ async def complete(payload: dict, key: str) -> str:
         return res.json()["choices"][0]["message"]["content"]
 
 
-@router.post("/api/live/followups")
+@router.post("/api/live/followups", dependencies=[Depends(throttle("live", 40))])
 async def live_followups(req: LiveRequest) -> dict:
     key = os.getenv("FIREWORKS_API_KEY")
     if not key:

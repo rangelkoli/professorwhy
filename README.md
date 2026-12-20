@@ -222,7 +222,8 @@ Backend (`backend/.env`):
 | `FIREWORKS_API_KEY` | Model inference. |
 | `FIREWORKS_MODEL` | Agent model. Defaults to `accounts/fireworks/routers/glm-5p3-fast`. |
 | `LIVE_MODEL` | Live whiteboard model. Defaults to `accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast`. |
-| `FRONTEND_ORIGIN` | CORS origin. |
+| `FRONTEND_ORIGIN` | CORS origin, and the only `azp` the backend accepts on session tokens. Must match the browser origin exactly, with no trailing slash. |
+| `API_DOCS` | Set to `1` to serve `/docs` and `/openapi.json`. Off by default. |
 | `PERPLEXITY_API_KEY` | Web search and page fetch for the agent. |
 | `TTS_PROVIDER` | `kokoro` for local development; `cartesia` (default), `gemini`, or `deepgram` in production. |
 | `STT_PROVIDER` | `deepgram`, `gemini`, or `whisper`. Picks the first provider with a key when unset. |

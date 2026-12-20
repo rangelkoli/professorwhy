@@ -354,16 +354,6 @@ export function clampArtifactHeight(height: number): number {
 
 export function buildHtmlDocument(code: string): string {
   const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}"><meta name="viewport" content="width=device-width, initial-scale=1"><style>${BASE_STYLE}</style>`;
-  if (/<html[\s>]/i.test(code)) {
-    let doc = code;
-    if (/<head[\s>]/i.test(doc)) {
-      doc = doc.replace(/<head([^>]*)>/i, `<head$1>${head}`);
-    } else {
-      doc = doc.replace(/<html([^>]*)>/i, `<html$1><head>${head}</head>`);
-    }
-    if (/<\/body>/i.test(doc)) doc = doc.replace(/<\/body>/i, `${RESIZE_SCRIPT}</body>`);
-    else doc += RESIZE_SCRIPT;
-    return doc;
-  }
+  // The CSP must parse before any model markup; nested <html>/<head> tags in code fold into this document.
   return `<!doctype html><html><head>${head}</head><body>${code}${RESIZE_SCRIPT}</body></html>`;
 }

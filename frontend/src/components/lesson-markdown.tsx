@@ -15,6 +15,8 @@ function markdownComponents(inline: boolean): Components {
     li: ({ children }) => <li>{children}</li>,
     strong: ({ children }) => <strong>{children}</strong>,
     em: ({ children }) => <em>{children}</em>,
+    // Model output can carry injected text; a remote <img> would leak data with no click.
+    img: ({ alt }) => (alt ? <span>{alt}</span> : null),
     a: ({ href, children }) => (
       <a href={href} target="_blank" rel="noopener noreferrer">
         {children}

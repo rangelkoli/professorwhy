@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from agent.graph import _prior_lines
 from app import db, episode, live
-from app.auth import require_auth
+from app.auth import require_auth, throttle
 
 logger = logging.getLogger(__name__)
 
@@ -228,7 +228,7 @@ async def put_live_board(
     return {"version": version}
 
 
-@router.post("/api/projects/{project_id}/lessons/{topic_id}/live/turn")
+@router.post("/api/projects/{project_id}/lessons/{topic_id}/live/turn", dependencies=[Depends(throttle("live", 40))])
 async def post_live_turn(
     project_id: int, topic_id: str, req: LiveTurnRequest, user_id: str = Depends(_user_id)
 ) -> StreamingResponse:
