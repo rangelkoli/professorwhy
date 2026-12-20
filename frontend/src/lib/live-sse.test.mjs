@@ -123,8 +123,8 @@ test("summarizeBoard lists elements and respects the cap", () => {
   assert.equal(summarizeBoard([]), "");
 });
 
-const say = (text) => ({ kind: "say", text });
-const act = (name, args = {}) => ({ kind: "do", name, args });
+const say = (text, step = 0) => ({ kind: "say", text, step });
+const act = (name, step = 0) => ({ kind: "do", name, args: {}, step });
 const call = (name) => ({ type: "tool_call", id: name, name, args: {} });
 const text = (delta) => ({ type: "text", delta });
 
@@ -133,13 +133,13 @@ test("narration puts a tool call before the sentence still streaming when it arr
   assert.deepEqual(n.feed(text("Hi there. Let me draw")), [say("Hi there.")]);
   assert.deepEqual(n.feed(call("sun")), [act("sun")]);
   assert.deepEqual(n.feed(text(" the sun. Then")), [say("Let me draw the sun.")]);
-  assert.deepEqual(n.end(), [say("Then")]);
+  assert.deepEqual(n.end(), [say("Then", 1)]);
 });
 
 test("narration spaces text across a step boundary", () => {
   const n = narration();
   const beats = [...n.feed(text("Here is the list.")), ...n.feed(call("list")), ...n.feed(text("Now look.")), ...n.end()];
-  assert.deepEqual(beats, [act("list"), say("Here is the list."), say("Now look.")]);
+  assert.deepEqual(beats, [act("list"), say("Here is the list."), say("Now look.", 1)]);
   assert.equal(n.text, "Here is the list. Now look.");
 });
 
@@ -164,14 +164,43 @@ function fakeStage() {
 test("beatPlayer runs actions before the sentence that follows and waits for each sentence", () => {
   const { log, pending, stage } = fakeStage();
   const player = beatPlayer(stage);
-  player.push([act("a"), say("One."), act("b"), say("Two.")]);
+  player.push([act("a"), say("One."), act("b", 1), say("Two.", 1)]);
   assert.deepEqual(log, ["do a", "say One."]);
-  player.push([act("c")]);
+  player.push([act("c", 2)]);
   player.finish();
   pending.shift()(true);
   assert.deepEqual(log, ["do a", "say One.", "do b", "say Two."]);
   pending.shift()(true);
   assert.deepEqual(log.slice(4), ["do c", "drained"]);
+});
+
+test("beatPlayer runs an action ahead of its own step's sentences that have not started", () => {
+  const { log, pending, stage } = fakeStage();
+  const player = beatPlayer(stage);
+  player.push([say("Before.")]);
+  player.push([say("First.", 1), say("Second.", 1)]);
+  player.push([act("show", 1)]);
+  pending.shift()(true);
+  assert.deepEqual(log, ["say Before.", "do show", "say First."]);
+});
+
+test("beatPlayer runs an action after its step's sentence that is already playing", () => {
+  const { log, pending, stage } = fakeStage();
+  const player = beatPlayer(stage);
+  player.push([say("First."), say("Second.")]);
+  player.push([act("show")]);
+  pending.shift()(true);
+  assert.deepEqual(log, ["say First.", "do show", "say Second."]);
+});
+
+test("narration tags each step and a tool call leads its step's sentences", () => {
+  const n = narration();
+  const { log, pending, stage } = fakeStage();
+  const player = beatPlayer(stage);
+  for (const event of [text("Watch."), call("run"), text("Stage one moves. Then it stops."), call("show")]) player.push(n.feed(event));
+  player.push(n.end());
+  while (pending.length) pending.shift()(true);
+  assert.deepEqual(log, ["do run", "say Watch.", "do show", "say Stage one moves.", "say Then it stops."]);
 });
 
 test("beatPlayer runs an action at once when nothing is speaking", () => {
@@ -183,7 +212,7 @@ test("beatPlayer runs an action at once when nothing is speaking", () => {
 test("beatPlayer stop drops every queued beat", () => {
   const { log, pending, stage } = fakeStage();
   const player = beatPlayer(stage);
-  player.push([say("One."), act("late"), say("Two.")]);
+  player.push([say("One."), act("late", 1), say("Two.", 1)]);
   player.finish();
   player.stop();
   pending.shift()(true);
@@ -196,7 +225,7 @@ test("beatPlayer advances after a reading-time delay when speech fails", () => {
   try {
     const { log, pending, stage } = fakeStage();
     const player = beatPlayer(stage);
-    player.push([say("No audio here."), act("a")]);
+    player.push([say("No audio here."), act("a", 1)]);
     player.finish();
     pending.shift()(false);
     mock.timers.tick(readingMs("No audio here.") - 1);

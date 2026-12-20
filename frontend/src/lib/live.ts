@@ -103,34 +103,43 @@ export function takeSpeech(buffer: string, final = false): { sentences: string[]
   return { sentences: sentences.map(speakable).filter(Boolean), rest };
 }
 
-/** One unit of a tutor turn, in arrival order: a sentence to speak or a board action to run. */
-export type Beat = { kind: "say"; text: string } | { kind: "do"; name: string; args: Record<string, unknown> };
+/**
+ * One unit of a tutor turn, in arrival order: a sentence to speak or a board action to run. `step` is
+ * the model step it came from; a step streams its sentences first and its tool calls after.
+ */
+export type Beat = { step: number } & ({ kind: "say"; text: string } | { kind: "do"; name: string; args: Record<string, unknown> });
 
 /**
  * Turns streamed narration and tool calls into beats. A tool call lands ahead of the sentence still
- * streaming when it arrived, so the drawing is on the board while that sentence is spoken.
+ * streaming when it arrived, so the drawing is on the board while that sentence is spoken. A sentence
+ * belongs to the step its first word streamed in.
  */
 export function narration() {
   let rest = "";
+  let restStep = 0;
+  let step = 0;
   let afterAction = false;
   const self = {
     text: "",
     feed(event: Extract<TurnEvent, { type: "text" | "tool_call" }>): Beat[] {
       if (event.type === "tool_call") {
         afterAction = true;
-        return [{ kind: "do", name: event.name, args: event.args }];
+        return [{ kind: "do", name: event.name, args: event.args, step }];
       }
       // A new model step starts after tool calls; its text must not glue onto the last sentence.
       const gap = afterAction && self.text && !/\s$/.test(self.text) && !/^\s/.test(event.delta) ? " " : "";
+      if (afterAction) step++;
       afterAction = false;
       self.text += gap + event.delta;
       return self.take(gap + event.delta, false);
     },
     end: (): Beat[] => self.take("", true),
     take(delta: string, final: boolean): Beat[] {
+      const first = rest ? restStep : step;
       const { sentences, rest: tail } = takeSpeech(rest + delta, final);
+      if (!rest || sentences.length) restStep = step;
       rest = tail;
-      return sentences.map((text) => ({ kind: "say", text }));
+      return sentences.map((text, i) => ({ kind: "say", text, step: i ? step : first }));
     },
   };
   return self;
@@ -146,7 +155,11 @@ export type Stage = {
   drained(): void;
 };
 
-/** Plays beats in order, one sentence at a time. Actions run as soon as every sentence before them has finished. */
+/**
+ * Plays beats in order, one sentence at a time, except that an action jumps ahead of its own step's
+ * sentences that have not started, so the board shows what the step is about to say. Actions run as
+ * soon as every sentence before them has finished.
+ */
 export function beatPlayer(stage: Stage) {
   const queue: Beat[] = [];
   let current: { stop(): void } | null = null;
@@ -192,7 +205,11 @@ export function beatPlayer(stage: Stage) {
   return {
     push(beats: Beat[]) {
       if (stopped) return;
-      queue.push(...beats);
+      for (const beat of beats) {
+        const lead = beat.kind === "do" ? queue.findIndex((b) => b.kind === "say" && b.step === beat.step) : -1;
+        if (lead < 0) queue.push(beat);
+        else queue.splice(lead, 0, beat);
+      }
       pump();
     },
     finish() {
