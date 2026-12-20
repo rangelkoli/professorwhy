@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import io
 import threading
@@ -669,3 +670,24 @@ def test_deepgram_failure_falls_back_to_kokoro(monkeypatch, tmp_path):
     assert second[:4] == b"RIFF"
     assert calls == ["hello", "world"]
     assert "deepgram" in tts._cooldown_until
+
+
+def test_lesson_narration_is_cached_for_playback(monkeypatch, tmp_path, signed_in):
+    calls = []
+
+    class Voice:
+        def create(self, text, **kwargs):
+            calls.append(text)
+            if text == "Bad line":
+                raise RuntimeError("unavailable")
+            return np.zeros(240), 24000
+
+    monkeypatch.setenv("TTS_PROVIDER", "kokoro")
+    monkeypatch.setenv("TTS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(tts, "get_kokoro", lambda: Voice())
+    beats = [{"say": line} for line in ("Bad line", " Follow the arrow. ", "Follow the arrow.")]
+    asyncio.run(tts.warm_narration([{"kind": "segment", "scene": {"beats": beats}}, {"kind": "check"}]))
+    response = client.post("/api/tts", json={"text": "Follow the arrow."})
+    assert response.status_code == 200
+    assert response.content.startswith(b"RIFF")
+    assert calls == ["Bad line", "Follow the arrow."]

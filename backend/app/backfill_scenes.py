@@ -63,6 +63,8 @@ def _check_animated(lesson: Lesson) -> None:
 
 
 def _stored_parts(stored: dict) -> list[dict]:
+    if stored.get("timeline") is not None:
+        return [item for item in stored["timeline"] if isinstance(item, dict) and item.get("kind") == "segment"]
     if stored.get("sublessons"):
         return [part for sublesson in stored["sublessons"] for part in sublesson["parts"]]
     return stored["parts"]

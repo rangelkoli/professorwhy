@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -9,9 +10,13 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from agent import graph as agent_graph
 from agent.graph import (
+    CHUNK_PROMPT,
     DEEP_LESSON_PROMPT,
+    EPISODE_PROMPT,
     GRAPH_PROMPT,
+    LESSON_PLAN_PROMPT,
     LESSON_PROMPT,
     ROADMAP_PROMPT,
     _graph_messages,
@@ -24,6 +29,7 @@ from app.auth import require_auth
 
 app = main.app
 client = TestClient(app)
+STYLE_NOW = 1_000_000.0
 
 
 @pytest.fixture(autouse=True)
@@ -32,6 +38,23 @@ def no_perplexity(monkeypatch):
         return [[] for _ in titles]
 
     monkeypatch.setattr(main, "topic_sources", topic_sources)
+
+
+@pytest.fixture(autouse=True)
+def legacy_draft(monkeypatch):
+    monkeypatch.setattr(main, "CHUNKED", False)
+
+
+@pytest.fixture(autouse=True)
+def no_style_db(monkeypatch):
+    async def read_style(user_id):
+        return {}
+
+    async def apply_style_events(user_id, events, topic_id="", now=None):
+        return {}
+
+    monkeypatch.setattr(db, "read_style", read_style)
+    monkeypatch.setattr(db, "apply_style_events", apply_style_events)
 
 
 def test_health():
@@ -1194,6 +1217,7 @@ def lesson_stores():
 @pytest.fixture
 def lessons(signed_in, monkeypatch, lesson_stores):
     """Stand in for the projects table: project 1 exists and belongs to the signed-in user."""
+    monkeypatch.setattr(main, "CHUNKED", False)
     stored = lesson_stores["lessons"]
     graphs = lesson_stores["graphs"]
     notes = lesson_stores["notes"]
@@ -1282,6 +1306,12 @@ def lessons(signed_in, monkeypatch, lesson_stores):
         project_note[:] = blocks
         return blocks
 
+    async def merge_project_note(user_id, project_id, merge):
+        latest = await read_project_note(user_id, project_id)
+        if latest is None:
+            return None
+        return await write_project_note(user_id, project_id, merge(latest))
+
     async def project(user_id, project_id):
         if (user_id, project_id) != ("user", 1):
             return None
@@ -1309,6 +1339,7 @@ def lessons(signed_in, monkeypatch, lesson_stores):
     monkeypatch.setattr(db, "read_notes", read_notes)
     monkeypatch.setattr(db, "read_project_note", read_project_note)
     monkeypatch.setattr(db, "write_project_note", write_project_note)
+    monkeypatch.setattr(db, "merge_project_note", merge_project_note)
     monkeypatch.setattr(db, "project", project)
     async def knowledge_entries(user_id, limit=200):
         return []
@@ -1337,7 +1368,7 @@ def graphs(lessons, lesson_stores):
 def serve_lessons(monkeypatch, *replies):
     calls = []
 
-    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge=""):
+    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style=""):
         calls.append((goal, topic, prior, depth))
         result = replies[min(len(calls), len(replies)) - 1]
         if isinstance(result, Exception):
@@ -1352,7 +1383,7 @@ def serve_lessons(monkeypatch, *replies):
 def streamed(lesson_turn):
     """The streamed model call that hands out lesson_turn's reply in small pieces."""
 
-    async def lesson_turn_stream(goal, topic, prior=None, depth="standard", knowledge=""):
+    async def lesson_turn_stream(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style=""):
         text = json.dumps(await lesson_turn(goal, topic, prior, depth, knowledge))
         for start in range(0, len(text), 7):
             yield {"kind": "delta", "text": text[start : start + 7]}
@@ -1503,7 +1534,7 @@ def serve_streams(monkeypatch, *drafts):
     """Replace the streamed model call: hand out each draft in small pieces, raise the exceptions."""
     calls = []
 
-    async def lesson_turn_stream(goal, topic, prior=None, depth="standard", knowledge=""):
+    async def lesson_turn_stream(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style=""):
         calls.append((goal, topic, prior, depth))
         result = drafts[min(len(calls), len(drafts)) - 1]
         if isinstance(result, Exception):
@@ -1587,7 +1618,7 @@ def fake_clock(monkeypatch, *times):
 def serve_pieces(monkeypatch, *attempts):
     calls = []
 
-    async def lesson_turn_stream(goal, topic, prior=None, depth="standard", knowledge=""):
+    async def lesson_turn_stream(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style=""):
         calls.append((goal, topic, prior, depth))
         result = attempts[min(len(calls), len(attempts)) - 1]
         if isinstance(result, Exception):
@@ -1997,6 +2028,7 @@ def serve_asks(monkeypatch, *answers):
         explain=False,
         lesson="",
         history=None,
+        style="",
     ):
         calls.append((topic_title, objective, misconception, part, question, card, explain, lesson, history))
         result = answers[min(len(calls), len(answers)) - 1]
@@ -2363,7 +2395,8 @@ def test_review_queue_only_lists_due_done_topics_with_lessons():
     legacy, learning = queue["topics"]
     assert (legacy["state"], legacy["due"]) == ("solid", None)
     assert (learning["state"], learning["due"]) == ("learning", reviews["b"]["due"])
-    assert legacy["recall"] == {"section": 0, "prompt": "Explain A in your own words."}
+    assert legacy["recall"] is None
+    assert learning["recall"] == {"section": 0, "prompt": "Explain a TTL in your own words."}
     assert [q["index"] for q in legacy["checks"]] == [0, 1, 2]
     assert set(legacy["checks"][0]) == {
         "topic_id",
@@ -2406,6 +2439,10 @@ def test_review_queue_uses_memory_state():
     }
     queue = main.build_review_queue(source, NOW)
     assert [(t["topic_id"], t["state"]) for t in queue["topics"]] == [("a", "lapsed"), ("b", "fading")]
+    assert [t["recall"] for t in queue["topics"]] == [
+        {"section": 0, "prompt": "Explain a TTL in your own words."},
+        {"section": 0, "prompt": "Explain a TTL in your own words."},
+    ]
 
 
 def test_review_queue_deep_section_follows_the_due_timestamp():
@@ -2423,22 +2460,69 @@ def test_review_queue_deep_section_follows_the_due_timestamp():
     section = stamp % 3
     assert by_id["a"]["recall"] == {
         "section": section,
-        "prompt": f"Explain Sublesson {section} in your own words.",
+        "prompt": "Explain a TTL in your own words.",
     }
     assert {q["section"] for q in by_id["a"]["checks"]} == {section}
     assert main.build_review_queue(source, NOW) == queue
-    assert by_id["b"]["recall"]["section"] == 0
+    assert by_id["b"]["recall"] == {"section": 0, "prompt": "Explain a TTL in your own words."}
     legacy = main.build_review_queue({**source, "reviews": {}}, NOW)["topics"][0]
-    assert legacy["recall"]["section"] == 0
+    assert legacy["recall"] is None
+    assert {q["section"] for q in legacy["checks"]} == {0}
 
 
 def test_review_queue_has_no_recall_without_a_rubric():
     no_rubric = lesson()
     no_rubric.pop("teach_back_rubric")
-    source = {"topics": done_topics("a"), "lessons": {"a": no_rubric}, "reviews": {}}
+    source = {
+        "topics": done_topics("a"),
+        "lessons": {"a": no_rubric},
+        "reviews": {"a": card_due_in(timedelta(hours=-1))},
+    }
     topic = main.build_review_queue(source, NOW)["topics"][0]
+    assert topic["state"] == "learning"
     assert topic["recall"] is None
     assert len(topic["checks"]) == 2
+
+
+def test_review_queue_recall_omits_solid_and_uses_the_authored_prompt():
+    learning = card_due_in(timedelta(hours=-1))
+    solid = {**review.review(None, Rating.Good, NOW), "due": (NOW - timedelta(minutes=1)).isoformat()}
+    topics = done_topics("standard", "deep", "episode", "chunked", "solid")
+    lessons = {
+        "standard": lesson(),
+        "deep": deep_lesson(),
+        "episode": episode_lesson(),
+        "chunked": chunked_episode_lesson(),
+        "solid": lesson(),
+    }
+    reviews = {topic["id"]: learning for topic in topics if topic["id"] != "solid"} | {"solid": solid}
+    queue = {
+        t["topic_id"]: t
+        for t in main.build_review_queue({"topics": topics, "lessons": lessons, "reviews": reviews}, NOW, limit=10)["topics"]
+    }
+    assert queue["solid"]["state"] == "solid"
+    assert queue["solid"]["recall"] is None
+    assert queue["standard"]["recall"] == {"section": 0, "prompt": "Explain a TTL in your own words."}
+    assert queue["deep"]["recall"] == {"section": 0, "prompt": "Explain a TTL in your own words."}
+    assert queue["episode"]["recall"] == {"section": 0, "prompt": "Explain it to a friend."}
+    assert queue["chunked"]["recall"] == {"section": 0, "prompt": "Explain it to a friend."}
+
+
+def test_review_queue_recall_falls_back_to_short_check_then_generic_prompt():
+    learning = card_due_in(timedelta(hours=-1))
+    chunked = chunked_episode_lesson()
+    chunked["timeline"] = [item for item in chunked["timeline"] if item["kind"] != "teachback"]
+    standard = lesson()
+    for part in standard["parts"]:
+        part.pop("teachBack", None)
+    source = {
+        "topics": done_topics("chunked", "standard"),
+        "lessons": {"chunked": chunked, "standard": standard},
+        "reviews": {"chunked": learning, "standard": learning},
+    }
+    queue = {t["topic_id"]: t for t in main.build_review_queue(source, NOW)["topics"]}
+    assert queue["chunked"]["recall"] == {"section": 0, "prompt": "Explain what a stale answer is."}
+    assert queue["standard"]["recall"] == {"section": 0, "prompt": "Explain STANDARD in your own words."}
 
 
 def test_review_queue_route(signed_in, monkeypatch):
@@ -3043,6 +3127,7 @@ def test_chat_knowledge_and_graph_endpoints_require_auth():
     assert client.delete("/api/knowledge/1").status_code == 401
     assert client.get("/api/mastery/nodes").status_code == 401
     assert client.delete("/api/mastery/nodes/1").status_code == 401
+    assert client.get("/api/knowledge/graph").status_code == 401
 
 
 def test_old_general_chat_and_memory_endpoints_are_gone(signed_in):
@@ -3118,103 +3203,86 @@ def test_knowledge_lines_and_block_format_and_empty_case():
     )
 
 
-def test_after_tutor_lesson_saves_up_to_three_preference_facts(monkeypatch):
-    saved = []
-    extracted = []
+def test_style_block_returns_empty_on_database_failure(monkeypatch, caplog):
+    async def broken(user_id):
+        raise RuntimeError("db down")
 
-    async def read_tutor_turns(user_id, project_id, topic_id):
-        return [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
+    monkeypatch.setattr(db, "read_style", broken)
+    assert asyncio.run(main.style_block("user", "t1")) == ""
+    assert "Style load failed: RuntimeError" in caplog.text
 
-    async def project(user_id, project_id):
-        return {
-            "id": "1",
-            "title": "DNS",
-            "goal": "Learn DNS",
-            "topics": [{"id": "step-1", "title": "Names to numbers"}],
-        }
 
-    async def extract_preferences(goal, topic_title, transcript):
-        extracted.append((goal, topic_title, transcript))
-        return {
-            "preferences": [
-                "  Prefers\nworked examples. ",
-                "",
-                "x" * 501,
-                "Learns best when paced slowly.",
-                "Likes short checks.",
-                "Fourth preference.",
-                "Fifth preference.",
-            ]
-        }
+def test_style_block_renders_a_gated_profile(monkeypatch):
+    events = main.style.classify("draw a diagram")
+    profile = {}
+    for _ in range(3):
+        profile = main.style.apply_events(profile, events, STYLE_NOW)
+    assert asyncio.run(main.style_block("user", "t1")) == ""
 
-    async def save_knowledge(
-        user_id, kind, text, summary="", source_type="", source_id="", source_label=""
-    ):
-        saved.append((user_id, kind, text, summary, source_type, source_id, source_label))
+    async def read_style(user_id):
+        return profile
 
-    monkeypatch.setattr(db, "read_tutor_turns", read_tutor_turns)
-    monkeypatch.setattr(db, "project", project)
-    monkeypatch.setattr(db, "save_knowledge", save_knowledge)
-    monkeypatch.setattr(main, "extract_preferences", extract_preferences)
+    monkeypatch.setattr(db, "read_style", read_style)
+    monkeypatch.setattr(main.time, "time", lambda: STYLE_NOW)
+    assert main.style.DIMENSIONS["visual"]["high"] in asyncio.run(main.style_block("user", "t1"))
 
-    asyncio.run(main.after_tutor_lesson("user", 1, "step-1"))
-    assert extracted == [("Learn DNS", "Names to numbers", "user: q\nassistant: a")]
-    assert saved == [
+
+def test_note_style_classifies_user_text_and_ignores_noise(monkeypatch):
+    calls = []
+    spawned = []
+
+    async def apply_style_events(user_id, events, topic_id="", now=None):
+        calls.append((user_id, events, topic_id))
+
+    monkeypatch.setattr(db, "apply_style_events", apply_style_events)
+    monkeypatch.setattr(main, "spawn", lambda coro: spawned.append(coro))
+
+    main.note_style("user", "hello there", "t1")
+    assert spawned == []
+
+    main.note_style("user", "Can you draw a diagram?", "t1")
+    assert len(spawned) == 1
+    asyncio.run(spawned[0])
+    assert calls == [
         (
             "user",
-            "fact",
-            "Prefers worked examples.",
-            "",
-            "lesson",
-            "1:step-1",
-            "DNS / Names to numbers",
-        ),
-        (
-            "user",
-            "fact",
-            "Learns best when paced slowly.",
-            "",
-            "lesson",
-            "1:step-1",
-            "DNS / Names to numbers",
-        ),
-        (
-            "user",
-            "fact",
-            "Likes short checks.",
-            "",
-            "lesson",
-            "1:step-1",
-            "DNS / Names to numbers",
-        ),
+            [{"type": "request_visual", "dim": "visual", "delta": 1}],
+            "t1",
+        )
     ]
 
 
-def test_after_tutor_lesson_skips_without_turns_and_swallows_failures(monkeypatch):
-    called = []
-
-    async def project(user_id, project_id):
-        return {"id": "1", "title": "DNS", "goal": "Learn DNS", "topics": []}
-
-    async def no_turns(user_id, project_id, topic_id):
-        return []
-
-    async def extract_preferences(*args):
-        called.append(args)
-        return {"preferences": []}
-
-    monkeypatch.setattr(db, "project", project)
-    monkeypatch.setattr(db, "read_tutor_turns", no_turns)
-    monkeypatch.setattr(main, "extract_preferences", extract_preferences)
-    asyncio.run(main.after_tutor_lesson("user", 1, "step-1"))
-    assert called == []
-
-    async def broken(*args):
-        raise RuntimeError("db down")
-
-    monkeypatch.setattr(db, "read_tutor_turns", broken)
-    asyncio.run(main.after_tutor_lesson("user", 1, "step-1"))
-    assert called == []
+def test_style_appears_after_knowledge_in_prompt_builders():
+    knowledge = "Learner's saved knowledge base"
+    style = main.style.render(
+        main.style.apply_events(
+            main.style.apply_events(
+                main.style.apply_events({}, main.style.classify("draw a diagram"), STYLE_NOW),
+                main.style.classify("draw a diagram"),
+                STYLE_NOW,
+            ),
+            main.style.classify("draw a diagram"),
+            STYLE_NOW,
+        ),
+        "",
+        STYLE_NOW,
+    )
+    topic = {"title": "Caching", "objective": "Explain a TTL.", "known": False}
+    lesson = agent_graph._lesson_messages("goal", topic, knowledge=knowledge, style=style)[-1][1]
+    assert lesson.index(knowledge) < lesson.index(style)
+    tutor = agent_graph._tutor_messages("goal", topic, [], [], knowledge=knowledge, style=style)[1][1]
+    assert tutor.index(knowledge) < tutor.index(style) < tutor.index("Canvas elements")
+    ask = agent_graph._ask_messages("Caching", "Explain a TTL.", "", "part", "Why?")[1][1]
+    ask_styled = agent_graph._ask_messages("Caching", "Explain a TTL.", "", "part", "Why?", style=style)[1][1]
+    assert style in ask_styled and style not in ask
+    plan = agent_graph._plan_messages("goal", topic, knowledge=knowledge, style=style)[-1][1]
+    assert plan.index(knowledge) < plan.index(style)
+    chunk = agent_graph._chunk_messages("goal", topic, {"chunks": [{"id": "k1"}]}, "k1", knowledge=knowledge, style=style)[-1][1]
+    assert chunk.index(knowledge) < chunk.index(style)
+    detour = agent_graph._detour_messages(
+        "goal", "Caching", {"id": "c1"}, 1, "stuck", "", "say", None, None, None, [], [], knowledge, style=style
+    )[-1][1]
+    assert detour.index(knowledge) < detour.index(style)
 
 
 def test_chat_thread_endpoints_crud_and_isolate_users(signed_in, monkeypatch):
@@ -3316,7 +3384,7 @@ def test_chat_message_streams_saves_turn_and_spawns_extraction(signed_in, monkey
         }
 
     async def knowledge_entries(user_id, limit=200):
-        assert limit == 50
+        assert limit == 8
         return [
             {"id": 1, "kind": "fact", "text": "Likes examples", "summary": "", "source_label": ""},
             {"id": 2, "kind": "fact", "text": "Knows DNS", "summary": "", "source_label": ""},
@@ -3992,7 +4060,7 @@ def test_complete_topic_calls_the_hook(signed_in, monkeypatch):
     ]
     calls = []
 
-    async def complete_topic(user_id, project_id, topic_id):
+    async def complete_topic(user_id, project_id, topic_id, soft_pass=False):
         return {"id": "1", "title": "Course", "goal": GOAL, "topics": updated}
 
     async def on_topic_completed(*args):
@@ -4010,7 +4078,7 @@ def test_complete_topic_survives_a_failing_hook(signed_in, monkeypatch):
         {"id": "step-1", "title": "One", "body": "", "status": "done", "requires": [], "sources": []}
     ]
 
-    async def complete_topic(user_id, project_id, topic_id):
+    async def complete_topic(user_id, project_id, topic_id, soft_pass=False):
         return {"id": "1", "title": "Course", "goal": GOAL, "topics": updated}
 
     async def broken(*args):
@@ -4089,6 +4157,115 @@ def test_notes_survive_a_failing_knowledge_hook(signed_in, monkeypatch):
     res = client.put("/api/projects/1/notes/step-1", json={"blocks": blocks})
     assert res.status_code == 200
     assert res.json() == {"blocks": blocks}
+
+
+def test_auto_note_generates_and_replaces_only_its_own_section(lessons, lesson_stores, monkeypatch):
+    lesson_stores["lessons"][("user", 1, "step-2")] = lesson()
+    calls = []
+    replies = [
+        {"summary": "TTLs bound answers.", "key_points": ["A lifetime", "Then drop"], "review": ["What is a TTL?"]},
+        {"summary": "Updated summary.", "key_points": ["Only point"]},
+    ]
+
+    async def notes_turn(title, lesson_data):
+        calls.append(title)
+        return replies[min(len(calls), len(replies)) - 1]
+
+    monkeypatch.setattr(main, "notes_turn", notes_turn)
+    manual = [{"id": "mine", "type": "paragraph", "content": "My own line."}]
+    project_note = lesson_stores.setdefault("note", [])
+    project_note[:] = [
+        main.lesson_heading({"title": "Names to numbers"}),
+        main.lesson_heading({"title": "Caching and TTLs"}),
+        *manual,
+    ]
+
+    res = client.post("/api/projects/1/note/auto", json={"topic_id": "step-2"})
+    assert res.status_code == 200
+    blocks = res.json()["blocks"]
+    assert calls == ["Caching and TTLs"]
+    assert {block["type"] for block in blocks} <= {"heading", "paragraph", "bulletListItem"}
+    texts = [main.note_text(block) for block in blocks]
+    assert texts == [
+        "Names to numbers",
+        "Caching and TTLs",
+        "My own line.",
+        "Auto notes",
+        "TTLs bound answers.",
+        "Key points",
+        "A lifetime",
+        "Then drop",
+        "Review",
+        "What is a TTL?",
+    ]
+
+    res = client.post("/api/projects/1/note/auto", json={"topic_id": "step-2"})
+    assert res.status_code == 200
+    texts = [main.note_text(block) for block in res.json()["blocks"]]
+    assert texts.count("Auto notes") == 1
+    assert "Updated summary." in texts and "TTLs bound answers." not in texts
+    assert texts.index("My own line.") < texts.index("Auto notes")
+    assert texts[-1] == "Only point"
+
+    assert client.post("/api/projects/1/note/auto", json={"topic_id": "step-9"}).status_code == 404
+    assert client.post("/api/projects/1/note/auto", json={"topic_id": "step-1"}).status_code == 404
+    assert client.post("/api/projects/2/note/auto", json={"topic_id": "step-2"}).status_code == 404
+
+
+def test_note_suggest_requires_auth():
+    res = client.post("/api/projects/1/note/suggest", json={"prefix": "DNS"})
+    assert res.status_code == 401
+
+
+def test_note_suggest_continues_the_line(lessons, monkeypatch):
+    calls = []
+
+    async def suggest_note_turn(prefix, before="", after=""):
+        calls.append((prefix, before, after))
+        return {"suggestion": "answers are cached locally"}
+
+    monkeypatch.setattr(main, "suggest_note_turn", suggest_note_turn)
+    res = client.post(
+        "/api/projects/1/note/suggest",
+        json={"prefix": "  DNS ", "before": "Earlier.", "after": "Next."},
+    )
+    assert res.status_code == 200
+    assert res.json() == {"suggestion": "answers are cached locally"}
+    assert res.headers["cache-control"] == "no-store"
+    assert calls == [("  DNS ", "Earlier.", "Next.")]
+    assert client.post("/api/projects/2/note/suggest", json={"prefix": "DNS"}).status_code == 404
+
+
+def test_note_suggest_strips_echoed_prefix_and_newlines(lessons, monkeypatch):
+    async def suggest_note_turn(prefix, before="", after=""):
+        return {"suggestion": "DNS caches\nanswers" + "x" * 400}
+
+    monkeypatch.setattr(main, "suggest_note_turn", suggest_note_turn)
+    res = client.post("/api/projects/1/note/suggest", json={"prefix": "DNS caches"})
+    assert res.status_code == 200
+    assert res.json() == {"suggestion": ("answers" + "x" * 400)[:300]}
+
+
+def test_note_suggest_fails_silently(lessons, monkeypatch):
+    calls = []
+
+    async def suggest_note_turn(prefix, before="", after=""):
+        calls.append(prefix)
+        if len(calls) == 1:
+            raise RuntimeError("llm down")
+        return {"suggestion": 5}
+
+    monkeypatch.setattr(main, "suggest_note_turn", suggest_note_turn)
+    res = client.post("/api/projects/1/note/suggest", json={"prefix": "DNS"})
+    assert res.status_code == 200
+    assert res.json() == {"suggestion": ""}
+    assert len(calls) == 2
+
+
+def test_note_suggest_rejects_bad_input(lessons):
+    assert client.post("/api/projects/1/note/suggest", json={"prefix": ""}).status_code == 422
+    assert client.post("/api/projects/1/note/suggest", json={"prefix": "x" * 2001}).status_code == 422
+    assert client.post("/api/projects/1/note/suggest", json={"prefix": "x", "before": "x" * 4001}).status_code == 422
 
 
 def test_teachback_saves_gaps_to_knowledge(teachbacks, monkeypatch):
@@ -4247,7 +4424,7 @@ def test_complete_topic_route(signed_in, monkeypatch):
     project = {"id": "1", "title": "Course", "goal": GOAL, "topics": updated, "logo": None}
     calls = []
 
-    async def complete_topic(user_id, project_id, topic_id):
+    async def complete_topic(user_id, project_id, topic_id, soft_pass=False):
         calls.append((user_id, project_id, topic_id))
         return project if (user_id, project_id, topic_id) == ("user", 1, "step-1") else None
 
@@ -5056,7 +5233,7 @@ def test_project_create_does_not_prefetch_scripted_lessons(prefetch_stores, monk
 def test_prefetch_runs_sequentially_with_graphs_between_lessons(prefetch_stores, monkeypatch):
     events = []
 
-    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge=""):
+    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style=""):
         events.append(("lesson", topic["title"]))
         return lesson()
 
@@ -5185,7 +5362,7 @@ def test_streaming_a_stored_topic_prefetches_ahead(lessons, monkeypatch):
 def test_prefetch_registry_coalesces_concurrent_requests(prefetch_stores, monkeypatch):
     titles = []
 
-    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge=""):
+    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style=""):
         titles.append(topic["title"])
         await asyncio.sleep(0.01)
         return lesson()
@@ -5454,7 +5631,7 @@ def test_stream_open_waits_for_prefetch_in_flight(prefetch_stores, monkeypatch):
     release = asyncio.Event()
     calls = []
 
-    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge=""):
+    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style=""):
         calls.append(topic["title"])
         started.set()
         await release.wait()
@@ -5500,7 +5677,7 @@ def test_stream_open_sends_keepalive_while_waiting_for_prefetch(prefetch_stores,
     stream_calls = serve_streams(monkeypatch, lesson())
     monkeypatch.setattr(main, "STREAM_KEEPALIVE", 0.005)
 
-    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge=""):
+    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style=""):
         calls.append(topic["title"])
         started.set()
         await release.wait()
@@ -5546,7 +5723,7 @@ def test_open_draft_waits_for_prefetch_in_flight(prefetch_stores, monkeypatch):
     release = asyncio.Event()
     calls = []
 
-    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge=""):
+    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style=""):
         calls.append(topic["title"])
         started.set()
         await release.wait()
@@ -5589,7 +5766,7 @@ def test_prefetch_waits_for_user_open_generation(prefetch_stores, monkeypatch):
     release = asyncio.Event()
     calls = []
 
-    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge=""):
+    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style=""):
         calls.append(topic["title"])
         started.set()
         await release.wait()
@@ -5631,7 +5808,7 @@ def test_failed_prefetch_lets_open_draft(prefetch_stores, monkeypatch):
     release = asyncio.Event()
     calls = []
 
-    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge=""):
+    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style=""):
         calls.append(topic["title"])
         if len(calls) <= 2:
             started.set()
@@ -5712,6 +5889,73 @@ def test_complete_topic_seeds_one_review_card_and_lists_review_due(chat_users):
             assert [row[0] for row in await rows.fetchall()] == ["review", "review"]
 
     asyncio.run(run())
+
+
+def test_complete_topic_soft_pass_writes_a_missed_review_card_once(chat_users):
+    user_id, _ = chat_users
+
+    async def run():
+        roadmap = [
+            {"id": "step-1", "title": "One", "status": "current"},
+            {"id": "step-2", "title": "Two", "status": "todo"},
+            {"id": "step-3", "title": "Three", "status": "todo"},
+        ]
+        project_id = await db.add_project(user_id, "Course", GOAL, roadmap, {})
+        stored = main.Lesson.model_validate(lesson()).stored()
+        for topic_id in ("step-1", "step-2", "step-3"):
+            await db.write_lesson(user_id, project_id, topic_id, stored)
+
+        before = datetime.now(timezone.utc)
+        await db.complete_topic(user_id, project_id, "step-1", soft_pass=True)
+        card = (await db.review_source(user_id, project_id))["reviews"]["step-1"]
+        assert review.state(card) == "learning"
+        assert card["last_review"] is not None
+        due = review.due_at(card)
+        assert before <= due <= datetime.now(timezone.utc) + timedelta(minutes=15)
+        assert due < before + review.FIRST_REVIEW
+
+        await db.complete_topic(user_id, project_id, "step-1", soft_pass=True)
+        assert (await db.review_source(user_id, project_id))["reviews"]["step-1"] == card
+
+        await db.complete_topic(user_id, project_id, "step-2")
+        plain = (await db.review_source(user_id, project_id))["reviews"]["step-2"]
+        assert plain["last_review"] is None
+        assert review.due_at(plain) >= before + review.FIRST_REVIEW
+
+        await db.complete_topic(user_id, project_id, "step-2", soft_pass=True)
+        assert (await db.review_source(user_id, project_id))["reviews"]["step-2"] == plain
+
+        await db.complete_topic(user_id, project_id, "step-3", soft_pass=True)
+        await db.complete_topic(user_id, project_id, "step-3")
+        assert (await db.review_source(user_id, project_id))["reviews"]["step-3"]["last_review"] is not None
+
+    asyncio.run(run())
+
+
+def test_complete_topic_route_passes_soft_pass_and_keeps_body_optional(signed_in, monkeypatch):
+    project = {"id": "1", "title": "Course", "goal": GOAL, "topics": [], "logo": None}
+    calls = []
+
+    async def complete_topic(user_id, project_id, topic_id, soft_pass=False):
+        calls.append((user_id, project_id, topic_id, soft_pass))
+        return project
+
+    monkeypatch.setattr(db, "complete_topic", complete_topic)
+
+    assert client.post("/api/projects/1/topics/step-1/complete").status_code == 200
+    assert client.post("/api/projects/1/topics/step-1/complete", json={}).status_code == 200
+    assert client.post(
+        "/api/projects/1/topics/step-1/complete", json={"soft_pass": True}
+    ).status_code == 200
+    assert client.post(
+        "/api/projects/1/topics/step-1/complete", json={"soft_pass": False}
+    ).status_code == 200
+    assert calls == [
+        ("user", 1, "step-1", False),
+        ("user", 1, "step-1", False),
+        ("user", 1, "step-1", True),
+        ("user", 1, "step-1", False),
+    ]
 
 
 def test_reserved_pattern_ids_and_network_self_edges_are_rejected():
@@ -5990,7 +6234,7 @@ def test_prefetch_maps_a_graph_while_drafting_an_unrelated_next_topic(prefetch_s
     drafting = asyncio.Event()
     titles = []
 
-    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge=""):
+    async def lesson_turn(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style=""):
         titles.append(topic["title"])
         if len(titles) == 2:
             drafting.set()
@@ -6016,7 +6260,7 @@ def test_stream_follower_sees_prefetch_deltas_live_and_a_reset_on_retry(prefetch
     seen_first = asyncio.Event()
     text = json.dumps(lesson())
 
-    async def lesson_turn_stream(goal, topic, prior=None, depth="standard", knowledge=""):
+    async def lesson_turn_stream(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style=""):
         if not seen_first.is_set():
             yield {"kind": "delta", "text": "{broken"}
             await asyncio.wait_for(seen_first.wait(), 1)
@@ -6154,7 +6398,7 @@ def test_gzip_compresses_large_json_but_leaves_streams_unbuffered(lessons, monke
     release = asyncio.Event()
     padded = " " * 2000 + json.dumps(lesson())
 
-    async def lesson_turn_stream(goal, topic, prior=None, depth="standard", knowledge=""):
+    async def lesson_turn_stream(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style=""):
         yield {"kind": "delta", "text": padded[:2010]}
         await asyncio.wait_for(release.wait(), 1)
         yield {"kind": "delta", "text": padded[2010:]}
@@ -6231,7 +6475,7 @@ def test_migrate_sends_the_schema_in_one_round_trip(monkeypatch):
     monkeypatch.setattr(db, "database", database)
     asyncio.run(db.migrate())
     assert sent[0].startswith("SELECT pg_advisory_xact_lock")
-    assert sent[0].count("CREATE TABLE IF NOT EXISTS") == 13
+    assert sent[0].count("CREATE TABLE IF NOT EXISTS") == 17
 
 
 def test_two_followers_each_restart_cleanly_when_the_prefetch_draft_fails(prefetch_stores, monkeypatch):
@@ -6240,7 +6484,7 @@ def test_two_followers_each_restart_cleanly_when_the_prefetch_draft_fails(prefet
     calls = [0]
     both_following = asyncio.Event()
 
-    async def lesson_turn_stream(goal, topic, prior=None, depth="standard", knowledge=""):
+    async def lesson_turn_stream(goal, topic, prior=None, depth="standard", knowledge="", episode=False, style=""):
         calls[0] += 1
         if calls[0] <= 2:
             yield {"kind": "delta", "text": "{broken"}
@@ -6358,7 +6602,7 @@ def tutor(signed_in, monkeypatch):
         )
         return True
 
-    async def complete_topic(user_id, project_id, topic_id):
+    async def complete_topic(user_id, project_id, topic_id, soft_pass=False):
         state["completed"].append((user_id, project_id, topic_id))
         return project
 
@@ -6416,10 +6660,6 @@ def tutor(signed_in, monkeypatch):
     monkeypatch.setattr(db, "knowledge_entries", knowledge_entries)
     monkeypatch.setattr(db, "search_knowledge", search_knowledge)
 
-    async def extract_preferences(goal, topic_title, transcript):
-        return {"preferences": []}
-
-    monkeypatch.setattr(main, "extract_preferences", extract_preferences)
     return state
 
 
@@ -6427,7 +6667,8 @@ def serve_tutor(monkeypatch, *chunks, error=None):
     calls = []
 
     async def stream(
-        goal, topic, prior=None, history=None, canvas=None, state=None, recap=False, knowledge=""
+        goal, topic, prior=None, history=None, canvas=None, state=None, recap=False, knowledge="",
+        style="",
     ):
         calls.append((goal, topic, prior, history, canvas, state, recap, knowledge))
         for chunk in chunks:
@@ -6496,7 +6737,7 @@ def test_tutor_passes_saved_knowledge_to_the_model(tutor, monkeypatch):
     queries = []
 
     async def knowledge_entries(user_id, limit=200):
-        assert limit == 50
+        assert limit == 8
         return entries
 
     async def search_knowledge(user_id, query, limit=8):
@@ -6906,20 +7147,45 @@ def test_failed_preparation_can_be_retried(lessons, monkeypatch):
     assert client.post(path).status_code == 404
 
 
-def test_only_legacy_unreviewed_sections_need_preparation():
+def test_unreviewed_sections_need_preparation_until_reviewed_or_solid():
     raw = lesson()
-    source = {"topics": done_topics("a"), "lessons": {"a": raw}, "reviews": {}}
+    learning = review.start_card(NOW - review.FIRST_REVIEW)
+    solid = {**review.review(None, Rating.Good, NOW), "due": (NOW - timedelta(minutes=1)).isoformat()}
+    source = {
+        "topics": done_topics("a", "b"),
+        "lessons": {"a": raw, "b": lesson()},
+        "reviews": {"a": learning, "b": solid},
+    }
 
-    def preparation():
-        return main.build_review_queue(source, NOW)["topics"][0]["preparation_section"]
+    def preparation(topic_id="a"):
+        queue = main.build_review_queue(source, NOW)["topics"]
+        return next(topic["preparation_section"] for topic in queue if topic["topic_id"] == topic_id)
 
     assert preparation() == 0
+    assert preparation("b") is None
     raw["preparations"] = {"0": {"explanation": "Explanation", "example": "Example"}}
     assert preparation() == 0
     raw["preparations"]["0"]["reviewed"] = True
     assert preparation() is None
     source["lessons"]["a"] = main.Lesson.model_validate(lesson()).new_draft()
-    assert preparation() is None
+    assert preparation() == 0
+
+
+def test_preparation_fades_for_episode_lessons_and_solid_topics():
+    stored = episode_lesson()
+    learning = review.start_card(NOW - review.FIRST_REVIEW)
+    solid = {**review.review(None, Rating.Good, NOW), "due": (NOW - timedelta(minutes=1)).isoformat()}
+    source = {
+        "topics": done_topics("a", "b"),
+        "lessons": {"a": stored, "b": stored},
+        "reviews": {"a": learning, "b": solid},
+    }
+    queue = {topic["topic_id"]: topic for topic in main.build_review_queue(source, NOW)["topics"]}
+    assert queue["a"]["state"] == "learning" and queue["a"]["preparation_section"] == 0
+    assert queue["b"]["state"] == "solid" and queue["b"]["preparation_section"] is None
+    stored["preparations"] = {"0": {"explanation": "E", "example": "X", "reviewed": True}}
+    queue = {topic["topic_id"]: topic for topic in main.build_review_queue(source, NOW)["topics"]}
+    assert queue["a"]["preparation_section"] is None
 
 
 def test_preparation_preserves_lesson_and_tracks_review_per_section(chat_users):
@@ -6945,3 +7211,864 @@ def test_preparation_preserves_lesson_and_tracks_review_per_section(chat_users):
         assert saved == raw
 
     asyncio.run(run())
+
+
+def episode_scene(*says):
+    items = [{"id": "ask", "label": "Ask"}, {"id": "keep", "label": "Keep"}]
+    return pattern_scene("flow", {"items": items}, [{"say": say} for say in says])
+
+
+def episode_check(assesses, question, answer):
+    return {
+        "kind": "check",
+        "assesses": assesses,
+        "question": question,
+        "options": ["It is kept", "It is dropped", "It is copied", "It is renamed"],
+        "explanation": "A saved answer is only trusted for a while.",
+        "answer": answer,
+        "distractor_for": ["Thinks caches are forever", None, "Confuses copy and cache", "Confuses names"],
+    }
+
+
+def episode_lesson():
+    return {
+        "teaching_version": 2,
+        "objective": "Predict when a cached answer is dropped.",
+        "misconception": "A cache keeps answers forever.",
+        "concepts": [
+            {"id": "c1", "name": "TTL", "aliases": ["time to live"], "plain": "How long an answer is trusted.",
+             "analogy_seed": "A milk carton date.", "must_say": "An answer is trusted until its TTL runs out."},
+            {"id": "c2", "name": "stale", "plain": "Past its trusted time.",
+             "analogy_seed": "Old bread.", "must_say": "A stale answer is fetched again."},
+        ],
+        "prior": ["step-1"],
+        "timeline": [
+            {"kind": "segment", "title": "Saved answers", "prose": "A resolver saves answers.", "teaches": ["c1"],
+             "uses": ["step-1"], "scene": episode_scene("A resolver saves an answer.", "Each has a TTL.")},
+            episode_check(["c1"], "What limits how long a saved answer is used?", 1),
+            {"kind": "segment", "title": "Going stale", "prose": "Old answers go stale.", "teaches": ["c2"],
+             "uses": ["c1"], "scene": episode_scene("When the TTL ends the answer is stale.")},
+            episode_check(["c2"], "What happens after the time runs out?", 1),
+            {"kind": "teachback", "prompt": "Explain it to a friend."},
+        ],
+        "next": ["What sets the TTL?", "Can a TTL be zero?"],
+    }
+
+
+def episode_event(kind, rev, client_id=None, **payload):
+    return {"client_id": client_id or str(uuid4()), "lesson_rev": rev, "type": kind, "payload": payload}
+
+
+def chunked_episode_lesson():
+    return {
+        "teaching_version": 3,
+        "pretest": "How long do you think a saved answer lasts?",
+        "objective": "Predict when a cached answer is dropped.",
+        "misconception": "A cache keeps answers forever.",
+        "concepts": [
+            {"id": "c1", "name": "TTL", "aliases": ["time to live"], "plain": "How long an answer is trusted.",
+             "analogy_seed": "A milk carton date.", "must_say": "An answer is trusted until its TTL runs out."},
+            {"id": "c2", "name": "stale", "plain": "Past its trusted time.",
+             "analogy_seed": "Old bread.", "must_say": "A stale answer is fetched again."},
+        ],
+        "prior": ["step-1"],
+        "chunks": [
+            {"id": "k1", "title": "A cached answer", "teaches": ["c1"], "assesses": ["c1"]},
+            {"id": "k2", "title": "When it expires", "teaches": ["c2"], "assesses": ["c2"]},
+        ],
+        "timeline": [
+            {"kind": "segment", "chunk": "k1", "title": "Saved answers", "prose": "A resolver saves answers.",
+             "teaches": ["c1"], "uses": ["step-1"], "scene": episode_scene("A resolver saves an answer.", "Each has a TTL.")},
+            {**episode_check(["c1"], "What limits how long a saved answer is used?", 1), "chunk": "k1"},
+            {"kind": "short", "chunk": "k1", "assesses": ["c1"], "prompt": "Explain a TTL in your own words.",
+             "rubric": ["An answer is trusted until its TTL runs out."]},
+            {"kind": "segment", "chunk": "k2", "title": "Going stale", "prose": "Old answers go stale.",
+             "teaches": ["c2"], "uses": ["c1"], "scene": episode_scene("When the TTL ends the answer is stale.")},
+            {**episode_check(["c2"], "What happens after the time runs out?", 1), "chunk": "k2"},
+            {"kind": "short", "chunk": "k2", "assesses": ["c2"], "prompt": "Explain what a stale answer is.",
+             "rubric": ["A stale answer is fetched again."]},
+            {"kind": "teachback", "prompt": "Explain it to a friend."},
+        ],
+        "next": ["What sets the TTL?", "Can a TTL be zero?"],
+    }
+
+
+def install_episode_state(monkeypatch, stored):
+    state = {"events": [], "clients": set(), "reteaches": {}, "checks": [], "completed": [], "detours": [],
+             "stored": stored, "rev": main.lesson_rev(stored)}
+
+    async def read_lesson_events(user_id, project_id, topic_id, rev):
+        return list(state["events"]) if rev == state["rev"] else []
+
+    async def append_lesson_event(user_id, project_id, topic_id, rev, client_id, make):
+        if client_id in state["clients"]:
+            return list(state["events"]), False
+        event = make(list(state["events"]))
+        state["events"].append(event)
+        state["clients"].add(client_id)
+        return list(state["events"]), True
+
+    async def read_reteach(user_id, project_id, topic_id, lesson_rev, concept_id, rung, wrong_choice=None):
+        matches = [body for (c, r, w), body in state["reteaches"].items()
+                   if (c, r) == (concept_id, rung) and wrong_choice in (None, w)]
+        return matches[-1] if matches else None
+
+    async def write_reteach(user_id, project_id, topic_id, lesson_rev, concept_id, rung, wrong_choice, body):
+        return state["reteaches"].setdefault((concept_id, rung, wrong_choice), body)
+
+    async def add_check_attempt(*args, **kwargs):
+        state["checks"].append(args)
+
+    async def complete_topic(user_id, project_id, topic_id, soft_pass=False):
+        state["completed"].append(topic_id)
+        return {}
+
+    async def on_topic_completed(*args):
+        pass
+
+    async def add_teach_back_attempt(*args):
+        pass
+
+    async def detour_turn(**prompt):
+        state["detours"].append(prompt)
+        return {
+            "analogy": {"source": "A milk carton date.", "mapping": [{"from": "sell-by date", "to": "TTL"}],
+                        "breaks": "Milk does not answer queries."},
+            "scene": episode_scene("The carton date is like a TTL."),
+            "bridge": "Back on the board, the TTL is that date.",
+            "check": {"question": "When is milk thrown out?", "options": ["Never", "After its date", "Before", "Daily"],
+                      "explanation": "After the date it is not trusted.", "answer": 1},
+        }
+
+    for name, fake in {
+        "read_lesson_events": read_lesson_events, "append_lesson_event": append_lesson_event,
+        "read_reteach": read_reteach, "write_reteach": write_reteach, "add_check_attempt": add_check_attempt,
+        "complete_topic": complete_topic, "on_topic_completed": on_topic_completed,
+        "add_teach_back_attempt": add_teach_back_attempt,
+    }.items():
+        monkeypatch.setattr(db, name, fake)
+    monkeypatch.setattr(main.agent, "detour_turn", detour_turn, raising=False)
+    return state
+
+
+@pytest.fixture
+def episodes(lessons, lesson_stores, monkeypatch):
+    """Stored episode for step-2 plus in-memory event, reteach and attempt tables."""
+    stored = episode_lesson()
+    lesson_stores["lessons"][("user", 1, "step-2")] = stored
+    return install_episode_state(monkeypatch, stored)
+
+
+@pytest.fixture
+def chunked_episodes(lessons, lesson_stores, monkeypatch):
+    stored = chunked_episode_lesson()
+    lesson_stores["lessons"][("user", 1, "step-2")] = stored
+    return install_episode_state(monkeypatch, stored)
+
+
+def send_event(state, kind, client_id=None, **payload):
+    return client.post("/api/projects/1/lessons/step-2/events", json=episode_event(kind, state["rev"], client_id, **payload))
+
+
+def test_episode_validates_shuffles_and_hides_answers():
+    lesson = main.usable_lesson(episode_lesson(), "standard", episode=True)
+    assert isinstance(lesson, main.Episode)
+    with pytest.raises(ValueError):
+        main.usable_lesson(episode_lesson(), "standard")
+    draft = lesson.new_draft()
+    assert draft["teaching_version"] == 2
+    for item, original in zip(draft["timeline"], episode_lesson()["timeline"], strict=True):
+        if item["kind"] == "check":
+            right = original["options"][original["answer"]]
+            assert item["options"][item["answer"]] == right
+            assert item["distractor_for"][item["answer"]] is None
+    public = lesson.public()
+    for item in public["timeline"]:
+        if item["kind"] == "check":
+            assert not {"answer", "explanation", "distractor_for"} & item.keys()
+    bad = episode_lesson()
+    bad["timeline"][1]["question"] = "Is a stale answer used?"
+    with pytest.raises(ValidationError, match="I5"):
+        main.Lesson.model_validate(bad)
+    assert "Going stale" not in main.lesson_digest(lesson, 1)
+    assert "Going stale" in main.lesson_digest(lesson)
+
+
+def test_episode_lesson_is_drafted_and_served_without_answers(lessons, monkeypatch):
+    monkeypatch.setattr(main, "EPISODES", True)
+    calls = serve_lessons(monkeypatch, episode_lesson())
+    got = post_lesson().json()
+    assert len(calls) == 1
+    assert got["teaching_version"] == 2
+    assert "answer" not in got["timeline"][1]
+    assert lessons[("user", 1, "step-2")]["timeline"][1]["answer"] in range(4)
+    assert client.get("/api/projects/1/lessons/step-2").json() == got
+
+
+def test_episode_route(episodes, lesson_stores):
+    res = client.get("/api/projects/1/lessons/step-2/episode")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["lesson_rev"] == episodes["rev"]
+    assert "answer" not in body["episode"]["timeline"][1]
+    assert body["session"]["phase"] == "playing"
+    assert client.get("/api/projects/1/lessons/step-1/episode").status_code == 404
+    lesson_stores["lessons"][("user", 1, "step-1")] = lesson()
+    assert client.get("/api/projects/1/lessons/step-1/episode").status_code == 422
+
+
+def test_episode_events_grade_checks_and_open_detours(episodes):
+    assert send_event(episodes, "check_answered", index=1, choice=1, confidence="certain").status_code == 422
+    assert send_event(episodes, "segment_done", index=0).json()["session"]["phase"] == "check"
+    wrong = send_event(episodes, "check_answered", index=1, choice=0, confidence="certain").json()
+    assert wrong["result"] == {
+        "correct": False,
+        "explanation": "A saved answer is only trusted for a while.",
+        "detour": {"concept": "c1", "rung": 1, "return_to": {"index": 1, "beat": 0}},
+    }
+    assert wrong["session"]["phase"] == "detour"
+    assert episodes["checks"] == [("user", 1, "step-2", 0, 1, "What limits how long a saved answer is used?",
+                                   0, False, "certain")]
+    confused = send_event(episodes, "confused", index=0, beat=1).json()
+    assert confused["result"]["detour"]["return_to"] == {"index": 0, "beat": 1}
+    assert send_event(episodes, "teachback_graded", ideas=[]).status_code == 422
+
+
+def test_episode_events_are_replay_safe_and_revision_checked(episodes):
+    client_id = str(uuid4())
+    first = send_event(episodes, "segment_done", client_id, index=0)
+    again = send_event(episodes, "segment_done", client_id, index=0)
+    assert first.status_code == again.status_code == 200
+    assert again.json() == {"session": first.json()["session"]}
+    assert len(episodes["events"]) == 1
+    stale = client.post("/api/projects/1/lessons/step-2/events", json=episode_event("seek", "0" * 40, index=0, beat=0))
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["lesson_rev"] == episodes["rev"]
+
+
+def detour_body(state, **overrides):
+    return {"lesson_rev": state["rev"], "index": 1, "beat": 0, "reason": "wrong", "level": 1,
+            "wrong_choice": 0, "heard": [[0, 0], [0, 1]], **overrides}
+
+
+def test_detour_is_cached_and_graded(episodes):
+    send_event(episodes, "segment_done", index=0)
+    send_event(episodes, "check_answered", index=1, choice=0, confidence="certain")
+    res = client.post("/api/projects/1/lessons/step-2/detour", json=detour_body(episodes))
+    assert res.status_code == 200
+    assert res.json()["analogy"]["mapping"] == [{"from": "sell-by date", "to": "TTL"}]
+    prompt = episodes["detours"][0]
+    assert prompt["concept"]["id"] == "c1"
+    assert prompt["transcript"] == "A resolver saves an answer.\nEach has a TTL."
+    assert prompt["allowed"] == ["TTL", "step-1"]
+    assert prompt["wrong_belief"] == "Thinks caches are forever"
+    assert prompt["stuck_say"] == "What limits how long a saved answer is used?"
+    inspect.signature(agent_graph.detour_turn).bind(**prompt)
+    assert client.post("/api/projects/1/lessons/step-2/detour", json=detour_body(episodes)).json() == res.json()
+    assert len(episodes["detours"]) == 1
+    shown = send_event(episodes, "reteach_shown", concept_id="c1", rung=1).json()
+    assert shown["session"]["concepts"]["c1"]["analogies"] == ["A milk carton date."]
+    missed = send_event(episodes, "reteach_answered", concept_id="c1", rung=1, choice=0).json()
+    assert missed["result"] == {"correct": False, "explanation": "After the date it is not trusted.", "next": {"rung": 2}}
+    assert send_event(episodes, "reteach_answered", concept_id="c1", rung=2, choice=1).status_code == 422
+    fixed = send_event(episodes, "reteach_answered", concept_id="c1", rung=1, choice=1).json()
+    assert fixed["result"]["next"] == "resume"
+    assert fixed["session"]["phase"] == "check"
+    assert fixed["session"]["concepts"]["c1"]["status"] == "demonstrated"
+
+
+def test_reteach_advance_skips_the_missed_check(episodes):
+    send_event(episodes, "segment_done", index=0)
+    send_event(episodes, "check_answered", index=1, choice=0, confidence="certain")
+    assert client.post("/api/projects/1/lessons/step-2/detour", json=detour_body(episodes)).status_code == 200
+    assert send_event(episodes, "reteach_answered", concept_id="c1", rung=1, choice=1, advance="yes").status_code == 422
+    client_id = str(uuid4())
+    fixed = send_event(episodes, "reteach_answered", client_id, concept_id="c1", rung=1, choice=1, advance=True).json()
+    assert fixed["result"]["next"] == "resume"
+    assert fixed["session"]["detour"] is None
+    assert fixed["session"]["cursor"] == {"index": 2, "beat": 0}
+    assert fixed["session"]["furthest"] == 2
+    assert fixed["session"]["phase"] == "playing"
+    assert fixed["session"]["concepts"]["c1"]["status"] == "demonstrated"
+    again = send_event(episodes, "reteach_answered", client_id, concept_id="c1", rung=1, choice=1, advance=True)
+    assert again.status_code == 200 and again.json() == {"session": fixed["session"]}
+    send_event(episodes, "segment_done", index=2)
+    assert send_event(episodes, "check_answered", index=3, choice=1, confidence="certain").status_code == 200
+
+
+def test_detour_doubt_passes_question_and_skips_cache(episodes):
+    body = detour_body(episodes, index=0, reason="doubt", question="Why does it expire?", wrong_choice=0)
+    url = "/api/projects/1/lessons/step-2/detour"
+    assert client.post(url, json=body).status_code == 200
+    prompt = episodes["detours"][0]
+    assert prompt["question"] == "Why does it expire?" and prompt["wrong_belief"] is None
+    inspect.signature(agent_graph.detour_turn).bind(**prompt)
+    assert client.post(url, json=body).status_code == 200
+    assert len(episodes["detours"]) == 2
+    assert episodes["reteaches"] == {}
+    assert client.post(url, json=detour_body(episodes, reason="bogus")).status_code == 422
+
+
+def test_detour_rejects_later_concepts_and_reports_model_failure(episodes, monkeypatch, caplog):
+    async def leaky(**prompt):
+        return {"analogy": {"source": "s", "mapping": [{"from": "a", "to": "b"}], "breaks": "b"},
+                "scene": episode_scene("It goes stale."), "bridge": "Back."}
+
+    monkeypatch.setattr(main.agent, "detour_turn", leaky)
+    res = client.post("/api/projects/1/lessons/step-2/detour", json=detour_body(episodes))
+    assert res.status_code == 502
+    assert episodes["reteaches"] == {}
+    assert client.post("/api/projects/1/lessons/step-2/detour", json=detour_body(episodes, lesson_rev="x")).status_code == 409
+
+
+def test_detour_warm_fills_the_cache(episodes):
+    assert client.post("/api/projects/1/lessons/step-2/detour/warm", json=detour_body(episodes)).status_code == 204
+    assert ("c1", 1, 0) in episodes["reteaches"]
+
+
+def test_episode_teachback_masters_concepts_and_completes_once(episodes, monkeypatch):
+    for event in (
+        ("segment_done", {"index": 0}),
+        ("check_answered", {"index": 1, "choice": 1, "confidence": "certain"}),
+        ("segment_done", {"index": 2}),
+        ("check_answered", {"index": 3, "choice": 1, "confidence": "certain"}),
+    ):
+        send_event(episodes, event[0], **event[1])
+    graded = []
+
+    async def grade_teachback(objective, rubric, text):
+        graded.append(rubric)
+        return {"statuses": ["present", "present"]}
+
+    monkeypatch.setattr(main, "grade_teachback", grade_teachback)
+    body = {"project_id": 1, "topic_id": "step-2", "text": "A TTL limits reuse, then it goes stale."}
+    res = client.post("/api/lessons/teachback", json=body)
+    assert res.status_code == 200
+    assert graded == [["An answer is trusted until its TTL runs out.", "A stale answer is fetched again."]]
+    assert res.json()["session"]["phase"] == "complete"
+    assert episodes["events"][-1] == {"type": "teachback_graded", "payload": {"ideas": [
+        {"concept_id": "c1", "status": "present"}, {"concept_id": "c2", "status": "present"}]}}
+    assert episodes["completed"] == ["step-2"]
+    client.post("/api/lessons/teachback", json=body)
+    assert episodes["completed"] == ["step-2"]
+
+
+def test_v1_check_route_refuses_episode_checks(episodes):
+    res = client.post("/api/projects/1/lessons/step-2/checks",
+                      json={"section": 0, "question": 0, "choice": 1, "confidence": "certain"})
+    assert res.status_code == 422
+
+
+def post_short(index, text="An answer is trusted until its TTL runs out."):
+    return client.post("/api/projects/1/lessons/step-2/short", json={"index": index, "text": text})
+
+
+def test_short_endpoint_grades_correct_and_advances(chunked_episodes, monkeypatch):
+    state = chunked_episodes
+    assert send_event(state, "segment_done", index=0).status_code == 200
+    assert send_event(state, "check_answered", index=1, choice=1, confidence="certain").status_code == 200
+    graded = []
+
+    async def grade_teachback(objective, rubric, text):
+        graded.append((objective, rubric, text))
+        return {"statuses": ["present"]}
+
+    monkeypatch.setattr(main, "grade_teachback", grade_teachback)
+    res = post_short(2)
+    assert res.status_code == 200
+    body = res.json()
+    assert graded == [(
+        "Predict when a cached answer is dropped.",
+        ["An answer is trusted until its TTL runs out."],
+        "An answer is trusted until its TTL runs out.",
+    )]
+    assert body["correct"] is True
+    assert body["ideas"] == [{"idea": "An answer is trusted until its TTL runs out.", "status": "present"}]
+    assert "followUp" not in body
+    assert body["session"]["phase"] == "playing"
+    assert body["session"]["cursor"]["index"] == 3
+    assert body["session"]["concepts"]["c1"]["status"] == "demonstrated"
+    assert state["events"][-1] == {"type": "short_answered", "payload": {"index": 2, "correct": True}}
+    assert send_event(state, "short_answered", index=2, correct=True).status_code == 422
+
+
+def test_short_endpoint_opens_detour_on_miss(chunked_episodes, monkeypatch):
+    state = chunked_episodes
+    send_event(state, "segment_done", index=0)
+    send_event(state, "check_answered", index=1, choice=1, confidence="certain")
+
+    async def grade_teachback(objective, rubric, text):
+        return {"statuses": ["missing"], "follow_up": "Think about when the answer is dropped."}
+
+    monkeypatch.setattr(main, "grade_teachback", grade_teachback)
+    res = post_short(2, "It is copied.")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["correct"] is False
+    assert body["ideas"] == [{"idea": "An answer is trusted until its TTL runs out.", "status": "missing"}]
+    assert body["followUp"] == "Think about when the answer is dropped."
+    assert body["session"]["phase"] == "detour"
+    assert body["session"]["detour"] == {"concept": "c1", "rung": 1, "return_to": {"index": 2, "beat": 0}}
+    assert body["session"]["concepts"]["c1"]["status"] == "shaky"
+    assert state["events"][-1] == {"type": "short_answered", "payload": {"index": 2, "correct": False}}
+
+
+def test_short_endpoint_validates_lesson_item_and_text(chunked_episodes, lesson_stores):
+    assert client.post("/api/projects/1/lessons/step-1/short",
+                       json={"index": 0, "text": "x"}).status_code == 404
+    lesson_stores["lessons"][("user", 1, "step-1")] = lesson()
+    assert client.post("/api/projects/1/lessons/step-1/short",
+                       json={"index": 0, "text": "x"}).status_code == 422
+    for index in (0, 1, 3, 99):
+        assert post_short(index).status_code == 422
+    assert post_short(2, "   ").status_code == 422
+    assert post_short(2, "x" * 5001).status_code == 422
+
+
+def test_short_endpoint_reports_grading_failure(chunked_episodes, monkeypatch):
+    state = chunked_episodes
+    send_event(state, "segment_done", index=0)
+    send_event(state, "check_answered", index=1, choice=1, confidence="certain")
+
+    async def broken(objective, rubric, text):
+        raise RuntimeError("model down")
+
+    monkeypatch.setattr(main, "grade_teachback", broken)
+    assert post_short(2).status_code == 502
+    assert state["events"][-1]["type"] == "check_answered"
+
+
+def test_short_answers_complete_the_episode_once(chunked_episodes, monkeypatch):
+    state = chunked_episodes
+
+    async def grade_teachback(objective, rubric, text):
+        return {"statuses": ["present"] * len(rubric)}
+
+    monkeypatch.setattr(main, "grade_teachback", grade_teachback)
+    for event in (
+        ("segment_done", {"index": 0}),
+        ("check_answered", {"index": 1, "choice": 1, "confidence": "certain"}),
+    ):
+        send_event(state, event[0], **event[1])
+    assert post_short(2).status_code == 200
+    for event in (
+        ("segment_done", {"index": 3}),
+        ("check_answered", {"index": 4, "choice": 1, "confidence": "certain"}),
+    ):
+        send_event(state, event[0], **event[1])
+    res = post_short(5, "A stale answer is fetched again.")
+    assert res.status_code == 200
+    assert res.json()["session"]["cursor"]["index"] == 6
+    body = {"project_id": 1, "topic_id": "step-2", "text": "A TTL limits reuse, then it goes stale."}
+    done = client.post("/api/lessons/teachback", json=body)
+    assert done.status_code == 200
+    assert done.json()["session"]["phase"] == "complete"
+    assert state["completed"] == ["step-2"]
+
+
+def test_short_endpoint_rejects_unreached_short_before_grading(chunked_episodes, monkeypatch):
+    async def should_not_grade(*args):
+        raise AssertionError("graded an unreachable short")
+
+    monkeypatch.setattr(main, "grade_teachback", should_not_grade)
+    assert post_short(2).status_code == 422
+
+
+def test_short_endpoint_client_id_makes_retry_idempotent(chunked_episodes, monkeypatch):
+    state = chunked_episodes
+    send_event(state, "segment_done", index=0)
+    send_event(state, "check_answered", index=1, choice=1, confidence="certain")
+
+    async def grade_teachback(objective, rubric, text):
+        return {"statuses": ["present"]}
+
+    monkeypatch.setattr(main, "grade_teachback", grade_teachback)
+    client_id = str(uuid4())
+    body = {"index": 2, "text": "An answer is trusted until its TTL runs out.", "client_id": client_id}
+    first = client.post("/api/projects/1/lessons/step-2/short", json=body)
+    second = client.post("/api/projects/1/lessons/step-2/short", json=body)
+    assert first.status_code == second.status_code == 200
+    assert second.json()["session"] == first.json()["session"]
+    assert [event["type"] for event in state["events"]].count("short_answered") == 1
+
+
+def test_lesson_rev_ignores_cached_preparations_for_episodes():
+    stored = episode_lesson()
+    with_prep = {**stored, "preparations": {"0": {"explanation": "E", "example": "X", "reviewed": True}}}
+    assert main.lesson_rev(stored) == main.lesson_rev(with_prep)
+
+
+def test_prepare_rejects_chunked_lesson_with_pending_chunk(lessons, monkeypatch):
+    stored = chunked_episode_lesson()
+    stored["timeline"] = stored["timeline"][:3]
+    lessons[("user", 1, "step-2")] = stored
+
+    async def should_not_prepare(*args):
+        raise AssertionError("prepared a partial lesson")
+
+    monkeypatch.setattr(main, "prepare_section", should_not_prepare)
+    assert client.post("/api/projects/1/lessons/step-2/prepare/0").status_code == 404
+
+
+def test_chunk_items_drops_teachback_before_last_chunk():
+    reply = {
+        "segment": {"title": "S", "prose": "P", "teaches": ["c1"], "scene": {}},
+        "check": {"assesses": ["c1"], "question": "Q", "options": ["a", "b", "c", "d"],
+                  "explanation": "E", "answer": 0, "distractor_for": [None, "x", "y", "z"]},
+        "teachback": {"prompt": "Explain."},
+        "next": ["Q1?", "Q2?"],
+    }
+    items, teachback, next_ = main._chunk_items(reply, "k1", last=False)
+    assert [item["kind"] for item in items] == ["segment", "check"]
+    assert teachback is None and next_ is None
+    items, teachback, next_ = main._chunk_items(reply, "k1", last=True)
+    assert teachback == {"kind": "teachback", "prompt": "Explain."}
+    assert next_ == ["Q1?", "Q2?"]
+
+
+def test_lesson_digest_labels_short_item():
+    lesson = main.Lesson.model_validate(chunked_episode_lesson())
+    text = main.lesson_digest(lesson)
+    assert "Explain: Explain a TTL in your own words." in text
+    assert "Teach-back prompt: Explain a TTL in your own words." not in text
+
+
+def test_episode_preparation_uses_chapter_material(lessons, monkeypatch):
+    stored = chunked_episode_lesson()
+    lessons[("user", 1, "step-2")] = stored
+    calls = []
+
+    async def prepare(material):
+        calls.append(material)
+        return {"explanation": "A TTL is a lifetime.",
+                "example": "A five-second copy is stale after five seconds.",
+                "why": "Why does the copy expire?"}
+
+    async def cache(user, project, topic, index, original, saved):
+        assert (user, project, topic, index, original) == ("user", 1, "step-2", 0, stored)
+        stored["preparations"] = {"0": saved}
+
+    monkeypatch.setattr(main, "prepare_section", prepare)
+    monkeypatch.setattr(db, "cache_preparation", cache)
+    path = "/api/projects/1/lessons/step-2/prepare/0"
+    first = client.post(path)
+    assert first.status_code == 200
+    assert first.json()["why"] == "Why does the copy expire?"
+    assert client.post(path).json() == first.json()
+    assert len(calls) == 1
+    material = calls[0]
+    assert material["objective"] == "Predict when a cached answer is dropped."
+    assert material["parts"] == [
+        {"title": "Saved answers", "prose": "A resolver saves answers."},
+        {"title": "Going stale", "prose": "Old answers go stale."},
+    ]
+    assert material["rubric"] == [
+        "An answer is trusted until its TTL runs out.", "A stale answer is fetched again."]
+    assert [check["question"] for check in material["checks"]] == [
+        "What limits how long a saved answer is used?", "What happens after the time runs out?"]
+    assert client.post("/api/projects/1/lessons/step-2/prepare/1").status_code == 404
+    assert client.post("/api/projects/2/lessons/step-2/prepare/0").status_code == 404
+
+
+def test_episode_preparation_splits_chapters(lessons, monkeypatch):
+    stored = episode_lesson()
+    stored["sublessons"] = [{"title": "First", "start": 0, "end": 2}, {"title": "Second", "start": 2, "end": 4}]
+    lessons[("user", 1, "step-2")] = stored
+    calls = []
+
+    async def prepare(material):
+        calls.append(material)
+        return {"explanation": "E", "example": "X"}
+
+    async def cache(*args):
+        pass
+
+    monkeypatch.setattr(main, "prepare_section", prepare)
+    monkeypatch.setattr(db, "cache_preparation", cache)
+    assert client.post("/api/projects/1/lessons/step-2/prepare/1").status_code == 200
+    material = calls[0]
+    assert material["parts"] == [{"title": "Going stale", "prose": "Old answers go stale."}]
+    assert material["rubric"] == ["A stale answer is fetched again."]
+    assert [check["question"] for check in material["checks"]] == ["What happens after the time runs out?"]
+    assert client.post("/api/projects/1/lessons/step-2/prepare/2").status_code == 404
+
+
+def test_short_item_limits_and_pretest_validation():
+    short = {"kind": "short", "assesses": ["c1"], "prompt": "Explain a TTL.", "rubric": ["One idea."]}
+    assert main.ShortCheck.model_validate(short).rubric == ["One idea."]
+    for bad in ({"rubric": []}, {"rubric": ["a", "b", "c", "d"]}, {"assesses": []}):
+        with pytest.raises(ValidationError):
+            main.ShortCheck.model_validate({**short, **bad})
+    stored = chunked_episode_lesson()
+    stored["pretest"] = "  Predict when the answer drops.  "
+    lesson = main.Lesson.model_validate(stored)
+    assert lesson.public()["pretest"] == "Predict when the answer drops."
+    with pytest.raises(ValidationError):
+        main.Lesson.model_validate({**stored, "pretest": ""})
+
+
+def test_lesson_prompts_cover_pretest_short_and_transfer():
+    plan_line = next(line for line in LESSON_PLAN_PROMPT.splitlines() if line.startswith('{"teaching_version": 3'))
+    plan = json.loads(plan_line)
+    assert plan["pretest"]
+    assert plan["short"]["kind"] == "short"
+    draft = main._plan_draft(plan, "standard")
+    assert draft["pretest"] == plan["pretest"]
+    assert [item["kind"] for item in draft["timeline"]] == ["segment", "check", "short"]
+    chunk_line = next(line for line in CHUNK_PROMPT.splitlines() if line.startswith('{"segment"'))
+    chunk = json.loads(chunk_line)
+    assert chunk["short"]["kind"] == "short"
+    items, teachback, next_ = main._chunk_items(chunk, "k2")
+    assert [item["kind"] for item in items] == ["segment", "check", "short"]
+    assert items[2]["chunk"] == "k2"
+    assert teachback is None and next_ is None
+    assert "predict or guess" in LESSON_PLAN_PROMPT
+    assert "short" in LESSON_PLAN_PROMPT and "short" in CHUNK_PROMPT
+    for prompt in (LESSON_PROMPT, DEEP_LESSON_PROMPT, EPISODE_PROMPT, LESSON_PLAN_PROMPT, CHUNK_PROMPT):
+        assert "fresh concrete scenario or example" in prompt
+        assert "does not reuse its wording" in prompt
+        assert "applies the idea in a new context" in prompt
+
+
+def teaching_scene(*says):
+    return pattern_scene(
+        "flow",
+        {"items": [{"id": "ask", "label": "Ask"}, {"id": "keep", "label": "Keep"}]},
+        [{"say": say, "reveal": ["ask"], "focus": ["ask"]} for say in says],
+    )
+
+
+def test_preparation_accepts_and_returns_a_scene(lessons, monkeypatch):
+    raw = lesson()
+    lessons[("user", 1, "step-2")] = raw
+    example = {
+        "explanation": "A copy has a lifetime.",
+        "example": "After ten seconds a five-second copy is stale.",
+        "why": "Why does the copy expire?",
+        "scene": teaching_scene("A copy is saved.", "It carries a lifetime.", "It is dropped after that."),
+    }
+
+    async def prepare(material):
+        return example
+
+    async def cache(user, project, topic, index, original, saved):
+        raw["preparations"] = {str(index): saved}
+
+    monkeypatch.setattr(main, "prepare_section", prepare)
+    monkeypatch.setattr(db, "cache_preparation", cache)
+    path = "/api/projects/1/lessons/step-2/prepare/0"
+    first = client.post(path)
+    assert first.status_code == 200
+    assert first.json() == example
+    assert client.post(path).json() == example
+
+
+def test_preparation_rejects_a_root_only_scene(lessons, monkeypatch):
+    raw = lesson()
+    lessons[("user", 1, "step-2")] = raw
+    example = {"explanation": "E", "example": "X", "scene": scene()}
+
+    async def prepare(material):
+        return example
+
+    monkeypatch.setattr(main, "prepare_section", prepare)
+    with pytest.raises(ValidationError):
+        main.Preparation.model_validate(example)
+    assert client.post("/api/projects/1/lessons/step-2/prepare/0").status_code == 502
+    assert "preparations" not in raw
+
+
+def test_review_queue_episode_scenes_teach_the_checked_concepts():
+    stored = episode_lesson()
+    source = {"topics": done_topics("a"), "lessons": {"a": stored}, "reviews": {}}
+    topic = main.build_review_queue(source, NOW)["topics"][0]
+    segments = [item for item in stored["timeline"] if item["kind"] == "segment"]
+    assert topic["scene"] == segments[0]["scene"]
+    assert [check["scene"] for check in topic["checks"]] == [segments[0]["scene"], segments[1]["scene"]]
+
+
+def test_review_queue_legacy_lesson_uses_part_scenes():
+    raw = lesson(parts=4, checks=3)
+    scenes = [
+        teaching_scene("First part.", "Second beat.", "Third beat."),
+        teaching_scene("Another part.", "Another beat.", "Another third."),
+    ]
+    for index, part in enumerate(raw["parts"]):
+        part["scene"] = scenes[index % 2]
+    source = {"topics": done_topics("a"), "lessons": {"a": raw}, "reviews": {}}
+    topic = main.build_review_queue(source, NOW)["topics"][0]
+    assert topic["scene"] == scenes[0]
+    assert [check["scene"] for check in topic["checks"]] == [scenes[0], scenes[1], scenes[0]]
+
+
+def test_review_queue_without_animated_scenes_omits_scene_keys():
+    source = {"topics": done_topics("a"), "lessons": {"a": lesson()}, "reviews": {}}
+    topic = main.build_review_queue(source, NOW)["topics"][0]
+    assert "scene" not in topic
+    assert all("scene" not in check for check in topic["checks"])
+    parsed = main.ReviewQueue.model_validate({"topics": [topic]})
+    assert parsed.topics[0].scene is None
+    assert all(check.scene is None for check in parsed.topics[0].checks)
+
+
+def test_prepare_caches_aliased_scene_keys(lessons, monkeypatch):
+    raw = lesson()
+    lessons[("user", 1, "step-2")] = raw
+    example = {
+        "explanation": "A copy has a lifetime.",
+        "example": "A five-second copy expires.",
+        "scene": {"beats": [{"say": "Watch the arrow.", "write": [{"op": "arrow", "from": [10, 10], "to": [100, 10]}]}]},
+    }
+    calls = []
+
+    async def prepare(material):
+        calls.append(material)
+        return example
+
+    async def cache(user, project, topic, index, original, saved):
+        assert "from" in saved["scene"]["beats"][0]["write"][0]
+        assert "from_" not in saved["scene"]["beats"][0]["write"][0]
+        raw["preparations"] = {str(index): saved}
+
+    monkeypatch.setattr(main, "prepare_section", prepare)
+    monkeypatch.setattr(db, "cache_preparation", cache)
+    path = "/api/projects/1/lessons/step-2/prepare/0"
+    assert client.post(path).status_code == 200
+    assert client.post(path).status_code == 200
+    assert len(calls) == 1
+
+
+def test_auto_note_merges_concurrent_edits(lessons, lesson_stores, monkeypatch):
+    lesson_stores["lessons"][("user", 1, "step-2")] = lesson()
+    project_note = lesson_stores.setdefault("note", [])
+    project_note[:] = [main.lesson_heading({"title": "Caching and TTLs"})]
+
+    async def notes_turn(title, lesson_data):
+        project_note.append({"id": "typed", "type": "paragraph", "content": "Typed during wait."})
+        return {"summary": "TTLs bound answers.", "key_points": ["Expires"]}
+
+    monkeypatch.setattr(main, "notes_turn", notes_turn)
+    res = client.post("/api/projects/1/note/auto", json={"topic_id": "step-2"})
+    assert res.status_code == 200
+    texts = [main.note_text(block) for block in res.json()["blocks"]]
+    assert "Typed during wait." in texts
+    assert "TTLs bound answers." in texts
+
+
+def test_post_lesson_event_rejects_invalid_reteach_rung(episodes, monkeypatch):
+    called = []
+
+    async def fail_read(*args):
+        called.append(args)
+        raise AssertionError("db.read_reteach must not be called for invalid rung")
+
+    monkeypatch.setattr(db, "read_reteach", fail_read)
+    assert send_event(episodes, "reteach_shown", concept_id="c1", rung=True).status_code == 422
+    assert send_event(episodes, "reteach_shown", concept_id="c1", rung=99999).status_code == 422
+    assert called == []
+
+
+def test_review_queue_omits_topics_without_checks():
+    raw = lesson()
+    raw["check"] = []
+    source = {"topics": done_topics("a"), "lessons": {"a": raw}, "reviews": {}}
+    assert main.build_review_queue(source, NOW)["topics"] == []
+
+
+def test_review_queue_falls_back_to_section_with_checks():
+    raw = episode_lesson()
+    raw["sublessons"] = [
+        {"title": "Segment only", "start": 0, "end": 1},
+        {"title": "With check", "start": 1, "end": 4},
+    ]
+    due_card = review.start_card(NOW - timedelta(hours=5))
+    ts = int(review.due_at(due_card).timestamp())
+    if ts % 2 != 0:
+        due_card["due"] = (review.due_at(due_card) + timedelta(seconds=1)).isoformat()
+    source = {"topics": done_topics("a"), "lessons": {"a": raw}, "reviews": {"a": due_card}}
+    topics = main.build_review_queue(source, NOW)["topics"]
+    assert len(topics) == 1
+    assert topics[0]["checks"][0]["section"] == 1
+
+
+def test_tutor_stream_cancellation_removes_orphan_user_turn(tutor, monkeypatch):
+    import anyio
+
+    started = asyncio.Event()
+
+    async def slow_stream(*args, **kwargs):
+        started.set()
+        await asyncio.sleep(10)
+        yield "never"
+
+    monkeypatch.setattr(main, "tutor_turn_stream", slow_stream)
+
+    async def run():
+        req = main.TutorRequest(message="hello")
+        res = await main.stream_tutor(1, "step-1", req, user_id="user")
+        gen = res.body_iterator
+        with anyio.CancelScope() as scope:
+            async def consume():
+                await gen.__anext__()
+
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(consume)
+                await started.wait()
+                scope.cancel()
+        assert tutor["turns"] == []
+
+    asyncio.run(run())
+
+
+def test_backfill_scenes_handles_episode_timeline():
+    from app import backfill_scenes
+
+    stored = {
+        "teaching_version": 3,
+        "sublessons": [{"title": "Chapter 1"}],
+        "timeline": [
+            {"kind": "segment", "title": "Intro", "scene": {}},
+            {"kind": "check", "question": "Q?"},
+        ],
+    }
+    assert backfill_scenes._stored_parts(stored) == [{"kind": "segment", "title": "Intro", "scene": {}}]
+
+
+def test_chunked_stream_lesson_dedupes_concurrent_plan(lessons, lesson_stores, monkeypatch):
+    monkeypatch.setattr(main, "CHUNKED", True)
+    calls = 0
+
+    async def fake_store_plan(user_id, project_id, topic_id, *args):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.05)
+        stored = episode_lesson()
+        lesson_stores["lessons"][(user_id, project_id, topic_id)] = stored
+        return stored
+
+    async def noop(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(main, "_store_plan", fake_store_plan)
+    monkeypatch.setattr(main, "after_open", noop)
+    req = main.LessonRequest(
+        project_id=1,
+        topic_id="step-2",
+        goal="Learn caching",
+        topic={"title": "Caching and TTLs", "objective": "Explain TTL", "known": False},
+    )
+
+    async def run():
+        async def collect():
+            res = await main.stream_lesson(req, user_id="user")
+            chunks = []
+            async for chunk in res.body_iterator:
+                chunks.append(chunk if isinstance(chunk, str) else chunk.decode())
+            return "".join(chunks)
+
+        return await asyncio.gather(collect(), collect())
+
+    first, second = asyncio.run(run())
+    assert calls == 1
+    assert "event: done" in first
+    assert "event: done" in second

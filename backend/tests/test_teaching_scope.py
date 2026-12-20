@@ -74,6 +74,13 @@ def test_saved_knowledge_block_is_added_to_lesson_and_tutor_prompts():
     assert knowledge in context
     assert context.index("Earlier topics") < context.index(knowledge) < context.index("Canvas elements")
     assert knowledge not in graph._tutor_messages("Caching", TOPIC, [], [])[1][1]
+    style = "## How this learner tends to prefer explanations"
+    lesson = graph._lesson_messages("Caching", TOPIC, knowledge=knowledge, style=style)[-1][1]
+    assert lesson.index(knowledge) < lesson.index(style)
+    tutor = graph._tutor_messages(
+        "Caching", TOPIC, [prerequisite("solid")], [], knowledge=knowledge, style=style
+    )[1][1]
+    assert tutor.index("Earlier topics") < tutor.index(knowledge) < tutor.index(style) < tutor.index("Canvas elements")
 
 
 def test_prompts_treat_saved_knowledge_as_untrusted_background():

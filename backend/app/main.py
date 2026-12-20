@@ -1,5 +1,11 @@
 import asyncio
+import anyio
+import hashlib
 import json
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import logging
 import os
 import random
@@ -7,7 +13,7 @@ import re
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from html import escape
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
@@ -17,27 +23,31 @@ from agent import (
     GENERAL_CHAT_PROMPT,
     ask_turn_stream,
     chat_title,
+    chunk_turn,
     expand_roadmap,
     extract_knowledge,
-    extract_preferences,
     general_chat_stream,
     grade_teachback,
     graph_turn,
     lesson_turn,
     lesson_turn_stream,
     logo_turn,
+    notes_turn,
+    plan_turn,
     prepare_section,
     probe_turn,
     run_agent,
+    suggest_note_turn,
     topic_sources,
     tutor_turn_stream,
 )
 from langchain_core.tools import tool
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg import Error as PostgresError
+from typing_extensions import TypeAliasType
 from pydantic import (
     AfterValidator,
     AwareDatetime,
@@ -52,8 +62,11 @@ from pydantic import (
     model_validator,
 )
 
-from app import canvas, db, review, stt, tts
+import agent
+from agent import authored, storyboard
+from app import canvas, db, episode, illustrations, live, live_followups, live_lesson, reel_video, review, stt, style, tts
 from app.auth import require_auth
+from app.simulations import IllustratedBeat
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +162,31 @@ class MasteryNodeList(BaseModel):
     nodes: list[MasteryNodeOut]
 
 
+class KnowledgeGraphNodeOut(BaseModel):
+    id: str
+    label: str
+    statement: str = ""
+    kind: str = ""
+    source_type: str = ""
+    source_id: str = ""
+    source_label: str = ""
+    group: str = ""
+    href: str | None = None
+
+
+class KnowledgeGraphEdgeOut(BaseModel):
+    from_: str = Field(alias="from")
+    to: str
+    relation: str
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class KnowledgeGraphOut(BaseModel):
+    nodes: list[KnowledgeGraphNodeOut]
+    edges: list[KnowledgeGraphEdgeOut]
+
+
 MAX_SOURCES = 3
 SourceTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 SourceUrl = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
@@ -226,6 +264,11 @@ def chained(topics: list[Topic], strict: bool = False) -> list[Topic]:
 Depth = Literal["standard", "in_depth"]
 
 
+class Schedule(BaseModel):
+    target_date: str
+    days: list[int]
+
+
 class Project(BaseModel):
     id: str
     title: str
@@ -234,6 +277,7 @@ class Project(BaseModel):
     logo: str | None = None
     depth: Depth = "standard"
     review_due: dict[str, str] = {}
+    schedule: Schedule | None = None
 
     @field_validator("topics")
     @classmethod
@@ -267,6 +311,97 @@ class NotesOut(BaseModel):
     notes: dict[str, list[dict]]
 
 
+class AutoNoteRequest(BaseModel):
+    topic_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
+class NoteSuggestRequest(BaseModel):
+    prefix: str = Field(min_length=1, max_length=2000)
+    before: str = Field(default="", max_length=4000)
+    after: str = Field(default="", max_length=4000)
+
+
+class AutoNotes(BaseModel):
+    summary: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    key_points: Annotated[list[str], Field(min_length=1, max_length=8)]
+    examples: Annotated[list[str], Field(max_length=6)] = []
+    mistakes: Annotated[list[str], Field(max_length=6)] = []
+    review: Annotated[list[str], Field(max_length=8)] = []
+
+
+AUTO_NOTE_HEADING = "Auto notes"
+
+
+def note_block(kind: str, text: str, level: int | None = None, bold: bool = False) -> dict:
+    props: dict = {"textAlignment": "left"}
+    if level is not None:
+        props["level"] = level
+    return {
+        "id": str(uuid.uuid4()),
+        "type": kind,
+        "props": props,
+        "content": [{"type": "text", "text": text, "styles": {"bold": True} if bold else {}}],
+        "children": [],
+    }
+
+
+def auto_note_blocks(notes: AutoNotes) -> list[dict]:
+    def items(values: list[str]) -> list[dict]:
+        return [note_block("bulletListItem", text.strip()[:2000]) for text in values if text.strip()]
+
+    blocks = [
+        note_block("heading", AUTO_NOTE_HEADING, 3),
+        note_block("paragraph", notes.summary),
+        note_block("paragraph", "Key points", bold=True),
+        *items(notes.key_points),
+    ]
+    for label, values in (
+        ("Examples", notes.examples),
+        ("Common mistakes", notes.mistakes),
+        ("Review", notes.review),
+    ):
+        bullets = items(values)
+        if bullets:
+            blocks.append(note_block("paragraph", label, bold=True))
+            blocks.extend(bullets)
+    return blocks
+
+
+def merge_auto_notes(doc: list[dict], title: str, blocks: list[dict]) -> list[dict]:
+    """Put the generated section under its lesson heading, replacing an earlier one but keeping the learner's notes."""
+    level_of = lambda block: (block.get("props") or {}).get("level", 1)
+    start = next(
+        (
+            index
+            for index, block in enumerate(doc)
+            if block.get("type") == "heading" and note_text(block) == title
+        ),
+        None,
+    )
+    if start is None:
+        return [*doc, lesson_heading({"title": title}), *blocks]
+    end = next(
+        (
+            index
+            for index in range(start + 1, len(doc))
+            if doc[index].get("type") == "heading" and level_of(doc[index]) <= 2
+        ),
+        len(doc),
+    )
+    existing = next(
+        (
+            index
+            for index in range(start + 1, end)
+            if doc[index].get("type") == "heading"
+            and note_text(doc[index]) == AUTO_NOTE_HEADING
+        ),
+        None,
+    )
+    if existing is None:
+        return [*doc[:end], *blocks, *doc[end:]]
+    return [*doc[:existing], *blocks, *doc[end:]]
+
+
 def note_text(block: dict) -> str:
     content = block.get("content")
     if isinstance(content, str):
@@ -290,7 +425,12 @@ def lesson_heading(topic: dict) -> dict:
 
 def project_note_doc(stored: dict) -> list[dict]:
     """One continuous note for the project, with a heading for every lesson."""
-    doc = list(stored.get("blocks") or [])
+    doc = [
+        {**block, "type": "bulletListItem"}
+        if block.get("type") == "bulletedListItem"
+        else block
+        for block in stored.get("blocks") or []
+    ]
     legacy = stored.get("legacy") or {}
     topics = stored.get("topics") or []
     if not doc and legacy:
@@ -696,7 +836,9 @@ class Path(Shape):
     d: Passage
 
 
-ShapeLeaf = Annotated[Line | Rect | Circle | Ellipse | Polygon | Path, Field(discriminator="shape")]
+ShapeLeaf = TypeAliasType(
+    "ShapeLeaf", Annotated[Line | Rect | Circle | Ellipse | Polygon | Path, Field(discriminator="shape")]
+)
 SceneLeaf = Annotated[
     NodeLeaf | TextLeaf | DotLeaf | ChartLeaf | ShapeLeaf, Field(discriminator="t")
 ]
@@ -877,11 +1019,28 @@ BoardAction = Annotated[
 ]
 
 
-class Beat(BaseModel):
+def _list_refs(value):
+    if isinstance(value, dict):
+        fixed = {
+            key: [value[key]]
+            for key in ("focus", "reveal")
+            if isinstance(value.get(key), str)
+        }
+        if fixed:
+            return {**value, **fixed}
+    return value
+
+
+class Beat(IllustratedBeat):
     say: Sentence
     write: Annotated[list[BoardAction], Field(min_length=1, max_length=MAX_ACTIONS_PER_BEAT)]
     focus: Annotated[list[ShortId], Field(max_length=8)] | None = None
     hold: Annotated[Num, Field(ge=0, le=5)] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def one_ref_is_a_list(cls, value):
+        return _list_refs(value)
 
 
 PatternName = Literal[
@@ -1071,7 +1230,7 @@ PatternRef = Annotated[
 ]
 
 
-class PatternBeat(BaseModel):
+class PatternBeat(IllustratedBeat):
     model_config = ConfigDict(extra="ignore")
 
     say: Sentence
@@ -1084,7 +1243,7 @@ class PatternBeat(BaseModel):
     def no_raw_write(cls, value):
         if isinstance(value, dict) and "write" in value:
             raise ValueError("a pattern beat takes reveal and focus, not write")
-        return value
+        return _list_refs(value)
 
 
 def _tree_ids(item: PatternTreeItem, depth: int, ids: list[str]) -> None:
@@ -1337,43 +1496,192 @@ class Sublesson(BaseModel):
 
 
 TEACHING_VERSION = 1
+EPISODE_VERSION = 2
+CHUNKED_VERSION = 3
+
+
+class Concept(BaseModel):
+    id: ShortId
+    name: Title
+    aliases: Annotated[list[Title], Field(max_length=6)] | None = None
+    plain: Sentence
+    analogy_seed: Sentence
+    must_say: Sentence
+
+
+class ChunkPlan(BaseModel):
+    id: ShortId
+    title: Title
+    teaches: Annotated[list[ShortId], Field(min_length=1, max_length=4)]
+    assesses: Annotated[list[ShortId], Field(min_length=1, max_length=4)]
+    uses: Annotated[list[Title], Field(max_length=8)] = []
+
+
+class Segment(BaseModel):
+    kind: Literal["segment"]
+    chunk: ShortId | None = None
+    title: Title
+    prose: Passage
+    teaches: Annotated[list[ShortId], Field(max_length=4)]
+    # Concept ids or `prior` entries, which are topic ids.
+    uses: Annotated[list[Title], Field(max_length=8)] = []
+    scene: Scene
+
+
+class TimelineCheck(MultipleChoice):
+    kind: Literal["check"]
+    chunk: ShortId | None = None
+    assesses: Annotated[list[ShortId], Field(min_length=1, max_length=4)]
+    distractor_for: Annotated[list[Sentence | None], Field(min_length=4, max_length=4)]
+
+    @model_validator(mode="after")
+    def distractors_align(self) -> Self:
+        if self.distractor_for[self.answer] is not None:
+            raise ValueError("distractor_for must be null for the correct option")
+        return self
+
+    def shuffled(self) -> Self:
+        order = random.sample(range(4), k=4)
+        return self.model_copy(
+            update={
+                "options": [self.options[i] for i in order],
+                "distractor_for": [self.distractor_for[i] for i in order],
+                "answer": order.index(self.answer),
+            }
+        )
+
+
+class ShortCheck(BaseModel):
+    kind: Literal["short"]
+    chunk: ShortId | None = None
+    assesses: Annotated[list[ShortId], Field(min_length=1, max_length=4)]
+    prompt: Sentence
+    rubric: Annotated[list[Sentence], Field(min_length=1, max_length=3)]
+
+
+class TeachBackItem(BaseModel):
+    kind: Literal["teachback"]
+    prompt: Sentence
+
+
+TimelineItem = Annotated[
+    Segment | TimelineCheck | ShortCheck | TeachBackItem, Field(discriminator="kind")
+]
+
+
+class Chapter(BaseModel):
+    title: Title
+    start: Annotated[int, Field(ge=0)]
+    end: Annotated[int, Field(ge=0)]
 
 
 class Preparation(BaseModel):
     explanation: Passage
     example: Passage
+    why: Passage | None = None
+    scene: Scene | None = None
+
+    @model_validator(mode="after")
+    def scene_has_beats(self) -> Self:
+        if self.scene is not None and not self.scene.beats:
+            raise ValueError("a preparation scene needs beats")
+        return self
 
 
 class Lesson(BaseModel):
     teaching_version: int | None = None
+    reel: bool | None = None
     objective: Sentence
     misconception: Sentence
+    pretest: Sentence | None = None
     # Lessons stored before teach-back rubrics existed have none, so these stay optional.
     teach_back_rubric: TeachBackRubric | None = None
     parts: Annotated[list[LessonPart], Field(min_length=4, max_length=8)] | None = None
     check: Annotated[list[LessonCheck], Field(min_length=2, max_length=3)] | None = None
-    sublessons: Annotated[list[Sublesson], Field(min_length=2, max_length=5)] | None = None
+    # Version 1 deep lessons nest whole sublessons; an episode names chapter ranges of its timeline.
+    sublessons: (
+        Annotated[list[Sublesson], Field(min_length=2, max_length=5)]
+        | Annotated[list[Chapter], Field(min_length=1, max_length=8)]
+        | None
+    ) = None
     # Lessons stored before the closing suggestions existed have none, so this stays optional.
     next: Annotated[list[Sentence], Field(min_length=2, max_length=3)] | None = None
+    concepts: Annotated[list[Concept], Field(min_length=1, max_length=12)] | None = None
+    prior: Annotated[list[Title], Field(max_length=12)] | None = None
+    timeline: Annotated[list[TimelineItem], Field(min_length=1, max_length=40)] | None = None
+    chunks: Annotated[list[ChunkPlan], Field(min_length=1, max_length=12)] | None = None
 
     @model_validator(mode="after")
     def one_shape(self) -> Self:
+        chapters = all(isinstance(sub, Chapter) for sub in self.sublessons or [])
+        if self.timeline is not None:
+            if self.teaching_version == CHUNKED_VERSION:
+                if not (
+                    self.concepts is not None
+                    and self.chunks is not None
+                    and self.parts is None
+                    and self.check is None
+                    and self.sublessons is None
+                ):
+                    raise ValueError("a chunked lesson has teaching_version 3, concepts, chunks and a timeline")
+                if self.reel:
+                    raise ValueError("a reel is only an episode, not a chunked lesson")
+                stored = self.stored()
+                episode.check_plan(stored)
+                episode.check_prefix(stored)
+                if stored["timeline"][-1]["kind"] == "teachback":
+                    episode.check_order(stored, allow_short=True)
+                return self
+            if not (
+                self.teaching_version == EPISODE_VERSION
+                and self.concepts is not None
+                and self.parts is None
+                and self.check is None
+                and chapters
+            ):
+                raise ValueError("an episode has teaching_version 2, concepts, a timeline and only chapter sublessons")
+            if self.reel:
+                episode.check_reel(self.stored())
+            else:
+                episode.check_order(self.stored())
+            return self
         standard = self.parts is not None and self.check is not None and self.sublessons is None
-        deep = self.parts is None and self.check is None and self.sublessons is not None
-        if not (standard or deep):
-            raise ValueError("a lesson has either parts and check, or sublessons")
+        deep = self.parts is None and self.check is None and self.sublessons is not None and not chapters
+        if self.reel:
+            raise ValueError("a reel is only an episode, not a standard or deep lesson")
+        if not (standard or deep) or self.teaching_version in (EPISODE_VERSION, CHUNKED_VERSION):
+            raise ValueError("a lesson has either parts and check, or sublessons, or a timeline")
         return self
 
     @property
     def deep(self) -> bool:
         return self.sublessons is not None
 
+    @property
+    def is_episode(self) -> bool:
+        return self.timeline is not None
+
     def flat_parts(self) -> list[LessonPart]:
+        if self.timeline is not None:
+            return [
+                LessonPart.model_construct(prose=item.prose, scene=item.scene, teachBack=None)
+                for item in self.timeline
+                if isinstance(item, Segment)
+            ]
         if self.sublessons is not None:
             return [part for sublesson in self.sublessons for part in sublesson.parts]
         return self.parts or []
 
     def shuffled(self) -> Self:
+        if self.timeline is not None:
+            return self.model_copy(
+                update={
+                    "timeline": [
+                        item.shuffled() if isinstance(item, TimelineCheck) else item
+                        for item in self.timeline
+                    ]
+                }
+            )
         if self.sublessons is not None:
             return self.model_copy(
                 update={
@@ -1392,19 +1700,50 @@ class Lesson(BaseModel):
         return self.model_dump(mode="json", by_alias=True, exclude_none=True)
 
     def new_draft(self) -> dict:
-        return {**self.shuffled().stored(), "teaching_version": TEACHING_VERSION}
+        version = (
+            CHUNKED_VERSION
+            if self.teaching_version == CHUNKED_VERSION
+            else EPISODE_VERSION if self.is_episode else TEACHING_VERSION
+        )
+        return {**self.shuffled().stored(), "teaching_version": version}
 
     def public(self) -> dict:
-        """The stored shape without the hidden teach-back rubrics."""
+        """The stored shape without the hidden teach-back rubrics or an episode's check answers."""
         data = self.stored()
+        data.pop("reel", None)
         data.pop("teach_back_rubric", None)
         for sublesson in data.get("sublessons") or []:
             sublesson.pop("teach_back_rubric", None)
+        for item in data.get("timeline") or []:
+            if item["kind"] == "check":
+                for hidden in ("answer", "explanation", "distractor_for"):
+                    item.pop(hidden, None)
+            elif item["kind"] == "short":
+                item.pop("rubric", None)
         return data
 
 
+class Episode(Lesson):
+    """A lesson drafted as one timeline: the shape the model must return when episodes are on."""
+
+    teaching_version: Literal[2] = EPISODE_VERSION
+    concepts: Annotated[list[Concept], Field(min_length=1, max_length=12)]
+    timeline: Annotated[list[TimelineItem], Field(min_length=3, max_length=40)]
+
+
+def episode_checks(lesson: Lesson, chapter: int) -> list[TimelineCheck]:
+    chapters = {"sublessons": [sub.model_dump() for sub in lesson.sublessons or []]}
+    return [
+        item
+        for index, item in enumerate(lesson.timeline or [])
+        if isinstance(item, TimelineCheck) and episode.chapter_of(chapters, index) == chapter
+    ]
+
+
 def lesson_check(lesson: Lesson, section: int, question: int) -> LessonCheck | None:
-    if lesson.sublessons is not None:
+    if lesson.is_episode:
+        checks = episode_checks(lesson, section)
+    elif lesson.sublessons is not None:
         checks = lesson.sublessons[section].check if section < len(lesson.sublessons) else []
     else:
         checks = lesson.check if section == 0 else []
@@ -1413,6 +1752,8 @@ def lesson_check(lesson: Lesson, section: int, question: int) -> LessonCheck | N
 
 def lesson_scope(lesson: Lesson, section: int) -> tuple[str, str]:
     """The objective and misconception the learner is reading in this section."""
+    if lesson.is_episode:
+        return lesson.objective, lesson.misconception
     if lesson.sublessons is not None:
         if section < len(lesson.sublessons):
             sublesson = lesson.sublessons[section]
@@ -1421,9 +1762,20 @@ def lesson_scope(lesson: Lesson, section: int) -> tuple[str, str]:
     return (lesson.objective, lesson.misconception) if section == 0 else ("", "")
 
 
-def lesson_digest(lesson: Lesson) -> str:
-    """The whole lesson as text, so a doubt can reach any part of it."""
+def lesson_digest(lesson: Lesson, cursor: int | None = None) -> str:
+    """The lesson as text, so a doubt can reach any part of it. An episode stops at the learner's cursor."""
     lines = [f"Objective: {lesson.objective}", f"Wrong picture it replaces: {lesson.misconception}"]
+    if lesson.timeline is not None:
+        for item in lesson.timeline[: None if cursor is None else cursor + 1]:
+            if isinstance(item, Segment):
+                lines.append(f"- {item.title}: {item.prose}")
+            elif isinstance(item, TimelineCheck):
+                lines.append(f"Quiz: {item.question} Options: {'; '.join(item.options)}")
+            elif isinstance(item, ShortCheck):
+                lines.append(f"Explain: {item.prompt}")
+            else:
+                lines.append(f"Teach-back prompt: {item.prompt}")
+        return "\n".join(lines)
     sections = (
         [(sub.title, sub.objective, sub.misconception, sub.parts, sub.check) for sub in lesson.sublessons]
         if lesson.sublessons is not None
@@ -1442,8 +1794,21 @@ def lesson_digest(lesson: Lesson) -> str:
     return "\n".join(lines)
 
 
+def episode_teachback(lesson: Lesson, chapter: int | None) -> list[tuple[str, str]]:
+    """(concept id, must_say line) for each concept in a chapter, or every concept when chapter is None."""
+    must_say = {concept.id: concept.must_say for concept in lesson.concepts or []}
+    if chapter is None:
+        return [(concept.id, must_say[concept.id]) for concept in lesson.concepts or []]
+    if chapter >= max(len(lesson.sublessons or []), 1):
+        return []
+    return [(concept_id, must_say[concept_id]) for concept_id in episode.chapter_concepts(lesson.stored(), chapter)]
+
+
 def teachback_scope(lesson: Lesson, section: int) -> tuple[str, list[str]] | None:
     """The objective and rubric the teach-back grades, or None when the section has none."""
+    if lesson.is_episode:
+        graded = episode_teachback(lesson, section)
+        return (lesson.objective, [line for _, line in graded]) if graded else None
     if lesson.sublessons is not None:
         if section >= len(lesson.sublessons):
             return None
@@ -1452,6 +1817,29 @@ def teachback_scope(lesson: Lesson, section: int) -> tuple[str, list[str]] | Non
         return (sublesson.objective, rubric) if rubric is not None else None
     rubric = lesson.teach_back_rubric
     return (lesson.objective, rubric) if section == 0 and rubric is not None else None
+
+
+def recall_prompt(lesson: Lesson, section: int, title: str) -> str:
+    """The lesson's authored teach-back prompt for a section, or a generic fallback."""
+    if lesson.is_episode:
+        stored = lesson.stored()
+        in_section = [
+            item
+            for index, item in enumerate(lesson.timeline or [])
+            if episode.chapter_of(stored, index) == section
+        ]
+        for item in reversed(in_section):
+            if isinstance(item, TeachBackItem):
+                return item.prompt
+        for item in reversed(in_section):
+            if isinstance(item, ShortCheck):
+                return item.prompt
+        return f"Explain {title} in your own words."
+    parts = lesson.sublessons[section].parts if lesson.sublessons else lesson.parts if section == 0 else []
+    for part in reversed(parts or []):
+        if part.teachBack:
+            return part.teachBack
+    return f"Explain {title} in your own words."
 
 
 class CheckAttempt(BaseModel):
@@ -1482,6 +1870,8 @@ class TeachBackResult(BaseModel):
     score: int
     ideas: list[TeachBackIdea]
     follow_up: Sentence | None = None
+    # An episode's session after the grade lands.
+    session: dict | None = None
 
 
 class TeachBackReply(BaseModel):
@@ -1514,6 +1904,7 @@ class ReviewQuestion(BaseModel):
     options: list[Option]
     explanation: Passage
     answer: int
+    scene: Scene | None = None
 
 
 class ReviewRecall(BaseModel):
@@ -1529,10 +1920,71 @@ class ReviewTopic(BaseModel):
     due: str | None
     recall: ReviewRecall | None
     checks: list[ReviewQuestion]
+    scene: Scene | None = None
 
 
 class ReviewQueue(BaseModel):
     topics: list[ReviewTopic]
+
+
+class PracticeCard(BaseModel):
+    prompt: str
+    answer: str
+
+
+def practice_cards(lesson: dict) -> list[PracticeCard]:
+    cards = [
+        PracticeCard(prompt=f"Explain {c['name']} in your own words.", answer=c["must_say"])
+        for c in lesson.get("concepts") or [] if c.get("name") and c.get("must_say")
+    ]
+    if cards:
+        return cards
+    return [
+        PracticeCard(prompt=q["question"], answer=q["explanation"])
+        for q in lesson.get("check") or [] if q.get("question") and q.get("explanation")
+    ]
+
+
+class RevisionTopic(BaseModel):
+    topic_id: str
+    title: str
+    state: str
+    due: str | None
+    strength: int
+    cards: list[PracticeCard] = []
+
+
+class RevisionList(BaseModel):
+    topics: list[RevisionTopic]
+
+
+class ScheduleInput(BaseModel):
+    target_date: date
+    days: list[int]
+    today: date | None = None
+
+    @field_validator("days")
+    @classmethod
+    def valid_days(cls, days: list[int]) -> list[int]:
+        if not days:
+            raise ValueError("days must not be empty")
+        if len(set(days)) != len(days):
+            raise ValueError("days must be unique")
+        if any(day < 0 or day > 6 for day in days):
+            raise ValueError("days must be between 0 and 6")
+        return days
+
+    @model_validator(mode="after")
+    def not_past(self) -> Self:
+        server_today = date.today()
+        if self.today is not None:
+            utc_today = datetime.now(timezone.utc).date()
+            if abs((self.today - utc_today).days) > 1:
+                raise ValueError("today must be within 1 day of current date")
+        ref_today = self.today or server_today
+        if self.target_date < ref_today:
+            raise ValueError("target_date must not be in the past")
+        return self
 
 
 class ReviewRecallAnswer(BaseModel):
@@ -1693,21 +2145,70 @@ def prior_knowledge(course: dict, topic_id: str, now: datetime | None = None) ->
 REVIEW_TOPICS = 3
 
 
+def _teaching_scene(scene: Scene | None) -> dict | None:
+    if scene is None or not scene.beats:
+        return None
+    return scene.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+
+def _section_scenes(lesson: Lesson, section: int) -> list[Scene]:
+    if lesson.is_episode:
+        stored = lesson.stored()
+        return [
+            item.scene
+            for index, item in enumerate(lesson.timeline or [])
+            if isinstance(item, Segment) and episode.chapter_of(stored, index) == section
+        ]
+    if lesson.sublessons is not None:
+        parts = lesson.sublessons[section].parts if section < len(lesson.sublessons) else []
+    else:
+        parts = (lesson.parts or []) if section == 0 else []
+    return [part.scene for part in parts if part.scene is not None]
+
+
+def section_scene(lesson: Lesson, section: int) -> dict | None:
+    for scene in _section_scenes(lesson, section):
+        teaching = _teaching_scene(scene)
+        if teaching is not None:
+            return teaching
+    return None
+
+
+def check_scene(lesson: Lesson, section: int, check: LessonCheck, index: int) -> dict | None:
+    if lesson.is_episode:
+        assessed = set(getattr(check, "assesses", None) or [])
+        stored = lesson.stored()
+        for position, item in enumerate(lesson.timeline or []):
+            if (
+                isinstance(item, Segment)
+                and episode.chapter_of(stored, position) == section
+                and assessed & set(item.teaches)
+            ):
+                teaching = _teaching_scene(item.scene)
+                if teaching is not None:
+                    return teaching
+        return section_scene(lesson, section)
+    scenes = [teaching for scene in _section_scenes(lesson, section) if (teaching := _teaching_scene(scene))]
+    return scenes[index % len(scenes)] if scenes else None
+
+
 def review_checks(topic: Topic, lesson: Lesson, section: int) -> list[dict]:
     checks = []
     while (check := lesson_check(lesson, section, len(checks))) is not None:
-        checks.append(
-            {
-                "topic_id": topic.id,
-                "title": topic.title,
-                "section": section,
-                "index": len(checks),
-                "question": check.question,
-                "options": check.options,
-                "explanation": check.explanation,
-                "answer": check.answer,
-            }
-        )
+        entry = {
+            "topic_id": topic.id,
+            "title": topic.title,
+            "section": section,
+            "index": len(checks),
+            "question": check.question,
+            "options": check.options,
+            "explanation": check.explanation,
+            "answer": check.answer,
+        }
+        scene = check_scene(lesson, section, check, len(checks))
+        if scene is not None:
+            entry["scene"] = scene
+        checks.append(entry)
     return checks
 
 
@@ -1729,25 +2230,40 @@ def build_review_queue(source: dict, now: datetime | None = None, limit: int = R
         due_at = review.due_at(card) if card is not None else None
         # A due time picks the deep section, so a reload shows the same section until it is reviewed.
         section = int(due_at.timestamp()) % len(lesson.sublessons) if due_at and lesson.sublessons else 0
+        checks = review_checks(topic, lesson, section)
+        if not checks and lesson.sublessons:
+            for offset in range(1, len(lesson.sublessons)):
+                candidate = (section + offset) % len(lesson.sublessons)
+                found = review_checks(topic, lesson, candidate)
+                if found:
+                    section = candidate
+                    checks = found
+                    break
+        if not checks:
+            continue
         prepared = stored.get("preparations", {}).get(str(section), {})
         scope = teachback_scope(lesson, section)
+        state = review.state(card, now)
         prompt_title = lesson.sublessons[section].title if lesson.sublessons else topic.title
-        due.append(
-            (
-                due_at,
-                {
-                    "topic_id": topic.id,
-                    "title": topic.title,
-                    "state": review.state(card, now),
-                    "preparation_section": None if lesson.teaching_version or prepared.get("reviewed") else section,
-                    "due": due_at.isoformat() if due_at else None,
-                    "recall": None
-                    if scope is None
-                    else {"section": section, "prompt": f"Explain {prompt_title} in your own words."},
-                    "checks": review_checks(topic, lesson, section),
-                },
-            )
-        )
+        entry = {
+            "topic_id": topic.id,
+            "title": topic.title,
+            "state": state,
+            "preparation_section": None
+            if prepared.get("reviewed")
+            or state == "solid"
+            or (lesson.teaching_version == CHUNKED_VERSION and _next_chunk(stored) is not None)
+            else section,
+            "due": due_at.isoformat() if due_at else None,
+            "recall": None
+            if scope is None or state == "solid"
+            else {"section": section, "prompt": recall_prompt(lesson, section, prompt_title)},
+            "checks": checks,
+        }
+        scene = section_scene(lesson, section)
+        if scene is not None:
+            entry["scene"] = scene
+        due.append((due_at, entry))
     due.sort(key=lambda entry: (entry[0] is not None, entry[0] or now))
     return {"topics": [entry[1] for entry in due[:limit]]}
 
@@ -1787,6 +2303,8 @@ class AskRequest(BaseModel):
     section: Annotated[int, Field(ge=0)] = 0
     prose: Passage | None = None
     history: Annotated[list[AskHistory], Field(max_length=10)] = []
+    # An episode's timeline index; the answer only draws on what has played up to it.
+    cursor_index: Annotated[int, Field(ge=0)] | None = None
 
 
 async def chat_owner(user: dict = Depends(require_auth)) -> str:
@@ -1794,6 +2312,11 @@ async def chat_owner(user: dict = Depends(require_auth)) -> str:
     if not isinstance(user_id, str) or not user_id:
         raise HTTPException(status_code=401, detail="Not authenticated")
     return user_id
+
+
+app.include_router(live.router, dependencies=[Depends(chat_owner)])
+app.include_router(live_followups.router, dependencies=[Depends(chat_owner)])
+app.include_router(live_lesson.router, dependencies=[Depends(chat_owner)])
 
 
 @app.exception_handler(PostgresError)
@@ -1902,7 +2425,7 @@ async def get_projects(response: Response, user_id: str = Depends(chat_owner)) -
 
 @app.post("/api/projects")
 async def create_project(
-    req: ProjectCreate, background_tasks: BackgroundTasks, user_id: str = Depends(chat_owner)
+    req: ProjectCreate, user_id: str = Depends(chat_owner)
 ) -> Project:
     project_id = await db.add_project(
         user_id,
@@ -1926,7 +2449,25 @@ async def create_project(
         )
     except Exception as exc:
         logger.warning("Project created hook failed: %s", type(exc).__name__)
+    spawn(illustrations.generate(user_id, project_id))
     return Project.model_validate(project)
+
+
+@app.get("/api/projects/{project_id}/illustrations")
+async def project_illustrations(
+    project_id: int, response: Response, user_id: str = Depends(chat_owner)
+) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
+    row = await illustrations.read(user_id, project_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    library, available = row
+    if library is None:
+        return {"status": "ready", "cover": None, "topics": {}}
+    if available and library["status"] != "ready":
+        spawn(illustrations.generate(user_id, project_id))
+        return {**library, "status": "pending"}
+    return library
 
 
 @app.delete("/api/projects/{project_id}", status_code=204)
@@ -1936,9 +2477,36 @@ async def delete_project(project_id: int, user_id: str = Depends(chat_owner)) ->
     return Response(status_code=204)
 
 
+@app.put("/api/projects/{project_id}/schedule")
+async def put_schedule(
+    project_id: int,
+    req: ScheduleInput | None = Body(default=None),
+    user_id: str = Depends(chat_owner),
+) -> Project:
+    schedule = (
+        {"target_date": req.target_date.isoformat(), "days": sorted(req.days)} if req else None
+    )
+    if not await db.set_schedule(user_id, project_id, schedule):
+        raise HTTPException(status_code=404, detail="No such project")
+    project = await db.project(user_id, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    return Project.model_validate(project)
+
+
+class CompleteRequest(BaseModel):
+    soft_pass: bool = False
+
+
 @app.post("/api/projects/{project_id}/topics/{topic_id}/complete")
-async def complete_topic(project_id: int, topic_id: str, user_id: str = Depends(chat_owner)) -> Project:
-    project = await db.complete_topic(user_id, project_id, topic_id)
+async def complete_topic(
+    project_id: int,
+    topic_id: str,
+    req: CompleteRequest | None = None,
+    user_id: str = Depends(chat_owner),
+) -> Project:
+    soft_pass = req.soft_pass if req else False
+    project = await db.complete_topic(user_id, project_id, topic_id, soft_pass=soft_pass)
     if project is None:
         if await db.topic_ids(user_id, project_id) is None:
             raise HTTPException(status_code=404, detail="No such project")
@@ -2084,6 +2652,8 @@ async def stream_tutor(
     if course is None:
         raise HTTPException(status_code=404, detail="No such project")
     message = req.message.strip()
+    if message:
+        note_style(user_id, message, topic_id)
     history = await db.read_tutor_turns(user_id, project_id, topic_id)
     doc, _ = await _load_canvas(user_id, project_id, topic_id)
     recap = bool(req.recap and not message)
@@ -2105,11 +2675,13 @@ async def stream_tutor(
     knowledge = knowledge_block(
         await load_knowledge(user_id, f"{lesson_input['title']} {lesson_input['objective']}")
     )
+    style_text = await style_block(user_id, topic_id)
 
     async def events():
         pieces: list[str] = []
         pending = ""
         complete = False
+        replied = False
 
         async def handle(kind: str, body: str) -> list[str]:
             nonlocal complete
@@ -2190,6 +2762,7 @@ async def stream_tutor(
                 state={"phase": doc.get("phase"), "objectives": doc.get("objectives")},
                 recap=recap,
                 knowledge=knowledge,
+                style=style_text,
             ):
                 pending += piece
                 drained, pending = canvas.drain_fences(pending)
@@ -2202,23 +2775,16 @@ async def stream_tutor(
                     yield line
             reply = "".join(pieces).strip()
             if not reply:
-                if message:
-                    await db.remove_tutor_turn(user_id, project_id, topic_id, message)
                 yield sse("error", {"message": "Could not generate a reply"})
                 return
             await db.add_tutor_turn(user_id, project_id, topic_id, "assistant", reply)
+            replied = True
             try:
                 await _mark_teaching_version(user_id, project_id, topic_id)
             except Exception as exc:
                 logger.warning("Teaching version update failed: %s", type(exc).__name__)
             if complete and not was_done:
-                updated = await db.complete_topic(user_id, project_id, topic_id)
-                if updated is not None:
-                    try:
-                        await db.on_topic_completed(user_id, project_id, topic_id)
-                    except Exception as exc:
-                        logger.warning("Topic completed hook failed: %s", type(exc).__name__)
-                    spawn(after_tutor_lesson(user_id, project_id, topic_id))
+                await finish_topic(user_id, project_id, topic_id)
             yield sse("done", {"complete": complete})
         except Exception as exc:
             body = getattr(exc, "body", None)
@@ -2232,12 +2798,14 @@ async def stream_tutor(
                 error.get("message"),
                 getattr(response, "text", "")[:300],
             )
-            if message:
-                try:
-                    await db.remove_tutor_turn(user_id, project_id, topic_id, message)
-                except Exception:
-                    pass
             yield sse("error", {"message": "Could not generate a reply"})
+        finally:
+            if message and not replied:
+                with anyio.CancelScope(shield=True):
+                    try:
+                        await db.remove_tutor_turn(user_id, project_id, topic_id, message)
+                    except Exception:
+                        pass
 
     return StreamingResponse(
         events(),
@@ -2273,60 +2841,87 @@ def require_animated(lesson: Lesson) -> None:
     for part in lesson.flat_parts():
         if part.teachBack is not None:
             continue
-        scene = part.scene
-        if scene is None:
+        if part.scene is None:
             raise ValueError("a teaching part needs a scene")
-        if scene.title is None:
-            raise ValueError("a scene needs a title")
-        if scene.beats is not None:
-            continue
-        if scene.root is None:
-            raise ValueError("a scene needs beats or a root")
-        steps: set[int] = set()
-        animated = False
-        ids: set[str] = set()
-        node_motions: list = []
-        pending: list = [scene.root]
-        while pending:
-            child = pending.pop()
-            if child.step is not None:
-                steps.add(child.step)
-            if isinstance(child, Tree):
-                pending.append(child.node)
-                pending.extend(child.kids or [])
-            elif isinstance(child, Flow | Grid | Ring | Free):
-                pending.extend(child.kids)
-            elif isinstance(child, NodeLeaf | DotLeaf):
-                ids.add(child.id)
-                node_motions.extend(_motion_list(child.motion))
-                if child.motion:
-                    animated = True
-            elif isinstance(child, ChartLeaf) and child.motion:
-                animated = True
-        for motion in node_motions:
-            if motion.kind == "along" and (
-                motion.from_ not in ids or motion.to not in ids
-            ):
-                raise ValueError("along must name two nodes in the scene")
-            if motion.kind == "swap" and motion.with_ not in ids:
-                raise ValueError("swap must name a node in the scene")
-        for edge in scene.edges or []:
-            if edge.step is not None:
-                steps.add(edge.step)
-            if edge.motion:
-                animated = True
-            if edge.from_ not in ids or edge.to not in ids:
-                raise ValueError("an edge must connect two nodes in the scene")
-        if not (animated or len(steps) >= 2):
-            raise ValueError("a scene must be animated")
+        require_animated_scene(part.scene)
 
 
-def usable_lesson(reply, depth: str) -> Lesson:
-    lesson = Lesson.model_validate(reply)
-    if not matches_depth(lesson, depth):
-        raise ValueError("lesson shape does not match project depth")
+def require_animated_scene(scene: Scene) -> None:
+    if scene.title is None:
+        raise ValueError("a scene needs a title")
+    if scene.beats is not None:
+        return
+    if scene.root is None:
+        raise ValueError("a scene needs beats or a root")
+    steps: set[int] = set()
+    animated = False
+    ids: set[str] = set()
+    node_motions: list = []
+    pending: list = [scene.root]
+    while pending:
+        child = pending.pop()
+        if child.step is not None:
+            steps.add(child.step)
+        if isinstance(child, Tree):
+            pending.append(child.node)
+            pending.extend(child.kids or [])
+        elif isinstance(child, Flow | Grid | Ring | Free):
+            pending.extend(child.kids)
+        elif isinstance(child, NodeLeaf | DotLeaf):
+            ids.add(child.id)
+            node_motions.extend(_motion_list(child.motion))
+            if child.motion:
+                animated = True
+        elif isinstance(child, ChartLeaf) and child.motion:
+            animated = True
+    for motion in node_motions:
+        if motion.kind == "along" and (
+            motion.from_ not in ids or motion.to not in ids
+        ):
+            raise ValueError("along must name two nodes in the scene")
+        if motion.kind == "swap" and motion.with_ not in ids:
+            raise ValueError("swap must name a node in the scene")
+    for edge in scene.edges or []:
+        if edge.step is not None:
+            steps.add(edge.step)
+        if edge.motion:
+            animated = True
+        if edge.from_ not in ids or edge.to not in ids:
+            raise ValueError("an edge must connect two nodes in the scene")
+    if not (animated or len(steps) >= 2):
+        raise ValueError("a scene must be animated")
+
+
+def usable_lesson(reply, depth: str, episode: bool = False) -> Lesson:
+    if episode and isinstance(reply, dict) and reply.get("teaching_version") == CHUNKED_VERSION:
+        lesson = Lesson.model_validate(reply)
+    elif episode and isinstance(reply, dict) and (reply.get("teaching_version") == EPISODE_VERSION or "timeline" in reply):
+        lesson = Episode.model_validate(reply)
+    else:
+        lesson = Lesson.model_validate(reply)
+        if lesson.is_episode or not matches_depth(lesson, depth):
+            raise ValueError("lesson shape does not match project depth")
     require_animated(lesson)
     return lesson
+
+
+def usable_reel(reply) -> Lesson:
+    if not isinstance(reply, dict):
+        raise ValueError("a reel reply must be an object")
+    lesson = Lesson.model_validate({**reply, "reel": True})
+    if not lesson.is_episode:
+        raise ValueError("a reel must be an episode")
+    require_animated(lesson)
+    return lesson
+
+
+EPISODES = os.getenv("EPISODES", "1") == "1"
+CHUNKED = os.getenv("CHUNKED", "1") == "1"
+
+
+def lesson_kwargs() -> dict:
+    """Extra lesson_turn arguments: an episode request only when episodes are on."""
+    return {"episode": True} if EPISODES else {}
 
 
 LOGO_CAP = 20_000
@@ -2428,35 +3023,49 @@ async def expand_roadmap_route(req: RoadmapRequest, user_id: str = Depends(chat_
     raise HTTPException(status_code=502, detail="Could not expand this roadmap")
 
 
-HIDE_RUBRIC = {"teach_back_rubric": True, "sublessons": {"__all__": {"teach_back_rubric": True}}}
-
-
-@app.get(
-    "/api/projects/{project_id}/lessons/{topic_id}",
-    response_model_exclude_none=True,
-    response_model_exclude=HIDE_RUBRIC,
-)
+@app.get("/api/projects/{project_id}/lessons/{topic_id}")
 async def get_lesson(
     project_id: int,
     topic_id: str,
     response: Response,
     background_tasks: BackgroundTasks,
     user_id: str = Depends(chat_owner),
-) -> Lesson:
+) -> dict:
     lesson, course = await asyncio.gather(
         db.read_lesson(user_id, project_id, topic_id), db.course(user_id, project_id)
     )
     if lesson is None:
         raise HTTPException(status_code=404, detail="No lesson for this topic")
-    index = topic_index(course, topic_id)
     response.headers["Cache-Control"] = "no-store"
     background_tasks.add_task(quiet_graph, user_id, project_id, topic_id)
-    if index is not None:
+    index = topic_index(course, topic_id)
+    if not CHUNKED and index is not None:
         schedule_prefetch(background_tasks, user_id, project_id, index + 1, PREFETCH_AHEAD)
-    return Lesson.model_validate(lesson)
+    return Lesson.model_validate(lesson).public()
 
 
-@app.post("/api/projects/{project_id}/lessons/{topic_id}/prepare/{section}")
+def episode_preparation(lesson: Lesson, chapter: int) -> dict:
+    stored = lesson.stored()
+    must_say = {concept.id: concept.must_say for concept in lesson.concepts or []}
+    rubric = [
+        must_say[concept_id]
+        for concept_id in episode.chapter_concepts(stored, chapter)
+        if concept_id in must_say
+    ]
+    parts = [
+        {"title": item.title, "prose": item.prose}
+        for index, item in enumerate(lesson.timeline or [])
+        if isinstance(item, Segment) and episode.chapter_of(stored, index) == chapter
+    ]
+    return {
+        "objective": lesson.objective,
+        "parts": parts,
+        "rubric": rubric,
+        "checks": [check.model_dump() for check in episode_checks(lesson, chapter)],
+    }
+
+
+@app.post("/api/projects/{project_id}/lessons/{topic_id}/prepare/{section}", response_model_exclude_none=True)
 async def prepare_saved_lesson(
     project_id: int, topic_id: str, section: int, user_id: str = Depends(chat_owner)
 ) -> Preparation:
@@ -2464,36 +3073,53 @@ async def prepare_saved_lesson(
     if stored is None:
         raise HTTPException(status_code=404, detail="No lesson for this topic")
     lesson = Lesson.model_validate(stored)
-    sections = lesson.sublessons or [lesson]
-    if lesson.teaching_version or not 0 <= section < len(sections):
-        raise HTTPException(status_code=404, detail="No saved section to prepare")
+    if lesson.is_episode:
+        if lesson.teaching_version == CHUNKED_VERSION and _next_chunk(stored) is not None:
+            raise HTTPException(status_code=404, detail="No saved section to prepare")
+        chapters = len(lesson.sublessons) if lesson.sublessons else 1
+        if not 0 <= section < chapters:
+            raise HTTPException(status_code=404, detail="No saved section to prepare")
+        material = episode_preparation(lesson, section)
+    else:
+        sections = lesson.sublessons or [lesson]
+        if lesson.teaching_version or not 0 <= section < len(sections):
+            raise HTTPException(status_code=404, detail="No saved section to prepare")
+        part = sections[section]
+        material = {
+            "objective": part.objective,
+            "parts": [p.model_dump(exclude={"scene"}, exclude_none=True) for p in part.parts],
+            "rubric": part.teach_back_rubric,
+            "checks": [check.model_dump() for check in part.check],
+        }
     cached = stored.get("preparations", {}).get(str(section))
     if cached:
         return Preparation.model_validate(cached)
-    part = sections[section]
-    material = {
-        "objective": part.objective,
-        "parts": [p.model_dump(exclude={"scene"}, exclude_none=True) for p in part.parts],
-        "rubric": part.teach_back_rubric,
-        "checks": [check.model_dump() for check in part.check],
-    }
-    try:
-        prepared = Preparation.model_validate(await prepare_section(material))
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail="Could not prepare this example") from exc
-    await db.cache_preparation(user_id, project_id, topic_id, section, stored, prepared.model_dump())
+    for _ in range(2):
+        try:
+            prepared = Preparation.model_validate(await prepare_section(material))
+            break
+        except Exception as exc:
+            failure = exc
+    else:
+        raise HTTPException(status_code=502, detail="Could not prepare this example") from failure
+    await db.cache_preparation(
+        user_id, project_id, topic_id, section, stored,
+        prepared.model_dump(mode="json", by_alias=True, exclude_none=True),
+    )
     return prepared
 
 
 async def ensure_graph(user_id: str, project_id: int, topic_id: str) -> TopicGraph | None:
     """Stored graph, or extract and store one from the saved lesson. None when there is no lesson yet."""
+    lesson_data = await db.read_lesson(user_id, project_id, topic_id)
+    if lesson_data is None:
+        return None
+    lesson = Lesson.model_validate(lesson_data)
+    if not lesson_ready_for_graph(lesson_data):
+        return None
     stored = await db.read_graph(user_id, project_id, topic_id)
     if stored is not None:
         return TopicGraph.model_validate(stored)
-    lesson = await db.read_lesson(user_id, project_id, topic_id)
-    if lesson is None:
-        return None
-    lesson = Lesson.model_validate(lesson)
     project = await db.project(user_id, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="No such project")
@@ -2592,6 +3218,64 @@ async def put_project_note(
     return NoteOut(blocks=stored)
 
 
+@app.post("/api/projects/{project_id}/note/auto")
+async def generate_project_note(
+    project_id: int, req: AutoNoteRequest, user_id: str = Depends(chat_owner)
+) -> NoteOut:
+    stored = await db.read_project_note(user_id, project_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    topic = next((item for item in stored["topics"] if item.get("id") == req.topic_id), None)
+    if topic is None:
+        raise HTTPException(status_code=404, detail="No such topic")
+    lesson_data = await db.read_lesson(user_id, project_id, req.topic_id)
+    if lesson_data is None:
+        raise HTTPException(status_code=404, detail="No lesson for this topic")
+    title = topic.get("title") or req.topic_id
+    lesson = Lesson.model_validate(lesson_data)
+    for _ in range(2):
+        try:
+            notes = AutoNotes.model_validate(await notes_turn(title, lesson.stored()))
+            break
+        except Exception as exc:
+            log_unusable("Auto notes", exc)
+    else:
+        raise HTTPException(status_code=502, detail="Could not generate notes")
+    saved = await db.merge_project_note(
+        user_id, project_id,
+        lambda latest: merge_auto_notes(project_note_doc(latest), title, auto_note_blocks(notes)),
+    )
+    if saved is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    await save_note_blocks(user_id, project_id, None, saved)
+    return NoteOut(blocks=saved)
+
+
+@app.post("/api/projects/{project_id}/note/suggest")
+async def suggest_project_note(
+    project_id: int, req: NoteSuggestRequest, response: Response, user_id: str = Depends(chat_owner)
+) -> dict:
+    stored = await db.read_project_note(user_id, project_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    suggestion = ""
+    for _ in range(2):
+        try:
+            reply = await suggest_note_turn(req.prefix, req.before, req.after)
+            raw = reply.get("suggestion")
+            if not isinstance(raw, str):
+                raise ValueError("suggestion must be a string")
+            suggestion = raw
+            break
+        except Exception as exc:
+            log_unusable("Note suggestion", exc)
+    line = " ".join(suggestion.splitlines())
+    if line.startswith(req.prefix):
+        line = line[len(req.prefix):]
+    response.headers["Cache-Control"] = "no-store"
+    return {"suggestion": line.strip()[:300]}
+
+
 @app.get("/api/projects/{project_id}/notes")
 async def get_notes(
     project_id: int, response: Response, user_id: str = Depends(chat_owner)
@@ -2677,11 +3361,28 @@ async def post_teachback(
     stored = await db.read_lesson(user_id, req.project_id, req.topic_id)
     if stored is None:
         raise HTTPException(status_code=404, detail="No lesson for this topic")
-    scope = teachback_scope(Lesson.model_validate(stored), req.section)
-    if scope is None:
-        raise HTTPException(status_code=422, detail="No teach-back for this section")
-    objective, rubric = scope
+    lesson = Lesson.model_validate(stored)
+    if lesson.is_episode:
+        objective = lesson.objective
+        rubric = [line for _, line in episode_teachback(lesson, None)]
+        if not rubric:
+            raise HTTPException(status_code=422, detail="No teach-back for this lesson")
+    else:
+        scope = teachback_scope(lesson, req.section)
+        if scope is None:
+            raise HTTPException(status_code=422, detail="No teach-back for this section")
+        objective, rubric = scope
     result = await graded_teachback(objective, rubric, req.text)
+    if lesson.is_episode:
+        ideas = [
+            {"concept_id": concept_id, "status": idea.status}
+            for (concept_id, _), idea in zip(episode_teachback(lesson, None), result.ideas, strict=True)
+        ]
+        session, _ = await apply_lesson_event(
+            user_id, req.project_id, req.topic_id, stored, str(uuid.uuid4()),
+            {"type": "teachback_graded", "payload": {"ideas": ideas}},
+        )
+        result.session = session
     await db.add_teach_back_attempt(
         user_id,
         req.project_id,
@@ -2697,6 +3398,48 @@ async def post_teachback(
     return result
 
 
+class ShortRequest(BaseModel):
+    index: Annotated[int, Field(ge=0)]
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
+    client_id: uuid.UUID | None = None
+
+
+class ShortResult(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    correct: bool
+    ideas: list[TeachBackIdea]
+    follow_up: Sentence | None = Field(default=None, alias="followUp")
+    session: dict | None = None
+
+
+@app.post("/api/projects/{project_id}/lessons/{topic_id}/short", response_model_exclude_none=True)
+async def post_short(
+    project_id: int, topic_id: str, req: ShortRequest, user_id: str = Depends(chat_owner)
+) -> ShortResult:
+    stored, lesson = await read_episode(user_id, project_id, topic_id)
+    timeline = lesson.timeline or []
+    if req.index >= len(timeline) or not isinstance(timeline[req.index], ShortCheck):
+        raise HTTPException(status_code=422, detail="No such short question")
+    item = timeline[req.index]
+    events = await db.read_lesson_events(user_id, project_id, topic_id, lesson_rev(stored))
+    try:
+        episode.fold(
+            stored, [*events, {"type": "short_answered", "payload": {"index": req.index, "correct": False}}]
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    result = await graded_teachback(lesson.objective, item.rubric, req.text)
+    correct = all(idea.status == "present" for idea in result.ideas)
+    session, _ = await apply_lesson_event(
+        user_id, project_id, topic_id, stored, str(req.client_id or uuid.uuid4()),
+        {"type": "short_answered", "payload": {"index": req.index, "correct": correct}},
+    )
+    return ShortResult(
+        correct=correct, ideas=result.ideas, follow_up=result.follow_up, session=session
+    )
+
+
 @app.post("/api/projects/{project_id}/lessons/{topic_id}/checks")
 async def post_check(
     project_id: int, topic_id: str, req: CheckAttempt, user_id: str = Depends(chat_owner)
@@ -2704,7 +3447,8 @@ async def post_check(
     stored = await db.read_lesson(user_id, project_id, topic_id)
     if stored is None:
         raise HTTPException(status_code=404, detail="No lesson for this topic")
-    check = lesson_check(Lesson.model_validate(stored), req.section, req.question)
+    lesson = Lesson.model_validate(stored)
+    check = None if lesson.is_episode else lesson_check(lesson, req.section, req.question)
     if check is None:
         raise HTTPException(status_code=422, detail="No such check")
     correct = req.choice == check.answer
@@ -2713,6 +3457,300 @@ async def post_check(
         check.question, req.choice, correct, req.confidence,
     )
     return CheckResult(correct=correct)
+
+
+PLAN_KEYS = ("teaching_version", "objective", "misconception", "concepts", "prior", "chunks")
+
+
+def lesson_rev(stored: dict) -> str:
+    if stored.get("teaching_version") == CHUNKED_VERSION:
+        stored = {key: stored.get(key) for key in PLAN_KEYS}
+    else:
+        stored = {key: value for key, value in stored.items() if key != "preparations"}
+    return hashlib.sha1(json.dumps(stored, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+async def read_episode(user_id: str, project_id: int, topic_id: str) -> tuple[dict, Lesson]:
+    stored = await db.read_lesson(user_id, project_id, topic_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="No lesson for this topic")
+    lesson = Lesson.model_validate(stored)
+    if not lesson.is_episode:
+        raise HTTPException(status_code=422, detail="This lesson is not an episode")
+    return stored, lesson
+
+
+def fresh_rev(stored: dict, sent: str) -> str:
+    rev = lesson_rev(stored)
+    if sent != rev:
+        raise HTTPException(status_code=409, detail={"message": "This lesson changed", "lesson_rev": rev})
+    return rev
+
+
+async def finish_topic(user_id: str, project_id: int, topic_id: str) -> bool:
+    """Complete the topic, then run its completion hook. False when it was already done or not owned."""
+    if await db.complete_topic(user_id, project_id, topic_id) is None:
+        return False
+    try:
+        await db.on_topic_completed(user_id, project_id, topic_id)
+    except Exception as exc:
+        logger.warning("Topic completed hook failed: %s", type(exc).__name__)
+    return True
+
+
+async def apply_lesson_event(
+    user_id: str, project_id: int, topic_id: str, stored: dict, client_id: str, event: dict
+) -> tuple[dict, bool]:
+    """The session after appending event once per client_id. Completing the episode completes the topic."""
+    phases: list[str] = []
+    session: dict = {}
+
+    def make(events: list[dict]) -> dict:
+        phases.append(episode.fold(stored, events)["phase"])
+        session.update(episode.fold(stored, [*events, event]))
+        return event
+
+    try:
+        events, applied = await db.append_lesson_event(
+            user_id, project_id, topic_id, lesson_rev(stored), client_id, make
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    if not applied:
+        return episode.fold(stored, events), False
+    if session["phase"] == "complete" and phases[0] != "complete":
+        await finish_topic(user_id, project_id, topic_id)
+    return session, True
+
+
+@app.get("/api/projects/{project_id}/lessons/{topic_id}/episode")
+async def get_episode(
+    project_id: int,
+    topic_id: str,
+    response: Response,
+    user_id: str = Depends(chat_owner),
+) -> dict:
+    stored, _ = await read_episode(user_id, project_id, topic_id)
+    rev = lesson_rev(stored)
+    events = await db.read_lesson_events(user_id, project_id, topic_id, rev)
+    response.headers["Cache-Control"] = "no-store"
+    if CHUNKED:
+        spawn(warm_lesson(user_id, project_id, topic_id))
+    return _episode_body(stored, events)
+
+
+class LessonEventRequest(BaseModel):
+    client_id: uuid.UUID
+    lesson_rev: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    # teachback_graded is written by the grader, never by a client.
+    type: Literal[
+        "segment_done", "check_answered", "confused", "reteach_shown",
+        "reteach_answered", "handoff", "skip_shaky", "seek",
+    ]
+    payload: dict = {}
+
+
+@app.post("/api/projects/{project_id}/lessons/{topic_id}/events")
+async def post_lesson_event(
+    project_id: int, topic_id: str, req: LessonEventRequest, user_id: str = Depends(chat_owner)
+) -> dict:
+    stored, _ = await read_episode(user_id, project_id, topic_id)
+    rev = fresh_rev(stored, req.lesson_rev)
+    payload = dict(req.payload)
+    reteach = None
+    if req.type in ("reteach_shown", "reteach_answered"):
+        concept_id, rung = payload.get("concept_id"), payload.get("rung")
+        if not isinstance(rung, int) or isinstance(rung, bool) or not 1 <= rung <= 3:
+            raise HTTPException(status_code=422, detail="rung must be 1 to 3")
+        if isinstance(concept_id, str):
+            reteach = await db.read_reteach(user_id, project_id, topic_id, rev, concept_id, rung)
+        if req.type == "reteach_shown" and reteach is not None:
+            payload["analogy"] = reteach["analogy"]["source"]
+        if req.type == "reteach_answered":
+            choice = payload.get("choice")
+            if reteach is None or reteach.get("check") is None:
+                raise HTTPException(status_code=422, detail="No reteach check to grade")
+            if not isinstance(choice, int) or isinstance(choice, bool) or not 0 <= choice <= 3:
+                raise HTTPException(status_code=422, detail="choice must be 0 to 3")
+            if not isinstance(payload.get("advance", False), bool):
+                raise HTTPException(status_code=422, detail="advance must be a boolean")
+            payload["correct"] = choice == reteach["check"]["answer"]
+    session, applied = await apply_lesson_event(
+        user_id, project_id, topic_id, stored, str(req.client_id), {"type": req.type, "payload": payload}
+    )
+    if not applied:
+        return {"session": session}
+    if req.type == "check_answered":
+        index = payload["index"]
+        check = stored["timeline"][index]
+        correct = payload["choice"] == check["answer"]
+        await db.add_check_attempt(
+            user_id, project_id, topic_id, episode.chapter_of(stored, index), index,
+            check["question"], payload["choice"], correct, payload["confidence"],
+        )
+        result = {"correct": correct, "explanation": check["explanation"]}
+        if not correct:
+            result["detour"] = session["detour"]
+    elif req.type == "confused":
+        result = {"detour": session["detour"]}
+    elif req.type == "reteach_answered":
+        correct, rung = payload["correct"], payload["rung"]
+        step = "resume" if correct else {"rung": rung + 1} if rung < 3 else "handoff_offer"
+        result = {"correct": correct, "explanation": reteach["check"]["explanation"], "next": step}
+    else:
+        return {"session": session}
+    return {"session": session, "result": result}
+
+
+class DetourRequest(BaseModel):
+    lesson_rev: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    index: Annotated[int, Field(ge=0)]
+    beat: Annotated[int, Field(ge=0)]
+    reason: Literal["lost", "term", "wrong", "gap", "doubt"]
+    level: Literal[1, 2, 3]
+    concept_id: ShortId | None = None
+    wrong_choice: Annotated[int, Field(ge=0, le=3)] | None = None
+    missing_idea: Sentence | None = None
+    question: Sentence | None = None
+    heard: Annotated[
+        list[tuple[Annotated[int, Field(ge=0)], Annotated[int, Field(ge=0)]]], Field(max_length=400)
+    ] = []
+
+
+class AnalogyPair(BaseModel):
+    from_: Annotated[Title, Field(alias="from")]
+    to: Title
+
+
+class Analogy(BaseModel):
+    source: Sentence
+    mapping: Annotated[list[AnalogyPair], Field(min_length=1, max_length=6)]
+    breaks: Sentence
+
+
+class Reteach(BaseModel):
+    analogy: Analogy
+    scene: Scene
+    bridge: Sentence
+    check: MultipleChoice | None = None
+
+
+def usable_reteach(reply, stored: dict, index: int) -> dict:
+    """The validated detour, which may not lean on a concept the learner has not reached (I10)."""
+    reteach = Reteach.model_validate(reply)
+    require_animated_scene(reteach.scene)
+    data = reteach.model_dump(mode="json", by_alias=True, exclude_none=True)
+    text = " ".join([episode.say_text(data["scene"]), reteach.bridge])
+    if reteach.check is not None:
+        text = " ".join([text, reteach.check.question, *reteach.check.options])
+    concepts = {concept["id"]: concept for concept in stored["concepts"]}
+    for concept in episode.mentions_later(text, concepts, episode.taught_at(stored), index):
+        raise ValueError(f"a detour names {concept['name']!r}, taught later")
+    return data
+
+
+async def detour_request(
+    user_id: str, project_id: int, topic_id: str, req: DetourRequest
+) -> tuple[dict, dict, dict]:
+    """(cache key, detour_turn arguments, stored episode) for a detour request, or the HTTP error it earns."""
+    (stored, _), project = await asyncio.gather(
+        read_episode(user_id, project_id, topic_id), db.project(user_id, project_id)
+    )
+    topic = next((t for t in (project or {}).get("topics", []) if t.get("id") == topic_id), None)
+    if topic is None:
+        raise HTTPException(status_code=404, detail="No such topic")
+    rev = fresh_rev(stored, req.lesson_rev)
+    timeline = stored["timeline"]
+    if req.index >= len(timeline):
+        raise HTTPException(status_code=422, detail="No such timeline item")
+    session = episode.fold(stored, await db.read_lesson_events(user_id, project_id, topic_id, rev))
+    concept_id = req.concept_id or episode.concept_at(
+        stored, req.index, {c: v["status"] for c, v in session["concepts"].items()}
+    )
+    concept = next((c for c in stored["concepts"] if c["id"] == concept_id), None)
+    if concept is None:
+        raise HTTPException(status_code=422, detail="No concept to reteach here")
+    item = timeline[req.index]
+    wrong = req.wrong_choice if item["kind"] == "check" and req.reason != "doubt" else None
+    key = {
+        "user_id": user_id, "project_id": project_id, "topic_id": topic_id, "lesson_rev": rev,
+        "concept_id": concept["id"], "rung": req.level, "wrong_choice": -1 if wrong is None else wrong,
+    }
+    if item["kind"] == "segment":
+        beats = item["scene"].get("beats") or []
+        stuck_say = beats[min(req.beat, len(beats) - 1)]["say"] if beats else item["prose"]
+    else:
+        stuck_say = item.get("question") or item.get("prompt")
+    prompt = {
+        "goal": project["goal"] or project["title"],
+        "topic": topic.get("title", ""),
+        "concept": concept,
+        "level": req.level,
+        "reason": req.reason,
+        "transcript": episode.heard_transcript(stored, req.heard),
+        "stuck_say": stuck_say,
+        "stuck_scene": item["scene"] if item["kind"] == "segment" else None,
+        "wrong_belief": None if wrong is None else item["distractor_for"][wrong] or item["options"][wrong],
+        "missing_idea": req.missing_idea,
+        "allowed": [c["name"] for c in episode.allowed_concepts(stored, req.index)] + (stored.get("prior") or []),
+        "analogies_tried": session["concepts"][concept["id"]]["analogies"],
+        "style": await style_block(user_id, topic_id),
+    }
+    if req.reason == "doubt" and req.question:
+        prompt["question"] = req.question
+    return key, prompt, stored
+
+
+async def detour_body(key: dict, prompt: dict, stored: dict, index: int) -> dict:
+    # A doubt is specific to the learner's question, so it skips the shared reteach cache.
+    shared = "question" not in prompt
+    cached = await db.read_reteach(**key) if shared else None
+    if cached is not None:
+        return cached
+    feedback = ""
+    for attempt in range(2):
+        started = time.monotonic()
+        try:
+            body = usable_reteach(
+                await agent.detour_turn(**prompt, feedback=feedback), stored, index
+            )
+        except Exception as exc:
+            _log_generation(
+                "detour", attempt + 1, started, concept_id=key["concept_id"], rung=key["rung"],
+                ok=False, error=type(exc).__name__,
+            )
+            log_unusable("Detour", exc)
+            feedback = _retry_feedback(exc)
+            continue
+        _log_generation(
+            "detour", attempt + 1, started, concept_id=key["concept_id"], rung=key["rung"], ok=True,
+        )
+        return await db.write_reteach(**key, body=body) if shared else body
+    raise HTTPException(status_code=502, detail="Could not draw this detour")
+
+
+@app.post("/api/projects/{project_id}/lessons/{topic_id}/detour")
+async def post_detour(
+    project_id: int, topic_id: str, req: DetourRequest, user_id: str = Depends(chat_owner)
+) -> dict:
+    key, prompt, stored = await detour_request(user_id, project_id, topic_id, req)
+    return await detour_body(key, prompt, stored, req.index)
+
+
+async def quiet_detour(key: dict, prompt: dict, stored: dict, index: int) -> None:
+    try:
+        await detour_body(key, prompt, stored, index)
+    except Exception as exc:
+        logger.warning("Detour warm failed: %s", type(exc).__name__)
+
+
+@app.post("/api/projects/{project_id}/lessons/{topic_id}/detour/warm", status_code=204)
+async def warm_detour(
+    project_id: int, topic_id: str, req: DetourRequest, user_id: str = Depends(chat_owner)
+) -> Response:
+    key, prompt, stored = await detour_request(user_id, project_id, topic_id, req)
+    spawn(quiet_detour(key, prompt, stored, req.index))
+    return Response(status_code=204)
 
 
 @app.get("/api/projects/{project_id}/review-queue")
@@ -2727,6 +3765,83 @@ async def get_review_queue(
     if source is None:
         raise HTTPException(status_code=404, detail="No such project")
     return ReviewQueue.model_validate(build_review_queue(source, limit=limit))
+
+
+@app.get("/api/projects/{project_id}/revision", response_model_exclude_defaults=True)
+async def get_revision(
+    response: Response,
+    project_id: int,
+    user_id: str = Depends(chat_owner),
+) -> RevisionList:
+    response.headers["Cache-Control"] = "no-store"
+    source = await db.review_source(user_id, project_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    now = datetime.now(timezone.utc)
+    lessons = source.get("lessons") or {}
+    reviews = source.get("reviews") or {}
+    topics = []
+    for raw in source["topics"]:
+        topic = Topic.model_validate(raw)
+        if not review.reviewable(topic.status, topic.id in lessons):
+            continue
+        card = reviews.get(topic.id)
+        topics.append(
+            RevisionTopic(
+                topic_id=topic.id,
+                title=topic.title,
+                state=review.state(card, now),
+                due=review.due_at(card).isoformat() if card is not None else None,
+                strength=review.strength(card, now),
+                cards=practice_cards(lessons[topic.id]),
+            )
+        )
+    return RevisionList(topics=topics)
+
+
+@app.get("/api/projects/{project_id}/pre-question")
+async def get_pre_question(
+    project_id: int,
+    topic_id: str,
+    user_id: str = Depends(chat_owner),
+) -> dict:
+    source = await db.review_source(user_id, project_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="No such project")
+    topics = source["topics"]
+    current = next((i for i, t in enumerate(topics) if t.get("id") == topic_id), None)
+    lessons = source.get("lessons") or {}
+    reviews = source.get("reviews") or {}
+    previous = None
+    for raw in reversed(topics[:current]) if current is not None else []:
+        stored = lessons.get(raw.get("id"))
+        if raw.get("status") != "done" or not review.reviewable(raw.get("status"), stored is not None):
+            continue
+        try:
+            previous = (Topic.model_validate(raw), Lesson.model_validate(stored))
+        except ValidationError:
+            continue
+        break
+    if previous is None:
+        return {"pre_question": None}
+    topic, lesson = previous
+    checks = review_checks(topic, lesson, 0)
+    if not checks:
+        return {"pre_question": None}
+    check = checks[0]
+    card = reviews.get(topic.id)
+    return {
+        "pre_question": {
+            "topic_id": topic.id,
+            "title": topic.title,
+            "due": review.due_at(card).isoformat() if card is not None else None,
+            "section": check["section"],
+            "index": check["index"],
+            "question": check["question"],
+            "options": check["options"],
+            "explanation": check["explanation"],
+        }
+    }
 
 
 class ReviewConflict(Exception):
@@ -2939,9 +4054,14 @@ async def _follow_inflight(future: asyncio.Future, draft: Draft):
 
 
 def schedule_prefetch(
-    tasks: BackgroundTasks, user_id: str, project_id: int, start: int, count: int = PREFETCH_AHEAD + 1
+    tasks: BackgroundTasks,
+    user_id: str,
+    project_id: int,
+    start: int | None = None,
+    count: int = PREFETCH_AHEAD,
 ) -> None:
-    tasks.add_task(prefetch, user_id, project_id, start, count)
+    if not CHUNKED and start is not None:
+        tasks.add_task(prefetch, user_id, project_id, start, count)
 
 
 _spawned: set[asyncio.Task] = set()
@@ -2957,7 +4077,7 @@ def spawn(coro) -> asyncio.Task:
 
 async def after_open(user_id: str, project_id: int, topic_id: str, index: int | None) -> None:
     await quiet_graph(user_id, project_id, topic_id)
-    if index is not None:
+    if not CHUNKED and index is not None:
         await prefetch(user_id, project_id, index + 1, PREFETCH_AHEAD)
 
 
@@ -3001,6 +4121,7 @@ async def prefetch_topic(user_id: str, project_id: int, index: int, course: dict
         knowledge = knowledge_block(
             await load_knowledge(user_id, f"{lesson_input['title']} {lesson_input['objective']}")
         )
+        style_text = await style_block(user_id, topic_id)
         for attempt in range(2):
             if attempt:
                 draft.add(None)
@@ -3012,11 +4133,13 @@ async def prefetch_topic(user_id: str, project_id: int, index: int, course: dict
                     prior,
                     depth,
                     knowledge=knowledge,
+                    style=style_text,
+                    **lesson_kwargs(),
                 ):
                     if piece.get("kind") == "delta" and piece.get("text"):
                         pieces.append(piece["text"])
                         draft.add(piece["text"])
-                drafted = usable_lesson(json.loads("".join(pieces)), depth)
+                drafted = usable_lesson(json.loads("".join(pieces)), depth, EPISODES)
             except Exception as exc:
                 log_unusable("Lesson", exc)
                 continue
@@ -3035,8 +4158,13 @@ async def prefetch_topic(user_id: str, project_id: int, index: int, course: dict
 async def prefetch(
     user_id: str, project_id: int, start: int, count: int = PREFETCH_AHEAD + 1
 ) -> None:
+    if CHUNKED:
+        return
+    await _prefetch_indices(user_id, project_id, set(range(start, start + count)))
+
+
+async def _prefetch_indices(user_id: str, project_id: int, indices: set[int]) -> None:
     key = (user_id, project_id)
-    indices = set(range(start, start + count))
     pending = _prefetch_pending.get(key)
     if pending is not None:
         pending.update(indices)
@@ -3064,34 +4192,300 @@ async def prefetch(
                 if course is None:
                     course = await db.course(user_id, project_id)
                 topic_id = await prefetch_topic(user_id, project_id, index, course)
-                if topic_id is not None and topic_id not in graphs:
-                    graphs[topic_id] = spawn(quiet_graph(user_id, project_id, topic_id))
+                if topic_id is not None:
+                    if topic_id not in graphs:
+                        stored = await db.read_lesson(user_id, project_id, topic_id)
+                        if lesson_ready_for_graph(stored):
+                            graphs[topic_id] = spawn(quiet_graph(user_id, project_id, topic_id))
+                    if not CHUNKED:
+                        spawn(warm_lesson(user_id, project_id, topic_id))
             except Exception as exc:
                 logger.warning("Prefetch failed: %s", type(exc).__name__)
     finally:
         _prefetch_pending.pop(key, None)
 
 
-@app.post(
-    "/api/lessons",
-    response_model_exclude_none=True,
-    response_model_exclude=HIDE_RUBRIC,
-)
+def _plan_draft(reply: dict, depth: str, allowed_prior: list[str] | None = None) -> dict:
+    if not isinstance(reply, dict) or not isinstance(reply.get("chunks"), list) or not reply["chunks"]:
+        raise ValueError("a plan needs chunks")
+    data = dict(reply)
+    segment = data.pop("segment", None)
+    check = data.pop("check", None)
+    short = data.pop("short", None)
+    if not isinstance(segment, dict) or not isinstance(check, dict):
+        raise ValueError("a plan needs chunk 1")
+    if allowed_prior is not None:
+        unknown = sorted(set(data.get("prior") or []) - set(allowed_prior))
+        if unknown:
+            raise ValueError(f"prior names unknown topics {unknown}")
+    chunk_id = data["chunks"][0]["id"]
+    data["teaching_version"] = CHUNKED_VERSION
+    data["timeline"] = [
+        {**segment, "kind": "segment", "chunk": chunk_id},
+        {**check, "kind": "check", "chunk": chunk_id},
+    ]
+    if isinstance(short, dict):
+        data["timeline"].append({**short, "kind": "short", "chunk": chunk_id})
+    draft = usable_lesson(data, depth, True).new_draft()
+    episode.check_chunk_count(draft, depth)
+    return draft
+
+
+def _retry_feedback(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {exc}"[:800]
+
+
+def _log_generation(kind: str, attempt: int, started: float, **fields) -> None:
+    payload = {
+        "kind": kind,
+        "attempt": attempt,
+        "latency_ms": round((time.monotonic() - started) * 1000),
+        **fields,
+    }
+    logger.info("lesson_generation %s", json.dumps(payload, ensure_ascii=False))
+
+
+async def _store_plan(
+    user_id: str, project_id: int, topic_id: str, goal: str, topic: dict,
+    prior: list[dict], depth: str, knowledge: str, style: str = "",
+) -> dict | None:
+    allowed_prior = [str(item["id"]) for item in prior if item.get("id")]
+    feedback = ""
+    for attempt in range(2):
+        started = time.monotonic()
+        try:
+            draft = _plan_draft(
+                await plan_turn(
+                    goal, topic, prior, depth, knowledge=knowledge, style=style, feedback=feedback
+                ),
+                depth,
+                allowed_prior,
+            )
+        except Exception as exc:
+            _log_generation("plan", attempt + 1, started, depth=depth, ok=False, error=type(exc).__name__)
+            log_unusable("Lesson plan", exc)
+            feedback = _retry_feedback(exc)
+            continue
+        _log_generation("plan", attempt + 1, started, depth=depth, ok=True)
+        stored = await db.write_lesson(user_id, project_id, topic_id, draft)
+        if stored == draft:
+            spawn(tts.warm_narration(stored.get("timeline") or []))
+        return stored
+    return None
+
+
+def _chunk_items(
+    reply: dict, chunk_id: str, last: bool = False
+) -> tuple[list[dict], dict | None, list[str] | None]:
+    if not isinstance(reply, dict) or not isinstance(reply.get("segment"), dict) or not isinstance(reply.get("check"), dict):
+        raise ValueError("a chunk needs a segment and a check")
+    segment = reply["segment"]
+    teaches = segment.get("teaches") or []
+    uses = [item for item in segment.get("uses") or [] if item not in teaches]
+    segment = {**segment, "uses": uses}
+    items = [
+        {**segment, "kind": "segment", "chunk": chunk_id},
+        {**reply["check"], "kind": "check", "chunk": chunk_id},
+    ]
+    short = reply.get("short")
+    if isinstance(short, dict):
+        items.append({**short, "kind": "short", "chunk": chunk_id})
+    if not last:
+        return items, None, None
+    teachback = reply.get("teachback")
+    if isinstance(teachback, dict):
+        teachback = {**teachback, "kind": "teachback"}
+    else:
+        teachback = None
+    next_ = reply.get("next")
+    return items, teachback, next_ if isinstance(next_, list) else None
+
+
+_chunk_inflight: dict[tuple[str, int, str, str], tuple[asyncio.AbstractEventLoop, asyncio.Future]] = {}
+
+
+def _claim_chunk(key: tuple[str, int, str, str]) -> tuple[asyncio.Future, bool]:
+    entry = _chunk_inflight.get(key)
+    if entry is not None and entry[0] is asyncio.get_running_loop() and not entry[1].done():
+        return entry[1], False
+    future = asyncio.get_running_loop().create_future()
+    _chunk_inflight[key] = (asyncio.get_running_loop(), future)
+    return future, True
+
+
+def _settle_chunk(key: tuple[str, int, str, str], future: asyncio.Future, result=None) -> None:
+    entry = _chunk_inflight.get(key)
+    if entry is not None and entry[1] is future:
+        _chunk_inflight.pop(key, None)
+    if not future.done():
+        future.set_result(result)
+
+
+def _chunk_done(stored: dict) -> set[str]:
+    return {item.get("chunk") for item in stored.get("timeline") or [] if item.get("chunk")}
+
+
+def _next_chunk(stored: dict) -> str | None:
+    done = _chunk_done(stored)
+    for chunk in stored.get("chunks") or []:
+        if chunk["id"] not in done:
+            return chunk["id"]
+    return None
+
+
+def lesson_ready_for_graph(stored: dict | None) -> bool:
+    return stored is not None and (
+        stored.get("teaching_version") != CHUNKED_VERSION or _next_chunk(stored) is None
+    )
+
+
+def _episode_body(stored: dict, events: list[dict]) -> dict:
+    lesson = Lesson.model_validate(stored)
+    return {
+        "episode": lesson.public(),
+        "lesson_rev": lesson_rev(stored),
+        "session": episode.fold(stored, events),
+        "next_chunk": _next_chunk(stored),
+    }
+
+
+async def warm_chunk(user_id: str, project_id: int, topic_id: str, chunk_id: str) -> None:
+    try:
+        await _generate_chunk(user_id, project_id, topic_id, chunk_id, warm=True)
+    except Exception as exc:
+        logger.warning("Chunk warm failed: %s", type(exc).__name__)
+
+
+async def warm_lesson(user_id: str, project_id: int, topic_id: str) -> None:
+    stored = await db.read_lesson(user_id, project_id, topic_id)
+    if stored is None or stored.get("teaching_version") != CHUNKED_VERSION:
+        return
+    next_chunk = _next_chunk(stored)
+    if next_chunk is not None:
+        await warm_chunk(user_id, project_id, topic_id, next_chunk)
+
+
+async def _generate_chunk(
+    user_id: str, project_id: int, topic_id: str, chunk_id: str, warm: bool = False
+) -> dict:
+    stored = await db.read_lesson(user_id, project_id, topic_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="No lesson for this topic")
+    lesson = Lesson.model_validate(stored)
+    if lesson.teaching_version != CHUNKED_VERSION:
+        raise HTTPException(status_code=422, detail="This lesson is not chunked")
+    plan_ids = [chunk["id"] for chunk in stored["chunks"]]
+    if chunk_id not in plan_ids:
+        raise HTTPException(status_code=409, detail="No such chunk")
+    done = _chunk_done(stored)
+    if chunk_id in done:
+        return stored
+    previous_timeline = stored.get("timeline") or []
+    position = plan_ids.index(chunk_id)
+    if position and plan_ids[position - 1] not in done:
+        raise HTTPException(status_code=409, detail="The previous chunk is not written yet")
+    key = (user_id, project_id, topic_id, chunk_id)
+    future, owner = _claim_chunk(key)
+    if not owner:
+        await _await_inflight(future)
+        stored = await db.read_lesson(user_id, project_id, topic_id)
+        if stored is not None and chunk_id in _chunk_done(stored):
+            return stored
+        raise HTTPException(status_code=502, detail="Could not write this part")
+    try:
+        project, course = await asyncio.gather(
+            db.project(user_id, project_id), db.course(user_id, project_id)
+        )
+        if project is None or course is None:
+            raise HTTPException(status_code=404, detail="No such project")
+        topic = next((item for item in course["topics"] if item["id"] == topic_id), None)
+        if topic is None:
+            raise HTTPException(status_code=404, detail="No such topic")
+        depth = course.get("depth", "standard")
+        prior = prior_knowledge(course, topic_id)
+        lesson_input = lesson_topic(topic)
+        knowledge = knowledge_block(
+            await load_knowledge(user_id, f"{lesson_input['title']} {lesson_input['objective']}")
+        )
+        style_text = await style_block(user_id, topic_id)
+        goal = project["goal"] or project["title"]
+        plan = {
+            name: stored[name]
+            for name in ("objective", "misconception", "concepts", "prior", "chunks")
+            if stored.get(name) is not None
+        }
+        plan["written"] = previous_timeline
+        last = position == len(plan_ids) - 1
+        feedback = ""
+        for attempt in range(2):
+            started = time.monotonic()
+            try:
+                reply = await chunk_turn(
+                    goal, lesson_input, plan, chunk_id, prior, depth, knowledge,
+                    style=style_text, feedback=feedback,
+                )
+                items, teachback, next_ = _chunk_items(reply, chunk_id, last)
+                if last and teachback is None:
+                    raise ValueError("the last chunk needs a teachback")
+                if last and not next_:
+                    raise ValueError("the last chunk needs next questions")
+                validated = usable_lesson(db._with_chunk(stored, chunk_id, items, teachback, next_), depth, True)
+                stored_validated = validated.stored()
+                start = len(previous_timeline)
+                items = stored_validated["timeline"][start : start + len(items)]
+                if last:
+                    teachback = stored_validated["timeline"][-1]
+                    next_ = stored_validated.get("next")
+                else:
+                    teachback, next_ = None, None
+            except Exception as exc:
+                _log_generation(
+                    "chunk", attempt + 1, started, depth=depth, chunk_id=chunk_id,
+                    ok=False, error=type(exc).__name__,
+                )
+                log_unusable("Chunk", exc)
+                feedback = _retry_feedback(exc)
+                continue
+            _log_generation(
+                "chunk", attempt + 1, started, depth=depth, chunk_id=chunk_id, ok=True,
+            )
+            stored = await db.append_chunk(
+                user_id, project_id, topic_id, chunk_id, items, teachback, next_
+            )
+            if stored is None:
+                raise HTTPException(status_code=404, detail="No such project")
+            timeline = stored.get("timeline") or []
+            if timeline[len(previous_timeline) : len(previous_timeline) + len(items)] == items:
+                spawn(tts.warm_narration(items))
+            break
+        else:
+            raise HTTPException(status_code=502, detail="Could not write this part")
+        _settle_chunk(key, future, stored)
+        if _next_chunk(stored) is None:
+            spawn(quiet_graph(user_id, project_id, topic_id))
+        if not warm and position + 1 < len(plan_ids):
+            spawn(warm_chunk(user_id, project_id, topic_id, plan_ids[position + 1]))
+        return stored
+    finally:
+        _settle_chunk(key, future)
+
+
+@app.post("/api/lessons")
 async def draft_lesson(
     req: LessonRequest, background_tasks: BackgroundTasks, user_id: str = Depends(chat_owner)
-) -> Lesson:
+) -> dict:
     lesson, course = await asyncio.gather(
         db.read_lesson(user_id, req.project_id, req.topic_id), db.course(user_id, req.project_id)
     )
+    index = topic_index(course, req.topic_id)
     if lesson is not None:
         background_tasks.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
-        index = topic_index(course, req.topic_id)
-        if index is not None:
+        if not CHUNKED and index is not None:
             schedule_prefetch(background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD)
-        return Lesson.model_validate(lesson)
+        spawn(warm_lesson(user_id, req.project_id, req.topic_id))
+        return Lesson.model_validate(lesson).public()
     if course is None:
         raise HTTPException(status_code=404, detail="No such project")
-    index = topic_index(course, req.topic_id)
     if index is None:
         raise HTTPException(status_code=404, detail="No such topic")
     prior = prior_knowledge(course, req.topic_id)
@@ -3099,6 +4493,7 @@ async def draft_lesson(
     knowledge = knowledge_block(
         await load_knowledge(user_id, f"{req.topic.title} {req.topic.objective}")
     )
+    style_text = await style_block(user_id, req.topic_id)
     key = (user_id, req.project_id, req.topic_id)
     while True:
         future, _, owner = _claim_inflight(key)
@@ -3108,39 +4503,287 @@ async def draft_lesson(
         lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
         if lesson is not None:
             background_tasks.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
-            schedule_prefetch(background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD)
-            return Lesson.model_validate(lesson)
+            if not CHUNKED and index is not None:
+                schedule_prefetch(background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD)
+            spawn(warm_lesson(user_id, req.project_id, req.topic_id))
+            return Lesson.model_validate(lesson).public()
     try:
-        for _ in range(2):
-            try:
-                drafted = usable_lesson(
-                    await lesson_turn(
-                        req.goal,
-                        req.topic.model_dump(exclude_none=True, exclude={"sources"}),
-                        prior,
+        if not CHUNKED:
+            for _ in range(2):
+                try:
+                    drafted = usable_lesson(
+                        await lesson_turn(
+                            req.goal,
+                            req.topic.model_dump(exclude_none=True, exclude={"sources"}),
+                            prior,
+                            depth,
+                            knowledge=knowledge,
+                            style=style_text,
+                            **lesson_kwargs(),
+                        ),
                         depth,
-                        knowledge=knowledge,
-                    ),
-                    depth,
-                )
-            except Exception as exc:
-                log_unusable("Lesson", exc)
-            else:
-                # The project can still be deleted while the model drafts.
-                lesson = await db.write_lesson(
-                    user_id, req.project_id, req.topic_id, drafted.new_draft()
-                )
-                if lesson is None:
-                    raise HTTPException(status_code=404, detail="No such project")
-                _settle_inflight(key, future, lesson)
-                background_tasks.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
-                schedule_prefetch(
-                    background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD
-                )
-                return Lesson.model_validate(lesson)
-        raise HTTPException(status_code=502, detail="Could not draft this lesson")
+                        EPISODES,
+                    )
+                except Exception as exc:
+                    log_unusable("Lesson", exc)
+                else:
+                    draft = drafted.new_draft()
+                    lesson = await db.write_lesson(
+                        user_id, req.project_id, req.topic_id, draft
+                    )
+                    if lesson is None:
+                        raise HTTPException(status_code=404, detail="No such project")
+                    if lesson == draft and lesson.get("timeline"):
+                        spawn(tts.warm_narration(lesson["timeline"]))
+                    _settle_inflight(key, future, lesson)
+                    background_tasks.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
+                    if not CHUNKED and index is not None:
+                        schedule_prefetch(background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD)
+                    return Lesson.model_validate(lesson).public()
+            raise HTTPException(status_code=502, detail="Could not draft this lesson")
+        lesson = await _store_plan(
+            user_id, req.project_id, req.topic_id, req.goal,
+            req.topic.model_dump(exclude_none=True, exclude={"sources"}), prior, depth, knowledge,
+            style_text,
+        )
+        if lesson is None:
+            raise HTTPException(status_code=502, detail="Could not draft this lesson")
+        _settle_inflight(key, future, lesson)
+        background_tasks.add_task(quiet_graph, user_id, req.project_id, req.topic_id)
+        if not CHUNKED and index is not None:
+            schedule_prefetch(background_tasks, user_id, req.project_id, index + 1, PREFETCH_AHEAD)
+        spawn(warm_lesson(user_id, req.project_id, req.topic_id))
+        return Lesson.model_validate(lesson).public()
     finally:
         _settle_inflight(key, future)
+
+
+_reel_video_locks: dict[tuple[str, int, str], asyncio.Lock] = {}
+_reel_video_gates: dict[asyncio.AbstractEventLoop, "_RenderGate"] = {}
+
+
+class _RenderGate:
+    """FIFO render slots with priority: lower priority number goes first."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.active = 0
+        self.seq = 0
+        self.urgent: set = set()
+        # [priority, seq, future, key, granted]
+        self.waiters: list[list] = []
+
+    async def acquire(self, priority: int, key=None) -> None:
+        if key is not None and key in self.urgent:
+            priority = min(priority, 0)
+        while True:
+            if self.active < self.limit and not any(w[0] < priority for w in self.waiters):
+                self.active += 1
+                return
+            future = asyncio.get_running_loop().create_future()
+            self.seq += 1
+            waiter = [priority, self.seq, future, key, False]
+            self.waiters.append(waiter)
+            try:
+                await future
+                return
+            except asyncio.CancelledError:
+                if waiter in self.waiters:
+                    self.waiters.remove(waiter)
+                elif waiter[4]:
+                    self.release()
+                raise
+
+    def escalate(self, key, priority: int) -> None:
+        if key is None:
+            return
+        if priority <= 0:
+            self.urgent.add(key)
+        for waiter in self.waiters:
+            if waiter[3] == key and waiter[0] > priority:
+                waiter[0] = priority
+        self.waiters.sort(key=lambda waiter: (waiter[0], waiter[1]))
+
+    def release(self, key=None) -> None:
+        self.active = max(0, self.active - 1)
+        self.waiters.sort(key=lambda waiter: (waiter[0], waiter[1]))
+        while self.waiters and self.active < self.limit:
+            waiter = self.waiters.pop(0)
+            if not waiter[2].done():
+                waiter[4] = True
+                self.active += 1
+                waiter[2].set_result(None)
+                break
+
+
+def _reel_render_gate() -> _RenderGate:
+    loop = asyncio.get_running_loop()
+    for closed in [key for key in _reel_video_gates if key.is_closed()]:
+        _reel_video_gates.pop(closed, None)
+    limit = max(1, int(os.getenv("REEL_VIDEO_CONCURRENCY", "1")))
+    return _reel_video_gates.setdefault(loop, _RenderGate(limit))
+
+
+async def _acquire_reel_file_lock(user_id: str, project_id: int, topic_id: str):
+    if fcntl is None:
+        return None
+    path = reel_video.lock_path(user_id, project_id, topic_id)
+    while True:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(path, "a+")
+        while True:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                try:
+                    await asyncio.sleep(0.05)
+                except asyncio.CancelledError:
+                    handle.close()
+                    raise
+            except Exception:
+                handle.close()
+                raise
+        try:
+            lock_stat = os.fstat(handle.fileno())
+            path_stat = os.stat(path)
+            if lock_stat.st_ino != path_stat.st_ino:
+                _release_reel_file_lock(handle)
+                continue
+            os.utime(path.parent, None)
+            return handle
+        except FileNotFoundError:
+            _release_reel_file_lock(handle)
+            continue
+        except Exception:
+            _release_reel_file_lock(handle)
+            raise
+
+
+def _release_reel_file_lock(handle) -> None:
+    if handle is None or fcntl is None:
+        return
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
+async def ensure_reel_video(
+    user_id: str, project_id: int, topic_id: str, priority: int = 0
+) -> bool:
+    """Render the topic's reel video if missing or stale. True when it was already cached."""
+    gate_key = (user_id, project_id, topic_id)
+    gate = _reel_render_gate()
+    if priority == 0:
+        gate.escalate(gate_key, 0)
+    try:
+        return await _ensure_reel_video(user_id, project_id, topic_id, priority, gate_key)
+    finally:
+        gate.urgent.discard(gate_key)
+
+
+async def _ensure_reel_video(
+    user_id: str, project_id: int, topic_id: str, priority: int, gate_key
+) -> bool:
+    await asyncio.to_thread(reel_video.prune_old_cache)
+    stored = await db.read_lesson(user_id, project_id, topic_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="No lesson for this topic")
+    if reel_video.is_fresh(user_id, project_id, topic_id, lesson_rev(stored)):
+        return True
+    lock = _reel_video_locks.setdefault((user_id, project_id, topic_id), asyncio.Lock())
+    async with lock:
+        stored = await db.read_lesson(user_id, project_id, topic_id)
+        if stored is None:
+            raise HTTPException(status_code=404, detail="No lesson for this topic")
+        rev = lesson_rev(stored)
+        if reel_video.is_fresh(user_id, project_id, topic_id, rev):
+            return True
+        file_lock = await _acquire_reel_file_lock(user_id, project_id, topic_id)
+        try:
+            stored = await db.read_lesson(user_id, project_id, topic_id)
+            if stored is None:
+                raise HTTPException(status_code=404, detail="No lesson for this topic")
+            rev = lesson_rev(stored)
+            if reel_video.is_fresh(user_id, project_id, topic_id, rev):
+                return True
+            if not stored.get("reel"):
+                raise HTTPException(status_code=422, detail="This lesson is not a reel")
+            lesson = Lesson.model_validate(stored)
+            if not lesson.is_episode or not lesson.reel:
+                raise HTTPException(status_code=422, detail="This lesson is not a reel")
+            project = await db.project(user_id, project_id)
+            if project is None:
+                raise HTTPException(status_code=404, detail="No such project")
+            topic = next((t for t in project.get("topics", []) if t.get("id") == topic_id), None)
+            if topic is None:
+                raise HTTPException(status_code=404, detail="No such topic")
+            topic_input = lesson_topic(topic)
+            goal = project.get("goal") or project["title"]
+            gate = _reel_render_gate()
+            engines = reel_video.generator_engines()
+            if any(engine in engines for engine in ("authored", "explainer", "storyboard")):
+                art = await illustrations.for_video(user_id, project_id, topic_id)
+                if art:
+                    topic_input["illustration"] = art
+            for engine in engines:
+                feedback = ""
+                for _ in range(2):
+                    plan = None
+                    try:
+                        if engine in ("authored", "explainer", "storyboard"):
+                            if engine == "authored":
+                                reel_video.write_progress(user_id, project_id, topic_id, "script", 0.02)
+                                plan = await authored.script_turn(goal, topic_input, lesson.public(), feedback=feedback)
+                            else:
+                                plan = await storyboard.storyboard_turn(goal, topic_input, lesson.public(), feedback=feedback)
+                            video = {**plan, "engine": engine}
+                        else:
+                            reply = await agent.remotion_turn(goal, topic_input, lesson.public(), feedback=feedback)
+                            video = reel_video.validate_remotion_reply(reply)
+                        await reel_video.render_reel_video(
+                            user_id, project_id, topic_id, video, rev,
+                            gate=gate, priority=priority, gate_key=gate_key,
+                        )
+                        return False
+                    except Exception as exc:
+                        logger.warning("Reel %s attempt failed: %s", engine, type(exc).__name__)
+                        if engine == "authored" and plan is not None and "Shorten the narration" not in str(exc):
+                            break
+                        feedback = _retry_feedback(exc)
+                        if plan is not None:
+                            feedback += "\nPrevious storyboard:\n" + json.dumps(plan, ensure_ascii=False)
+            reel_video.clear_job(user_id, project_id, topic_id)
+            raise HTTPException(status_code=502, detail="Could not render this reel video")
+        finally:
+            _release_reel_file_lock(file_lock)
+
+
+class ChunkRequest(BaseModel):
+    lesson_rev: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+
+
+@app.post("/api/projects/{project_id}/lessons/{topic_id}/chunks/{chunk_id}")
+async def get_chunk(
+    project_id: int, topic_id: str, chunk_id: str, req: ChunkRequest,
+    user_id: str = Depends(chat_owner),
+) -> dict:
+    stored = await db.read_lesson(user_id, project_id, topic_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="No lesson for this topic")
+    fresh_rev(stored, req.lesson_rev)
+    stored = await _generate_chunk(user_id, project_id, topic_id, chunk_id)
+    events = await db.read_lesson_events(user_id, project_id, topic_id, lesson_rev(stored))
+    return _episode_body(stored, events)
+
+
+@app.post("/api/projects/{project_id}/lessons/{topic_id}/chunks/{chunk_id}/warm", status_code=202)
+async def warm_chunk_route(
+    project_id: int, topic_id: str, chunk_id: str, user_id: str = Depends(chat_owner)
+) -> dict:
+    spawn(warm_chunk(user_id, project_id, topic_id, chunk_id))
+    return {"ok": True}
 
 
 def sse(event: str, data: dict) -> str:
@@ -3174,16 +4817,51 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
         prior = prior_knowledge(course, req.topic_id)
         depth = course.get("depth", "standard")
     index = topic_index(course, req.topic_id)
-
     async def events():
         nonlocal lesson
         try:
             if lesson is not None:
                 yield sse("done", Lesson.model_validate(lesson).public())
                 return
+            if CHUNKED:
+                project = await db.project(user_id, req.project_id)
+                if project is None:
+                    yield sse("error", {"message": "No such project"})
+                    return
+                knowledge = knowledge_block(
+                    await load_knowledge(user_id, f"{req.topic.title} {req.topic.objective}")
+                )
+                style_text = await style_block(user_id, req.topic_id)
+                key = (user_id, req.project_id, req.topic_id)
+                while True:
+                    future, _, owner = _claim_inflight(key)
+                    if owner:
+                        break
+                    await _await_inflight(future)
+                    lesson = await db.read_lesson(user_id, req.project_id, req.topic_id)
+                    if lesson is not None:
+                        spawn(after_open(user_id, req.project_id, req.topic_id, index))
+                        yield sse("done", Lesson.model_validate(lesson).public())
+                        return
+                stored = None
+                try:
+                    stored = await _store_plan(
+                        user_id, req.project_id, req.topic_id, req.goal,
+                        req.topic.model_dump(exclude_none=True, exclude={"sources"}),
+                        prior, depth, knowledge, style_text,
+                    )
+                finally:
+                    _settle_inflight(key, future, stored)
+                if stored is None:
+                    yield sse("error", {"message": "Could not draft this lesson"})
+                    return
+                spawn(after_open(user_id, req.project_id, req.topic_id, index))
+                yield sse("done", Lesson.model_validate(stored).public())
+                return
             knowledge = knowledge_block(
                 await load_knowledge(user_id, f"{req.topic.title} {req.topic.objective}")
             )
+            style_text = await style_block(user_id, req.topic_id)
             key = (user_id, req.project_id, req.topic_id)
             followed = False
             while True:
@@ -3224,6 +4902,8 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
                             prior,
                             depth,
                             knowledge=knowledge,
+                            style=style_text,
+                            **lesson_kwargs(),
                         ):
                             kind = piece.get("kind")
                             if kind == "usage":
@@ -3252,17 +4932,20 @@ async def stream_lesson(req: LessonRequest, user_id: str = Depends(chat_owner)) 
                                         ttft_ms, stream_tokens(delta_count, chars), now - first_at
                                     ),
                                 )
-                        drafted = usable_lesson(json.loads("".join(pieces)), depth)
+                        drafted = usable_lesson(json.loads("".join(pieces)), depth, EPISODES)
                     except Exception as exc:
                         log_unusable("Lesson", exc)
                         continue
                     # The project can still be deleted while the model drafts.
+                    draft = drafted.new_draft()
                     stored = await db.write_lesson(
-                        user_id, req.project_id, req.topic_id, drafted.new_draft()
+                        user_id, req.project_id, req.topic_id, draft
                     )
                     if stored is None:
                         yield sse("error", {"message": "No such project"})
                         return
+                    if stored == draft and stored.get("timeline"):
+                        spawn(tts.warm_narration(stored["timeline"]))
                     _settle_inflight(key, future, stored)
                     spawn(after_open(user_id, req.project_id, req.topic_id, index))
                     if first_at is not None and last_at is not None:
@@ -3314,9 +4997,11 @@ async def ask_lesson(req: AskRequest, user_id: str = Depends(chat_owner)) -> Str
         try:
             parsed = Lesson.model_validate(stored)
             objective, misconception = lesson_scope(parsed, req.section)
-            digest = lesson_digest(parsed)
+            digest = lesson_digest(parsed, req.cursor_index)
         except ValidationError:
             pass
+    note_style(user_id, req.question, req.topic_id)
+    style_text = await style_block(user_id, req.topic_id)
     spawn(
         log_ask(user_id, req.project_id, req.topic_id, req.section, req.card, req.prose, req.question)
     )
@@ -3333,6 +5018,7 @@ async def ask_lesson(req: AskRequest, user_id: str = Depends(chat_owner)) -> Str
                 explain=req.explain,
                 lesson=digest,
                 history=[turn.model_dump() for turn in req.history],
+                style=style_text,
             ):
                 yield sse("delta", {"text": piece})
             yield sse("done", {})
@@ -3371,20 +5057,41 @@ def knowledge_block(entries: list[dict]) -> str:
     )
 
 
+async def style_block(user_id: str, topic_id: str = "") -> str:
+    try:
+        return style.render(await db.read_style(user_id), topic_id, time.time())
+    except Exception as exc:
+        logger.warning("Style load failed: %s", type(exc).__name__)
+        return ""
+
+
+async def _save_style(user_id: str, events: list[dict], topic_id: str) -> None:
+    try:
+        await db.apply_style_events(user_id, events, topic_id)
+    except Exception as exc:
+        logger.warning("Style update failed: %s", type(exc).__name__)
+
+
+def note_style(user_id: str, text: str, topic_id: str = "") -> None:
+    events = style.classify(text)
+    if events:
+        spawn(_save_style(user_id, events, topic_id))
+
+
 async def load_knowledge(user_id: str, query: str) -> list[dict]:
     async def search():
         return await db.search_knowledge(user_id, query, limit=8) if query else []
 
     recent, matches = await asyncio.gather(
-        db.knowledge_entries(user_id, limit=50), search()
+        db.knowledge_entries(user_id, limit=8), search()
     )
-    entries = list(recent)
+    entries = list(matches)
     seen = {entry["id"] for entry in entries}
-    for entry in matches:
+    for entry in recent:
         if entry["id"] not in seen:
             entries.append(entry)
             seen.add(entry["id"])
-    return entries[:60]
+    return entries[:16]
 
 
 def chat_context(entries: list[dict], projects: list[dict], nodes: list[dict]) -> str:
@@ -3610,45 +5317,6 @@ async def after_chat_turn(
             logger.warning("Graph node save failed: %s", type(exc).__name__)
 
 
-async def after_tutor_lesson(user_id: str, project_id: int, topic_id: str) -> None:
-    try:
-        turns, project = await asyncio.gather(
-            db.read_tutor_turns(user_id, project_id, topic_id),
-            db.project(user_id, project_id),
-        )
-        if project is None or not turns:
-            return
-        topic = next((t for t in project.get("topics") or [] if t.get("id") == topic_id), None)
-        project_title = project.get("title") or str(project_id)
-        topic_title = (topic or {}).get("title") or topic_id
-        label = f"{project_title} / {topic_title}"
-        transcript = "\n".join(f"{turn['role']}: {turn['content']}" for turn in turns[-60:])
-        result = await extract_preferences(
-            project.get("goal") or project.get("title", ""), topic_title, transcript
-        )
-        preferences = result.get("preferences") if isinstance(result, dict) else None
-        saved = 0
-        for raw in preferences if isinstance(preferences, list) else []:
-            if saved >= 3:
-                break
-            if not isinstance(raw, str):
-                continue
-            text = collapse(raw)
-            if not text or len(text) > 500:
-                continue
-            saved += 1
-            await db.save_knowledge(
-                user_id,
-                "fact",
-                text,
-                source_type="lesson",
-                source_id=f"{project_id}:{topic_id}",
-                source_label=label,
-            )
-    except Exception as exc:
-        logger.warning("Preference extraction failed: %s", type(exc).__name__)
-
-
 @app.get("/api/chats")
 async def get_chats(response: Response, user_id: str = Depends(chat_owner)) -> ChatThreadList:
     response.headers["Cache-Control"] = "no-store"
@@ -3698,6 +5366,7 @@ async def chat_message(
     chat = await db.chat_thread(user_id, chat_id)
     if chat is None:
         raise HTTPException(status_code=404, detail="No such chat")
+    note_style(user_id, prompt)
     attachments = [a.model_dump() for a in req.attachments]
 
     # The turn is saved only once its context loaded, so a failed read leaves no orphan prompt.
@@ -3711,6 +5380,9 @@ async def chat_message(
         raise HTTPException(status_code=404, detail="No such chat")
     turn_id, messages = started
     system_prompt = GENERAL_CHAT_PROMPT + chat_context(entries, projects, nodes)
+    chat_style = await style_block(user_id)
+    if chat_style:
+        system_prompt += "\n\n" + chat_style
     tools = chat_tools(user_id, chat_id, chat["title"], nodes, projects)
     agent_messages = with_attachments(messages, prompt, req.attachments)
 
@@ -3755,6 +5427,12 @@ async def delete_knowledge(entry_id: int, user_id: str = Depends(chat_owner)) ->
 async def get_mastery_nodes(response: Response, user_id: str = Depends(chat_owner)) -> MasteryNodeList:
     response.headers["Cache-Control"] = "no-store"
     return MasteryNodeList.model_validate({"nodes": await db.graph_nodes(user_id)})
+
+
+@app.get("/api/knowledge/graph")
+async def get_knowledge_graph(response: Response, user_id: str = Depends(chat_owner)) -> KnowledgeGraphOut:
+    response.headers["Cache-Control"] = "no-store"
+    return KnowledgeGraphOut.model_validate(await db.knowledge_graph(user_id))
 
 
 @app.delete("/api/mastery/nodes/{node_id}", status_code=204)

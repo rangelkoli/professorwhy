@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import io
@@ -15,6 +16,7 @@ import urllib.parse
 import urllib.request
 import wave
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -39,6 +41,7 @@ _lock = threading.RLock()
 _kokoro = None
 _inflight: dict[Path, threading.Event] = {}
 _inflight_lock = threading.Lock()
+_narration_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lesson-voice")
 _cooldown_until: dict[str, float] = {}
 TTS_COOLDOWN_SECONDS = 60.0
 RATE_LIMIT_RETRIES = 2
@@ -385,6 +388,27 @@ def _fix_wav_sizes(data: bytes) -> bytes:
 _kokoro_slots = threading.BoundedSemaphore(3)
 
 
+def _trim_cache(cache: Path, keep: Path) -> None:
+    try:
+        limit = int(os.getenv("TTS_CACHE_MAX_FILES", "500"))
+    except ValueError:
+        limit = 500
+    if limit <= 0:
+        return
+    try:
+        files = sorted(
+            (item for item in cache.glob("*.wav") if item != keep),
+            key=lambda item: item.stat().st_mtime,
+        )
+    except OSError:
+        return
+    for item in files[: max(0, len(files) - limit + 1)]:
+        try:
+            item.unlink()
+        except OSError:
+            pass
+
+
 def _synthesize_cached(cache_key: str, render) -> bytes:
     cache = _cache_dir()
     path = cache / f"{cache_key}.wav"
@@ -409,6 +433,7 @@ def _synthesize_cached(cache_key: str, render) -> bytes:
                 with os.fdopen(fd, "wb") as f:
                     f.write(data)
                 os.replace(tmp, path)
+                _trim_cache(cache, path)
             except BaseException:
                 Path(tmp).unlink(missing_ok=True)
                 raise
@@ -473,6 +498,24 @@ def _retry_after(exc: urllib.error.HTTPError) -> float | None:
     if not math.isfinite(wait):
         return None
     return min(max(0.0, wait), 3600.0)
+
+
+async def warm_narration(items: list[dict]) -> None:
+    """Fill the playback cache without occupying the request thread pool."""
+    lines = dict.fromkeys(
+        beat["say"].strip()
+        for item in items if item.get("kind") == "segment"
+        for beat in (item.get("scene") or {}).get("beats") or []
+        if beat.get("say") and not beat.get("audio")
+    )
+    loop = asyncio.get_running_loop()
+    for line in lines:
+        if not 0 < len(line) <= 500:
+            continue
+        try:
+            await loop.run_in_executor(_narration_pool, synthesize, line)
+        except Exception as exc:
+            logger.warning("Lesson narration unavailable: %s", type(exc).__name__)
 
 
 def synthesize(text: str) -> bytes:

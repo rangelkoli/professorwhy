@@ -17,6 +17,36 @@ def test_start_card_is_learning_and_due_in_four_hours():
     assert review.is_due(card, NOW + timedelta(hours=4))
 
 
+TZ = timezone(timedelta(hours=-5))
+
+
+@pytest.mark.parametrize(
+    "now,expected",
+    [
+        (datetime(2026, 12, 16, 20, tzinfo=TZ), datetime(2026, 12, 17, 7, tzinfo=TZ)),
+        (datetime(2026, 12, 16, 22, tzinfo=TZ), datetime(2026, 12, 17, 7, tzinfo=TZ)),
+        (datetime(2026, 12, 16, 21, 59, tzinfo=TZ), datetime(2026, 12, 17, 7, tzinfo=TZ)),
+        (datetime(2026, 12, 16, 3, tzinfo=TZ), datetime(2026, 12, 16, 7, tzinfo=TZ)),
+        (datetime(2026, 12, 16, 2, tzinfo=TZ), datetime(2026, 12, 16, 7, tzinfo=TZ)),
+        (datetime(2026, 12, 16, 17, tzinfo=TZ), datetime(2026, 12, 16, 21, tzinfo=TZ)),
+    ],
+)
+def test_start_card_shifts_first_review_out_of_quiet_hours(now, expected):
+    card = review.start_card(now)
+    assert review.due_at(card) == expected
+
+
+def test_start_card_quiet_hours_preserve_tzinfo():
+    tz = timezone(timedelta(hours=-5))
+    card = review.start_card(datetime(2026, 12, 16, 18, tzinfo=tz))
+    assert review.due_at(card) == datetime(2026, 12, 17, 7, tzinfo=tz)
+
+
+def test_start_card_skips_quiet_hours_without_a_local_timezone():
+    now = datetime(2026, 12, 16, 20, tzinfo=timezone.utc)
+    assert review.due_at(review.start_card(now)) == now + timedelta(hours=4)
+
+
 def test_first_good_review_graduates_to_review():
     card = review.review(review.start_card(NOW), Rating.Good, NOW + timedelta(hours=4))
     assert Card.from_dict(card).state == State.Review
@@ -73,3 +103,17 @@ def test_reviewable_needs_done_and_a_lesson():
     assert not review.reviewable("done", False)
     assert not review.reviewable("current", True)
     assert not review.reviewable(None, True)
+
+
+def test_review_normalizes_non_utc_datetime():
+    from datetime import timedelta, timezone
+
+    local_now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone(timedelta(hours=-7)))
+    card = review.start_card(local_now)
+    updated = review.review(card, Rating.Again, local_now)
+    assert review.due_at(updated) > local_now
+    assert isinstance(review.strength(updated, local_now), int)
+    review_card = review.review(review.review(card, Rating.Good, local_now), Rating.Good, local_now + timedelta(days=2))
+    assert review.state(review_card, local_now + timedelta(days=3)) in {"solid", "fading"}
+    naive_now = (local_now + timedelta(days=3)).astimezone(timezone.utc).replace(tzinfo=None)
+    assert review.state(review_card, naive_now) in {"solid", "fading"}

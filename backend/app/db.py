@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import time
 import weakref
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -10,7 +11,7 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
-from app import review
+from app import review, style
 
 
 class DatabaseNotConfigured(Exception):
@@ -71,6 +72,9 @@ async def connection_pool(url: str) -> AsyncConnectionPool:
             min_size=4,
             max_size=8,
             timeout=10,
+            # Neon drops idle sockets; test each one on checkout and retire idle ones early.
+            check=AsyncConnectionPool.check_connection,
+            max_idle=120,
             open=False,
             kwargs={"autocommit": True, "connect_timeout": 10},
         )
@@ -317,6 +321,11 @@ async def migrate():
             """)
         schema.append("""
             ALTER TABLE projects
+            ADD COLUMN IF NOT EXISTS illustrations jsonb,
+            ADD COLUMN IF NOT EXISTS illustration_lease timestamptz
+            """)
+        schema.append("""
+            ALTER TABLE projects
             ADD COLUMN IF NOT EXISTS diagnostic jsonb NOT NULL DEFAULT '{}'::jsonb
             """)
         schema.append("""
@@ -346,6 +355,10 @@ async def migrate():
         schema.append("""
             ALTER TABLE projects
             ADD COLUMN IF NOT EXISTS reviews jsonb NOT NULL DEFAULT '{}'::jsonb
+            """)
+        schema.append("""
+            ALTER TABLE projects
+            ADD COLUMN IF NOT EXISTS schedule jsonb NOT NULL DEFAULT '{}'::jsonb
             """)
         schema.append("""
             CREATE INDEX IF NOT EXISTS projects_user_id_id_idx
@@ -543,6 +556,59 @@ async def migrate():
                 PRIMARY KEY (user_id, project_id, topic_id)
             )
             """)
+        schema.append("""
+            CREATE TABLE IF NOT EXISTS live_lesson_sessions (
+                user_id text NOT NULL,
+                project_id bigint NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                topic_id text NOT NULL,
+                lesson_rev text NOT NULL,
+                messages jsonb NOT NULL DEFAULT '[]'::jsonb,
+                board jsonb,
+                board_summary text NOT NULL DEFAULT '',
+                version integer NOT NULL DEFAULT 0,
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (user_id, project_id, topic_id, lesson_rev)
+            )
+            """)
+        schema.append("""
+            CREATE TABLE IF NOT EXISTS lesson_events (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id text NOT NULL,
+                project_id bigint NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                topic_id text NOT NULL,
+                lesson_rev text NOT NULL,
+                client_id uuid NOT NULL,
+                type text NOT NULL,
+                payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                UNIQUE (user_id, client_id)
+            )
+            """)
+        schema.append("""
+            CREATE INDEX IF NOT EXISTS lesson_events_user_project_topic_idx
+            ON lesson_events (user_id, project_id, topic_id, lesson_rev, id)
+            """)
+        schema.append("""
+            CREATE TABLE IF NOT EXISTS lesson_reteaches (
+                user_id text NOT NULL,
+                project_id bigint NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                topic_id text NOT NULL,
+                lesson_rev text NOT NULL,
+                concept_id text NOT NULL,
+                rung smallint NOT NULL,
+                wrong_choice smallint NOT NULL DEFAULT -1,
+                body jsonb NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (user_id, project_id, topic_id, lesson_rev, concept_id, rung, wrong_choice)
+            )
+            """)
+        schema.append("""
+            CREATE TABLE IF NOT EXISTS teaching_style (
+                user_id text PRIMARY KEY,
+                profile jsonb NOT NULL DEFAULT '{}'::jsonb,
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )
+            """)
         for table in ("check_attempts", "teach_back_attempts"):
             schema.append(f"""
                 ALTER TABLE {table}
@@ -589,7 +655,7 @@ def review_due(roadmap: list[dict], reviews: dict | None, taught: list[str]) -> 
 
 # The lesson keys only: project lists must not load the lessons JSON.
 PROJECT_COLUMNS = """
-    id, title, goal, roadmap, logo, depth, reviews, ARRAY(SELECT jsonb_object_keys(lessons))
+    id, title, goal, roadmap, logo, depth, reviews, ARRAY(SELECT jsonb_object_keys(lessons)), schedule
 """
 
 
@@ -602,6 +668,7 @@ def project_row(row) -> dict:
         "logo": row[4],
         "depth": row[5],
         "review_due": review_due(row[3], row[6], row[7]),
+        "schedule": row[8] or None,
     }
 
 
@@ -626,8 +693,8 @@ async def add_project(
     async with database() as conn:
         inserted = await conn.execute(
             """
-            INSERT INTO projects (user_id, title, goal, roadmap, diagnostic, depth)
-            VALUES (%s, %s, %s, %s, %s, %s) RETURNING id
+            INSERT INTO projects (user_id, title, goal, roadmap, diagnostic, depth, illustrations)
+            VALUES (%s, %s, %s, %s, %s, %s, '{"status":"pending","topics":{},"cover":null}') RETURNING id
             """,
             (user_id, title, goal, Jsonb(roadmap), Jsonb(diagnostic), depth),
         )
@@ -643,6 +710,15 @@ async def project(user_id: str, project_id: int) -> dict | None:
         )
         row = await rows.fetchone()
         return row and project_row(row)
+
+
+async def set_schedule(user_id: str, project_id: int, schedule: dict | None) -> bool:
+    async with database() as conn:
+        rows = await conn.execute(
+            "UPDATE projects SET schedule = %s WHERE user_id = %s AND id = %s RETURNING id",
+            (Jsonb(schedule or {}), user_id, project_id),
+        )
+        return await rows.fetchone() is not None
 
 
 async def delete_project(user_id: str, project_id: int) -> bool:
@@ -677,10 +753,13 @@ async def topic_ids(user_id: str, project_id: int) -> list[str] | None:
         return row and [topic.get("id") for topic in row[0]]
 
 
-async def complete_topic(user_id: str, project_id: int, topic_id: str) -> dict | None:
+async def complete_topic(
+    user_id: str, project_id: int, topic_id: str, soft_pass: bool = False
+) -> dict | None:
     """The project after marking the topic done, or None when the project or topic is missing.
 
     A topic that becomes done with no memory card gets one, due for its first revision.
+    With soft_pass, that new card is rated a miss instead, so the topic returns to reviews soon.
     """
     async with database() as conn, conn.transaction():
         rows = await conn.execute(
@@ -696,7 +775,11 @@ async def complete_topic(user_id: str, project_id: int, topic_id: str) -> dict |
             return None
         reviews = dict(row[1] or {})
         if target.get("status") != "done" and topic_id not in reviews:
-            reviews[topic_id] = review.start_card()
+            now = datetime.now().astimezone()
+            card = review.start_card(now)
+            if soft_pass:
+                card = review.review(card, review.rating_for(correct=False, confidence="guessing"), now)
+            reviews[topic_id] = card
         target["status"] = "done"
         if not any(topic.get("status") == "current" for topic in roadmap):
             upcoming = next((topic for topic in roadmap if topic.get("status") != "done"), None)
@@ -965,6 +1048,71 @@ async def mutate_canvas(user_id: str, project_id: int, topic_id: str, mutate) ->
             return {**new_doc, "version": new_version}
 
 
+async def read_live_lesson(user_id: str, project_id: int, topic_id: str, lesson_rev: str) -> dict | None:
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            SELECT messages, board, board_summary, version FROM live_lesson_sessions
+            WHERE user_id = %s AND project_id = %s AND topic_id = %s AND lesson_rev = %s
+            """,
+            (user_id, project_id, topic_id, lesson_rev),
+        )
+        row = await rows.fetchone()
+        if row is None:
+            return None
+        messages, board, board_summary, version = row
+        return {"messages": messages, "board": board, "board_summary": board_summary, "version": version}
+
+
+async def save_live_board(
+    user_id: str, project_id: int, topic_id: str, lesson_rev: str,
+    board: dict, summary: str, version: int,
+) -> int | None:
+    async with database() as conn:
+        if version == 0:
+            rows = await conn.execute(
+                """
+                INSERT INTO live_lesson_sessions (user_id, project_id, topic_id, lesson_rev, board, board_summary, version)
+                SELECT %s, p.id, %s, %s, %s::jsonb, %s, 1
+                FROM projects p WHERE p.user_id = %s AND p.id = %s
+                ON CONFLICT (user_id, project_id, topic_id, lesson_rev)
+                DO UPDATE SET board = EXCLUDED.board, board_summary = EXCLUDED.board_summary,
+                    version = 1, updated_at = now()
+                WHERE live_lesson_sessions.version = 0
+                RETURNING version
+                """,
+                (user_id, topic_id, lesson_rev, json.dumps(board), summary, user_id, project_id),
+            )
+        else:
+            rows = await conn.execute(
+                """
+                UPDATE live_lesson_sessions
+                SET board = %s::jsonb, board_summary = %s, version = version + 1, updated_at = now()
+                WHERE user_id = %s AND project_id = %s AND topic_id = %s AND lesson_rev = %s AND version = %s
+                RETURNING version
+                """,
+                (json.dumps(board), summary, user_id, project_id, topic_id, lesson_rev, version),
+            )
+        row = await rows.fetchone()
+        return row[0] if row is not None else None
+
+
+async def append_live_messages(
+    user_id: str, project_id: int, topic_id: str, lesson_rev: str, messages: list[dict]
+) -> None:
+    async with database() as conn:
+        await conn.execute(
+            """
+            INSERT INTO live_lesson_sessions (user_id, project_id, topic_id, lesson_rev, messages)
+            SELECT %s, p.id, %s, %s, %s::jsonb
+            FROM projects p WHERE p.user_id = %s AND p.id = %s
+            ON CONFLICT (user_id, project_id, topic_id, lesson_rev)
+            DO UPDATE SET messages = live_lesson_sessions.messages || EXCLUDED.messages, updated_at = now()
+            """,
+            (user_id, topic_id, lesson_rev, json.dumps(messages), user_id, project_id),
+        )
+
+
 async def remove_tutor_turn(user_id: str, project_id: int, topic_id: str, content: str) -> None:
     """Drop the newest user turn matching `content`, used when a reply failed before landing."""
     async with database() as conn:
@@ -1078,6 +1226,145 @@ async def write_lesson(
         return row and row[0]
 
 
+def _with_chunk(
+    stored: dict,
+    chunk_id: str,
+    items: list[dict],
+    teachback: dict | None = None,
+    next_: list[str] | None = None,
+) -> dict:
+    """The lesson with one chunk appended, or `stored` unchanged when the chunk is already there."""
+    timeline = list(stored.get("timeline") or [])
+    if any(item.get("chunk") == chunk_id for item in timeline):
+        return stored
+    timeline.extend(items)
+    if teachback is not None:
+        timeline.append(teachback)
+    updated = {**stored, "timeline": timeline}
+    if next_ is not None:
+        updated["next"] = next_
+    return updated
+
+
+async def append_chunk(
+    user_id: str,
+    project_id: int,
+    topic_id: str,
+    chunk_id: str,
+    items: list[dict],
+    teachback: dict | None = None,
+    next_: list[str] | None = None,
+) -> dict | None:
+    """Append one chunk to the stored lesson under the row lock. None when the project or lesson is missing."""
+    async with database() as conn, conn.transaction():
+        rows = await conn.execute(
+            "SELECT lessons -> %s::text FROM projects WHERE user_id = %s AND id = %s FOR UPDATE",
+            (topic_id, user_id, project_id),
+        )
+        row = await rows.fetchone()
+        if row is None or row[0] is None:
+            return None
+        stored = row[0]
+        updated = _with_chunk(stored, chunk_id, items, teachback, next_)
+        if updated is stored:
+            return stored
+        rows = await conn.execute(
+            """
+            UPDATE projects SET lessons = jsonb_set(lessons, ARRAY[%s::text], %s)
+            WHERE user_id = %s AND id = %s
+            RETURNING lessons -> %s::text
+            """,
+            (topic_id, Jsonb(updated), user_id, project_id, topic_id),
+        )
+        row = await rows.fetchone()
+        return row and row[0]
+
+
+async def read_lesson_events(user_id: str, project_id: int, topic_id: str, lesson_rev: str) -> list[dict]:
+    async with database() as conn:
+        return await _lesson_events(conn, user_id, project_id, topic_id, lesson_rev)
+
+
+async def _lesson_events(conn: AsyncConnection, user_id: str, project_id: int, topic_id: str, lesson_rev: str) -> list[dict]:
+    rows = await conn.execute(
+        """
+        SELECT type, payload FROM lesson_events
+        WHERE user_id = %s AND project_id = %s AND topic_id = %s AND lesson_rev = %s
+        ORDER BY id
+        """,
+        (user_id, project_id, topic_id, lesson_rev),
+    )
+    return [{"type": row[0], "payload": row[1]} for row in await rows.fetchall()]
+
+
+async def append_lesson_event(
+    user_id: str, project_id: int, topic_id: str, lesson_rev: str, client_id: str, make
+) -> tuple[list[dict], bool]:
+    """The topic's events after appending make(events), and whether it was appended.
+
+    make runs under a per-topic lock with the events so far and returns {type, payload}, or raises to
+    write nothing. A client_id already stored appends nothing, so a retried request is replay-safe.
+    """
+    async with database() as conn, conn.transaction():
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))", (f"lesson:{user_id}:{project_id}:{topic_id}",)
+        )
+        events = await _lesson_events(conn, user_id, project_id, topic_id, lesson_rev)
+        seen = await conn.execute(
+            "SELECT 1 FROM lesson_events WHERE user_id = %s AND client_id = %s", (user_id, client_id)
+        )
+        if await seen.fetchone() is not None:
+            return events, False
+        event = make(events)
+        await conn.execute(
+            """
+            INSERT INTO lesson_events (user_id, project_id, topic_id, lesson_rev, client_id, type, payload)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """,
+            (user_id, project_id, topic_id, lesson_rev, client_id, event["type"], Jsonb(event["payload"])),
+        )
+        return [*events, event], True
+
+
+async def read_reteach(
+    user_id: str, project_id: int, topic_id: str, lesson_rev: str, concept_id: str, rung: int,
+    wrong_choice: int | None = None,
+) -> dict | None:
+    """The cached detour for this key, or the latest one for (concept, rung) when wrong_choice is None."""
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            SELECT body FROM lesson_reteaches
+            WHERE user_id = %s AND project_id = %s AND topic_id = %s AND lesson_rev = %s
+              AND concept_id = %s AND rung = %s AND (%s::smallint IS NULL OR wrong_choice = %s::smallint)
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (user_id, project_id, topic_id, lesson_rev, concept_id, rung, wrong_choice, wrong_choice),
+        )
+        row = await rows.fetchone()
+        return row and row[0]
+
+
+async def write_reteach(
+    user_id: str, project_id: int, topic_id: str, lesson_rev: str, concept_id: str, rung: int,
+    wrong_choice: int, body: dict,
+) -> dict:
+    """The detour now cached for this key: an earlier one wins a race."""
+    async with database() as conn:
+        rows = await conn.execute(
+            """
+            INSERT INTO lesson_reteaches
+                (user_id, project_id, topic_id, lesson_rev, concept_id, rung, wrong_choice, body)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (user_id, project_id, topic_id, lesson_rev, concept_id, rung, wrong_choice)
+            DO UPDATE SET body = lesson_reteaches.body
+            RETURNING body
+            """,
+            (user_id, project_id, topic_id, lesson_rev, concept_id, rung, wrong_choice, Jsonb(body)),
+        )
+        return (await rows.fetchone())[0]
+
+
 async def cache_preparation(
     user_id: str, project_id: int, topic_id: str, section: int, original: dict, prepared: dict
 ) -> None:
@@ -1184,6 +1471,32 @@ async def write_project_note(
         )
         row = await rows.fetchone()
         return row and row[0]
+
+
+async def merge_project_note(
+    user_id: str, project_id: int, merge
+) -> list[dict] | None:
+    async with database() as conn, conn.transaction():
+        rows = await conn.execute(
+            "SELECT note, notes, roadmap FROM projects WHERE user_id = %s AND id = %s FOR UPDATE",
+            (user_id, project_id),
+        )
+        row = await rows.fetchone()
+        if row is None:
+            return None
+        latest = {"blocks": row[0] or [], "legacy": row[1] or {}, "topics": row[2] or []}
+        merged = merge(latest)
+        rows = await conn.execute(
+            """
+            UPDATE projects
+            SET note = %(blocks)s
+            WHERE user_id = %(user)s AND id = %(project)s
+            RETURNING note
+            """,
+            {"blocks": Jsonb(merged), "user": user_id, "project": project_id},
+        )
+        saved = await rows.fetchone()
+        return saved and saved[0]
 
 
 async def write_note(
@@ -1572,6 +1885,186 @@ async def graph_nodes(user_id: str) -> list[dict]:
         return [_node(row) for row in await rows.fetchall()]
 
 
+KNOWLEDGE_GRAPH_LIMIT = 400
+
+
+def _mastery_id(raw: str) -> str:
+    return f"mastery:{raw.split(':', 1)[1] if ':' in raw else raw}"
+
+
+def _project_topic(source_id: str) -> tuple[str, str] | None:
+    if ":" not in source_id:
+        return None
+    project_id, topic_id = source_id.split(":", 1)
+    return (project_id, topic_id) if project_id and topic_id else None
+
+
+def build_knowledge_graph(
+    mastery_nodes: list[dict],
+    projects: list[dict],
+    entries: list[dict],
+    limit: int = KNOWLEDGE_GRAPH_LIMIT,
+) -> dict:
+    nodes: dict[str, dict] = {}
+    edges: list[dict] = []
+    seen_edges: set[tuple[str, str, str]] = set()
+    mastery_by_source: dict[str, list[str]] = {}
+
+    def add_edge(src: str, dst: str, relation: str) -> None:
+        key = (src, dst, relation)
+        if src == dst or key in seen_edges or src not in nodes or dst not in nodes:
+            return
+        seen_edges.add(key)
+        edges.append({"from": src, "to": dst, "relation": relation})
+
+    mastery_ids: dict[str, str] = {}
+    for node in mastery_nodes:
+        raw = str(node.get("id") or "")
+        nid = _mastery_id(raw)
+        mastery_ids[raw] = nid
+        mastery_ids[nid] = nid
+        source_type = node.get("source_type") or ""
+        source_id = node.get("source_id") or ""
+        topic = _project_topic(source_id)
+        if source_type == "project" and topic:
+            href = f"/dashboard/projects/{topic[0]}?topic={topic[1]}"
+            mastery_by_source.setdefault(source_id, []).append(nid)
+        elif source_type == "chat":
+            href = "/dashboard/chat"
+        else:
+            href = None
+        label = node.get("title") or ""
+        nodes[nid] = {
+            "id": nid,
+            "label": label,
+            "statement": node.get("summary") or label,
+            "kind": node.get("kind") or "",
+            "source_type": source_type,
+            "source_id": source_id,
+            "source_label": node.get("source_label") or "",
+            "group": node.get("source_label") or "Chat",
+            "href": href,
+        }
+
+    for node in mastery_nodes:
+        raw = str(node.get("id") or "")
+        nid = _mastery_id(raw)
+        for ref in node.get("requires") or []:
+            target = mastery_ids.get(ref)
+            if target is None and isinstance(ref, str) and ref.startswith("mastery:"):
+                target = ref if ref in nodes else None
+            if target:
+                add_edge(target, nid, "requires")
+
+    for project in projects:
+        project_id = str(project.get("id") or "")
+        project_title = project.get("title") or ""
+        roadmap = project.get("roadmap") or []
+        topics = {
+            str(topic.get("id")): topic.get("title") or ""
+            for topic in roadmap
+            if isinstance(topic, dict) and topic.get("id") is not None
+        }
+        graphs = project.get("graphs") or {}
+        if not isinstance(graphs, dict):
+            continue
+        for topic_id, graph in graphs.items():
+            topic_id = str(topic_id)
+            if not isinstance(graph, dict):
+                continue
+            topic_title = topics.get(topic_id) or topic_id
+            source_id = f"{project_id}:{topic_id}"
+            source_label = f"{project_title} · {topic_title}" if project_title else topic_title
+            href = f"/dashboard/projects/{project_id}?topic={topic_id}"
+            idea_ids: dict[str, str] = {}
+            for idea in graph.get("ideas") or []:
+                if not isinstance(idea, dict) or idea.get("id") is None:
+                    continue
+                iid = f"idea:{project_id}:{topic_id}:{idea['id']}"
+                idea_ids[str(idea["id"])] = iid
+                label = idea.get("label") or ""
+                nodes[iid] = {
+                    "id": iid,
+                    "label": label,
+                    "statement": idea.get("summary") or label,
+                    "kind": idea.get("kind") or "",
+                    "source_type": "project",
+                    "source_id": source_id,
+                    "source_label": source_label,
+                    "group": project_title or "Projects",
+                    "href": href,
+                }
+                for target in mastery_by_source.get(source_id, []):
+                    add_edge(iid, target, "part of")
+            for link in graph.get("links") or []:
+                if not isinstance(link, dict):
+                    continue
+                src = idea_ids.get(str(link.get("from")))
+                dst = idea_ids.get(str(link.get("to")))
+                if src and dst:
+                    add_edge(src, dst, link.get("relation") or "links to")
+
+    for entry in entries:
+        eid = f"entry:{entry.get('id')}"
+        text = _collapse(entry.get("text"))
+        label = text if len(text) <= 100 else text[:99].rstrip() + "…"
+        source_type = entry.get("source_type") or ""
+        source_id = entry.get("source_id") or ""
+        kind = entry.get("kind") or ""
+        if source_type == "note" or kind == "note":
+            href = "/dashboard/notes"
+        elif source_type == "chat":
+            href = "/dashboard/chat"
+        else:
+            href = None
+        nodes[eid] = {
+            "id": eid,
+            "label": label,
+            "statement": entry.get("summary") or text,
+            "kind": kind,
+            "source_type": source_type,
+            "source_id": source_id,
+            "source_label": entry.get("source_label") or "",
+            "group": entry.get("source_label") or "Knowledge",
+            "href": href,
+        }
+        if ":" in source_id:
+            for target in mastery_by_source.get(source_id, []):
+                add_edge(eid, target, "part of")
+
+    if len(nodes) > limit:
+        kept = set(list(nodes)[:limit])
+        nodes = {key: value for key, value in nodes.items() if key in kept}
+        edges = [edge for edge in edges if edge["from"] in kept and edge["to"] in kept]
+    return {"nodes": list(nodes.values()), "edges": edges}
+
+
+async def knowledge_graph(user_id: str, limit: int = KNOWLEDGE_GRAPH_LIMIT) -> dict:
+    async with database() as conn:
+        mastery_rows = await conn.execute(
+            f"SELECT {NODE_COLUMNS} FROM mastery_nodes WHERE user_id = %s ORDER BY id",
+            (user_id,),
+        )
+        mastery_nodes = [_node(row) for row in await mastery_rows.fetchall()]
+        project_rows = await conn.execute(
+            "SELECT id, title, roadmap, graphs FROM projects WHERE user_id = %s ORDER BY id",
+            (user_id,),
+        )
+        projects = [
+            {"id": row[0], "title": row[1], "roadmap": row[2] or [], "graphs": row[3] or {}}
+            for row in await project_rows.fetchall()
+        ]
+        entry_rows = await conn.execute(
+            f"""
+            SELECT {ENTRY_COLUMNS} FROM knowledge_entries
+            WHERE user_id = %s ORDER BY created_at DESC, id DESC LIMIT %s
+            """,
+            (user_id, 200),
+        )
+        entries = [_entry(row) for row in await entry_rows.fetchall()]
+    return build_knowledge_graph(mastery_nodes, projects, entries, limit=limit)
+
+
 async def add_graph_node(
     user_id: str,
     title: str,
@@ -1773,6 +2266,40 @@ async def on_topic_completed(user_id: str, project_id: int, topic_id: str) -> No
         source_id=f"{project_id}:{topic_id}",
         source_label=project_title,
     )
+
+
+async def read_style(user_id: str) -> dict:
+    async with database() as conn:
+        rows = await conn.execute(
+            "SELECT profile FROM teaching_style WHERE user_id = %s", (user_id,)
+        )
+        row = await rows.fetchone()
+    return row[0] if row and isinstance(row[0], dict) else {}
+
+
+async def apply_style_events(
+    user_id: str, events: list[dict], topic_id: str = "", now: float | None = None
+) -> dict:
+    async with database() as conn, conn.transaction():
+        await conn.execute(
+            "INSERT INTO teaching_style (user_id) VALUES (%s) ON CONFLICT (user_id) DO NOTHING",
+            (user_id,),
+        )
+        rows = await conn.execute(
+            "SELECT profile FROM teaching_style WHERE user_id = %s FOR UPDATE", (user_id,)
+        )
+        row = await rows.fetchone()
+        profile = style.apply_events(
+            (row[0] if row and isinstance(row[0], dict) else {}) or {},
+            events,
+            now if now is not None else time.time(),
+            topic_id,
+        )
+        await conn.execute(
+            "UPDATE teaching_style SET profile = %s, updated_at = now() WHERE user_id = %s",
+            (Jsonb(profile), user_id),
+        )
+    return profile
 
 
 if __name__ == "__main__":
