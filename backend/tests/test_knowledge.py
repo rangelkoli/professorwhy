@@ -28,8 +28,6 @@ def knowledge_users(monkeypatch):
 
     async def cleanup():
         async with db.database() as conn:
-            await conn.execute("DELETE FROM chat_threads WHERE user_id = ANY(%s)", (users,))
-            await conn.execute("DELETE FROM general_chat_turns WHERE user_id = ANY(%s)", (users,))
             await conn.execute("DELETE FROM knowledge_entries WHERE user_id = ANY(%s)", (users,))
             await conn.execute("DELETE FROM mastery_nodes WHERE user_id = ANY(%s)", (users,))
             await conn.execute("DELETE FROM projects WHERE user_id = ANY(%s)", (users,))
@@ -37,32 +35,10 @@ def knowledge_users(monkeypatch):
     asyncio.run(cleanup())
 
 
-def test_threads_knowledge_graph_and_hooks(knowledge_users):
+def test_knowledge_graph_and_hooks(knowledge_users):
     user_id, other_user = knowledge_users
 
     async def run():
-        chat = await db.create_chat(user_id)
-        assert chat["title"] == "New chat"
-        started = await db.start_chat_turn(
-            user_id, chat["id"], "first", [{"name": "a.md", "content": "text"}]
-        )
-        turn_id, messages = started
-        assert messages == [
-            {"role": "user", "content": "first", "attachments": [{"name": "a.md", "content": "text"}]}
-        ]
-        await db.finish_chat_turn(user_id, chat["id"], turn_id, "answer")
-        started = await db.start_chat_turn(user_id, chat["id"], "second", [])
-        assert started[1][-2] == {"role": "assistant", "content": "answer", "attachments": []}
-        assert await db.start_chat_turn(other_user, chat["id"], "x", []) is None
-        thread = await db.chat_thread(user_id, chat["id"])
-        assert [m["role"] for m in thread["messages"]] == ["user", "assistant", "user"]
-        assert thread["messages"][0]["attachments"] == [{"name": "a.md", "content": ""}]
-        assert await db.chat_thread(other_user, chat["id"]) is None
-        assert (await db.rename_chat(user_id, chat["id"], "Titled", only_if_default=True))["title"] == "Titled"
-        assert await db.rename_chat(user_id, chat["id"], "Again", only_if_default=True) is None
-        assert [c["id"] for c in await db.list_chats(user_id)] == [chat["id"]]
-        assert await db.list_chats(other_user) == []
-
         entry = await db.save_knowledge(
             user_id, "fact", "  DNS   caches answers ", "short",
             source_type="chat", source_id="1", source_label="chat",
@@ -113,8 +89,5 @@ def test_threads_knowledge_graph_and_hooks(knowledge_users):
         entries = await db.knowledge_entries(user_id)
         assert {"Learn Bayes", "Probability", "Posterior"} <= {e["text"] for e in entries}
         assert any(e["kind"] == "concept" and e["summary"] == "needs work" for e in entries)
-
-        assert await db.delete_chat(user_id, chat["id"])
-        assert await db.list_chats(user_id) == []
 
     asyncio.run(run())

@@ -44,7 +44,7 @@ db.database = counted
 main.quiet_graph = noop
 main.prefetch = noop
 main.prefetch_topic = noop
-for name in ("lesson_turn", "lesson_turn_stream", "graph_turn", "ask_turn_stream", "general_chat_stream"):
+for name in ("lesson_turn", "lesson_turn_stream", "graph_turn", "ask_turn_stream"):
     setattr(main, name, refuse)
 main.app.dependency_overrides[require_auth] = lambda: {"sub": USER}
 
@@ -74,8 +74,6 @@ async def main_():
             "GET review-queue": lambda: client.get(f"/api/projects/{p}/review-queue?limit=3"),
             "GET notes": lambda: client.get(f"/api/projects/{p}/notes"),
             "GET note": lambda: client.get(f"/api/projects/{p}/note"),
-            "GET /api/chat": lambda: client.get("/api/chat"),
-            "GET /api/chats": lambda: client.get("/api/chats"),
             "GET /api/mastery/nodes": lambda: client.get("/api/mastery/nodes"),
         }
         report = {}

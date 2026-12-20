@@ -70,7 +70,7 @@ def test_build_knowledge_graph_maps_sources_and_edges():
     assert nodes["mastery:1"]["label"] == "Prerequisites"
     assert nodes["mastery:1"]["statement"] == "Prerequisites"
     assert nodes["mastery:1"]["group"] == "Chat"
-    assert nodes["mastery:1"]["href"] == "/dashboard/chat"
+    assert nodes["mastery:1"]["href"] is None
 
     assert nodes["mastery:7"]["statement"] == "Where it breaks"
     assert nodes["mastery:7"]["group"] == "Course"
@@ -90,7 +90,7 @@ def test_build_knowledge_graph_maps_sources_and_edges():
     assert len(note["label"]) == 100 and note["label"].endswith("…")
     assert note["statement"] == "x" * 150
     assert note["href"] == "/dashboard/notes"
-    assert nodes["entry:10"]["href"] == "/dashboard/chat"
+    assert nodes["entry:10"]["href"] is None
     assert nodes["entry:10"]["statement"] == "Sum"
     assert nodes["entry:10"]["group"] == "Chat"
 

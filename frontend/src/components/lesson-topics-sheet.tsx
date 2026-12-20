@@ -8,7 +8,6 @@ import {
   LayoutDashboard,
   ListChecks,
   LogOut,
-  MessageSquare,
   Network,
   Plus,
   RotateCcw,
@@ -366,10 +365,6 @@ export function LessonTopicsSheet({
           <Link href="/dashboard/knowledge" className="lesson-navi">
             <Network aria-hidden="true" className="size-4" />
             All You Need to Know
-          </Link>
-          <Link href="/dashboard/chat" className="lesson-navi">
-            <MessageSquare aria-hidden="true" className="size-4" />
-            Chat
           </Link>
         </nav>
 

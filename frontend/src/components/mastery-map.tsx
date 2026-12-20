@@ -42,13 +42,13 @@ export function MasteryMap({ nodes = [] }: { nodes?: MasteryNode[] }) {
     return (
       <div className="rounded-2xl border border-dashed border-border bg-card/50 px-6 py-10 text-center">
         <p className="text-sm text-muted-foreground">
-          Finish a topic or add one from Chat and it appears here as part of your mastery map.
+          Finish a topic and it appears here as part of your mastery map.
         </p>
         <Link
-          href="/dashboard/chat"
+          href="/dashboard/new"
           className="mt-3 inline-flex text-sm font-medium text-brand underline-offset-4 hover:underline"
         >
-          Open Chat
+          Start a project
         </Link>
       </div>
     );
