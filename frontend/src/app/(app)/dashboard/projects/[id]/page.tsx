@@ -195,7 +195,15 @@ function RoadmapNode({ entry, isCurrent }: { entry: PlannedEntry; isCurrent: boo
   );
 }
 
-async function ProjectDashboard({ project, concepts }: { project: Project; concepts: string | null }) {
+async function ProjectDashboard({
+  project,
+  concepts,
+  revisionLoad,
+}: {
+  project: Project;
+  concepts: string | null;
+  revisionLoad: Promise<RevisionSummary | null>;
+}) {
   const total = project.topics.length;
   const remaining = project.topics.filter((topic) => topic.status !== "done");
   const done = total - remaining.length;
@@ -205,7 +213,7 @@ async function ProjectDashboard({ project, concepts }: { project: Project; conce
   const today = isoDay(new Date());
   const schedule = parseSchedule(project.schedule);
   const plan = schedulePlan(project.topics, schedule, today);
-  const revision = await loadRevisionSafe(project.id);
+  const revision = await revisionLoad;
   const nextEntry = plan.entries.find((entry) => entry.status !== "done");
   const entries = plan.entries;
   // A connector reads as "travelled" when it joins a finished topic to the next finished or current one.
@@ -567,6 +575,8 @@ export default async function ProjectPage({
   const [{ id }, { topic, concepts }] = await Promise.all([params, searchParams]);
   await io();
   const active = typeof topic === "string" ? topic : null;
+  // The revision summary needs only the route id, so it loads alongside the project list.
+  const revisionLoad = active ? null : loadRevisionSafe(id);
 
   const projects = await loadProjects();
   const project = projects.find((item) => item.id === id);
@@ -642,5 +652,5 @@ export default async function ProjectPage({
   const concept = typeof concepts === "string" ? concepts : null;
   if (concept && !project.topics.some((item) => item.id === concept)) notFound();
 
-  return <ProjectDashboard project={project} concepts={concept} />;
+  return <ProjectDashboard project={project} concepts={concept} revisionLoad={revisionLoad ?? loadRevisionSafe(id)} />;
 }

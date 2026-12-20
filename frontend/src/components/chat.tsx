@@ -37,11 +37,18 @@ function errorMessage(error: unknown) {
 }
 
 export const loadMarkdown = () => import("@/components/chat-markdown");
-/** Starts the chat renderers downloading. The returned wait rejects if they fail, and gives up after 3s. */
-export function preloadChatChunks(): () => Promise<unknown> {
-  const chunks = Promise.all([loadMarkdown(), import("@/components/board"), import("@/components/scene")]);
-  chunks.catch(() => {});
-  return () => Promise.race([chunks, new Promise((resolve) => setTimeout(resolve, 3000))]);
+/**
+ * Starts the chat renderers downloading. The returned wait covers the board and scene renderers only when
+ * some message has a code fence, the only place an artifact can appear. It rejects if they fail, and gives up after 3s.
+ */
+export function preloadChatChunks(): (messages: { content: string }[]) => Promise<unknown> {
+  const markdown = loadMarkdown();
+  const artifacts = Promise.all([markdown, import("@/components/board"), import("@/components/scene")]);
+  artifacts.catch(() => {});
+  return (messages) => {
+    const needed = messages.some((m) => m.content.includes("```")) ? artifacts : markdown;
+    return Promise.race([needed, new Promise((resolve) => setTimeout(resolve, 3000))]);
+  };
 }
 const ChatMarkdown = dynamic(loadMarkdown);
 
@@ -132,7 +139,7 @@ export function Chat({
         if (!res.ok) throw new Error(`Could not load saved chat (${res.status})`);
         const data: ChatHistory = await res.json();
         // Rendering before the markdown chunk lands would draw empty bubbles and miss the scroll to the end.
-        await chunksReady();
+        await chunksReady(data.messages);
         if (!controller.signal.aborted) setMessages(data.messages);
       } catch (err) {
         if (!controller.signal.aborted) setHistoryError(errorMessage(err));

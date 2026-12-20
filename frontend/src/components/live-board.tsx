@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowRight, Circle, Square, Type } from "lucide-react";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   Controls,
   ReactFlow,
@@ -16,6 +16,7 @@ import { applyNodeChanges } from "@xyflow/system";
 import "@xyflow/react/style.css";
 
 import { Mark, toneColor } from "@/components/board";
+import { LiveBoardIntro } from "@/components/live-board-intro";
 import type { Shown } from "@/lib/board";
 import {
   BOARD_H,
@@ -31,7 +32,6 @@ import { easeOutCubic } from "@/lib/board";
 import type { BoardAction, IconName } from "@/lib/scene";
 import { ICONS } from "@/components/board";
 
-export const LiveBoardIntro = createContext<ReactNode>(null);
 
 const TONES: CanvasTone[] = ["muted", 1, 2, 3, 4, 5];
 const PAD = 24;

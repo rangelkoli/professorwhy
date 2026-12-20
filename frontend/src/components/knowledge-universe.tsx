@@ -23,6 +23,7 @@ import Link from "next/link";
 import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -416,6 +417,8 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [isDark, setIsDark] = useState(false);
   const [query, setQuery] = useState("");
+  // Filtering rebuilds the blurred nebula bitmap, so it trails the keystrokes instead of blocking them.
+  const filterQuery = useDeferredValue(query);
   const [activeGroup, setActiveGroup] = useState<string | null>(null);
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -531,18 +534,18 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
   const resolvedColors = useMemo(() => readCanvasColors(isDark), [isDark]);
 
   const isFiltering =
-    query.trim().length > 0 || activeGroup !== null || kindFilter !== "all";
+    filterQuery.trim().length > 0 || activeGroup !== null || kindFilter !== "all";
 
   const visible = useMemo(() => {
     const set = new Set<string>();
     for (const node of graph.nodes) {
       if (activeGroup !== null && (node.group || "Knowledge") !== activeGroup) continue;
       if (kindFilter !== "all" && normalizeNodeKind(node.kind) !== kindFilter) continue;
-      if (!matchesQuery(node, query)) continue;
+      if (!matchesQuery(node, filterQuery)) continue;
       set.add(node.id);
     }
     return set;
-  }, [activeGroup, graph.nodes, kindFilter, query]);
+  }, [activeGroup, filterQuery, graph.nodes, kindFilter]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -814,8 +817,8 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
   // Cache key for the expensive blurred nebula bitmap so pan/zoom never recomputes it.
   const nebulaCacheKey = useMemo(
     () =>
-      `${isDark ? "d" : "l"}|${regionStyle}|${graph.nodes.length}|${graph.edges.length}|${visible.size}|${query.trim().toLowerCase()}|${activeGroup ?? ""}|${kindFilter}`,
-    [activeGroup, graph.edges.length, graph.nodes.length, isDark, kindFilter, query, regionStyle, visible.size],
+      `${isDark ? "d" : "l"}|${regionStyle}|${graph.nodes.length}|${graph.edges.length}|${visible.size}|${filterQuery.trim().toLowerCase()}|${activeGroup ?? ""}|${kindFilter}`,
+    [activeGroup, filterQuery, graph.edges.length, graph.nodes.length, isDark, kindFilter, regionStyle, visible.size],
   );
 
   // Core Canvas 2D draw pass.
@@ -1360,7 +1363,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
       if (drag.moved) {
         const next = { k: drag.k, x: drag.x + dx, y: drag.y + dy };
         cameraRef.current = next;
-        setView(next);
+        drawRef.current();
       }
       return;
     }
@@ -1377,7 +1380,10 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
     if (!drag || drag.id !== event.pointerId) return;
     dragRef.current = null;
     if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
-    if (drag.moved) return;
+    if (drag.moved) {
+      setView(cameraRef.current);
+      return;
+    }
     const rect = canvas.getBoundingClientRect();
     const hit = hitTest(event.clientX - rect.left, event.clientY - rect.top, cameraRef.current);
     setSelectedId(hit);

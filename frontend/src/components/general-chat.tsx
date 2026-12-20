@@ -55,7 +55,7 @@ export function GeneralChat({ chatId }: { chatId?: number }) {
         const token = await getToken();
         if (!token) throw new Error("Sign in to chat");
         const chat = await getChat(token, id, controller.signal);
-        await chunksReady();
+        await chunksReady(chat.messages);
         if (!controller.signal.aborted) {
           setMessages(chat.messages);
           setTitle(chat.title);

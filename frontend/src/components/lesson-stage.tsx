@@ -2,14 +2,13 @@
 
 import { useAuth } from "@clerk/nextjs";
 import { ArrowLeft } from "lucide-react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { EpisodePlayer } from "@/components/lesson-player";
-import { LiveBoardIntro } from "@/components/live-board";
+import { LiveBoardIntro } from "@/components/live-board-intro";
 import { ProjectIllustration } from "@/components/project-illustration";
-import { ReviewSession } from "@/components/review-session";
-import { TutorBoard } from "@/components/tutor-board";
 import type { SheetProject } from "@/components/lesson-topics-sheet";
 import type { EpisodeResponse } from "@/lib/episode";
 import {
@@ -19,6 +18,9 @@ import {
   type LessonTopic,
   type ReviewTopic,
 } from "@/lib/lessons";
+
+const ReviewSession = dynamic(() => import("@/components/review-session").then((m) => m.ReviewSession));
+const TutorBoard = dynamic(() => import("@/components/tutor-board").then((m) => m.TutorBoard));
 
 /** Which lesson surface to show: loading, the episode player, or the live tutor. */
 type View =

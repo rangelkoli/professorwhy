@@ -11,6 +11,7 @@ import {
   Pause,
   Play,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
   Fragment,
@@ -30,7 +31,7 @@ import {
 import { cn } from "cn";
 
 import { BoardPlayer } from "@/components/board";
-import { TeachBackFeedback } from "@/components/lesson";
+import { TeachBackFeedback } from "@/components/teach-back-feedback";
 import { LessonHeader } from "@/components/lesson-header";
 import { LessonSettings } from "@/components/lesson-settings";
 import {
@@ -40,7 +41,6 @@ import {
 } from "@/components/lesson-topics-sheet";
 import { LessonVoiceLine } from "@/components/lesson-voice-line";
 import LessonMarkdown from "@/components/lesson-markdown";
-import { LiveLessonBoard } from "@/components/live-board/live-lesson-board";
 import { ProjectIllustration } from "@/components/project-illustration";
 import { ProjectNotes } from "@/components/project-notes";
 import { ProjectNotesDrawer } from "@/components/project-notes-drawer";
@@ -92,6 +92,11 @@ import {
 } from "@/lib/player";
 import { listen, listenAvailable, unlockSpeech, type ListenHandle } from "@/lib/speech";
 import { warmBeats } from "@/lib/tts";
+
+const LiveLessonBoard = dynamic(
+  () => import("@/components/live-board/live-lesson-board").then((m) => m.LiveLessonBoard),
+  { ssr: false },
+);
 
 const LIVE = process.env.NEXT_PUBLIC_LIVE_LESSON !== "0";
 const LETTERS = "ABCD";
