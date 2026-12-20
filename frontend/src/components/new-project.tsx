@@ -36,7 +36,7 @@ const RING = "outline-none focus-visible:ring-3 focus-visible:ring-ring";
 const CHIP = `rounded-full border border-border px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground ${RING}`;
 const TEXT_BUTTON = `rounded-full text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline ${RING}`;
 const ICON_BUTTON = `flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted-foreground ${RING}`;
-const PRIMARY = `rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-[background-color,transform] hover:opacity-90 active:scale-95 disabled:bg-muted disabled:text-muted-foreground/60 disabled:active:scale-100 ${RING}`;
+const PRIMARY = `inline-flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-[opacity,transform] hover:opacity-90 active:scale-95 disabled:bg-muted disabled:text-muted-foreground/60 disabled:hover:opacity-100 disabled:active:scale-100 ${RING}`;
 const NUMBER =
   "flex size-6 shrink-0 items-center justify-center rounded-full border border-border text-xs tabular-nums text-muted-foreground";
 const FIELD = `mt-2 w-full rounded-2xl border border-border bg-card px-3 py-2 text-sm transition-colors placeholder:text-muted-foreground/70 focus-visible:border-foreground/25 ${RING}`;
@@ -220,7 +220,7 @@ export function NewProject() {
       <div className="my-auto w-full max-w-xl">
         <p
           id="new-project-eyebrow"
-          className="text-xs font-medium tracking-wide text-muted-foreground uppercase"
+          className="text-sm text-muted-foreground"
         >
           {eyebrow}
         </p>
@@ -230,7 +230,7 @@ export function NewProject() {
           id="new-project-heading"
           aria-describedby="new-project-eyebrow"
           tabIndex={-1}
-          className={`mt-3 scroll-mt-14 text-balance wrap-break-word font-semibold tracking-tight outline-none ${
+          className={`mt-1.5 scroll-mt-14 text-balance wrap-break-word font-semibold tracking-tight outline-none ${
             view === "reveal" || view === "quiz" || view === "clarify"
               ? "text-xl md:text-2xl"
               : "text-3xl md:text-4xl"
@@ -284,7 +284,7 @@ export function NewProject() {
                   type="submit"
                   aria-label="Continue"
                   disabled={!goal.trim()}
-                  className={`flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground transition-[background-color,transform] hover:opacity-90 active:scale-95 disabled:bg-muted disabled:text-muted-foreground/60 disabled:active:scale-100 ${RING}`}
+                  className={`flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground transition-[opacity,transform] hover:opacity-90 active:scale-95 disabled:bg-muted disabled:text-muted-foreground/60 disabled:hover:opacity-100 disabled:active:scale-100 ${RING}`}
                 >
                   <ArrowUp className="size-4" />
                 </button>
@@ -1001,8 +1001,12 @@ function Review({
           disabled={startBlocked}
           aria-describedby={blocked ? "start-hint" : undefined}
           onClick={() => void save()}
+          aria-busy={saving}
           className={PRIMARY}
         >
+          {saving && (
+            <LoaderCircle aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
+          )}
           Start this project
         </button>
       </div>

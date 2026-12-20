@@ -70,14 +70,15 @@ export function ReviewClient({
 
   // ReviewSession brings its own max-width and padding, so only the other states are wrapped here.
   const notice = "mx-auto w-full max-w-2xl px-4 py-10";
+  const inSession = started && Array.isArray(topics) && topics.length > 0;
 
   return (
     <div data-project-canvas className="flex min-h-0 w-full flex-1 flex-col">
       {!(started && topics === "not-found") && (
-        <div className="mx-auto flex w-full max-w-2xl flex-wrap items-center gap-4 px-4 pt-6">
+        <div className={`mx-auto flex w-full flex-wrap items-center gap-4 px-4 pt-6 ${inSession ? "max-w-3xl" : "max-w-2xl"}`}>
           <Link
             href={home}
-            className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
+            className="inline-flex items-center gap-1.5 rounded-sm text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
           >
             <ArrowLeft className="size-4" aria-hidden />
             Back to project
@@ -86,7 +87,7 @@ export function ReviewClient({
             <button
               type="button"
               onClick={backToRevision}
-              className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
+              className="inline-flex items-center gap-1.5 rounded-sm text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
             >
               <ArrowLeft className="size-4" aria-hidden />
               Back to revision
@@ -116,7 +117,10 @@ export function ReviewClient({
           <p className="mt-2 text-sm text-muted-foreground">
             This project may have been deleted. Pick another from your dashboard.
           </p>
-          <Link href="/dashboard" className="mt-3 inline-flex text-sm font-medium text-brand underline">
+          <Link
+            href="/dashboard"
+            className="mt-3 inline-flex rounded-sm text-sm font-medium text-brand underline underline-offset-2 focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
+          >
             Back to dashboard
           </Link>
         </div>
@@ -126,6 +130,8 @@ export function ReviewClient({
             Couldn&apos;t load your review.
           </p>
           <Button
+            variant="outline"
+            size="sm"
             className="mt-3"
             onClick={() => {
               setTopics("loading");

@@ -19,6 +19,32 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useId, useRef, useSyncExternalStore } from "react";
 
+import type { Project, Topic } from "@/lib/projects";
+import { DueCount } from "@/components/due-label";
+import { preloadNoteEditor } from "@/components/project-notes";
+import { ProjectIllustration } from "@/components/project-illustration";
+import { ProjectLogo } from "@/components/project-logo";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuAction,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
+  SidebarResizeHandle,
+  useSidebar,
+} from "@/components/ui/sidebar";
+
 const noopSubscribe = () => () => {};
 const groupListeners = new Set<() => void>();
 
@@ -45,32 +71,6 @@ function writeGroups(next: Record<string, boolean>) {
   }
   for (const listener of groupListeners) listener();
 }
-
-import type { Project, Topic } from "@/lib/projects";
-import { DueCount } from "@/components/due-label";
-import { preloadNoteEditor } from "@/components/project-notes";
-import { ProjectIllustration } from "@/components/project-illustration";
-import { ProjectLogo } from "@/components/project-logo";
-import { ThemeToggle } from "@/components/theme-toggle";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import {
-  Sidebar,
-  SidebarContent,
-  SidebarFooter,
-  SidebarGroup,
-  SidebarGroupContent,
-  SidebarGroupLabel,
-  SidebarHeader,
-  SidebarMenu,
-  SidebarMenuAction,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  SidebarMenuSub,
-  SidebarMenuSubButton,
-  SidebarMenuSubItem,
-  SidebarResizeHandle,
-  useSidebar,
-} from "@/components/ui/sidebar";
 
 function TopicMark({ status }: { status: Topic["status"] }) {
   if (status === "done") {
@@ -375,7 +375,7 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                                   <span className="min-w-0 flex-1 truncate">
                                     {topic.title}
                                   </span>
-                                  <span className="shrink-0 font-mono text-[11px] text-sidebar-foreground/65">
+                                  <span className="shrink-0 text-[11px] tabular-nums text-sidebar-foreground/65">
                                     {String(index + 1).padStart(2, "0")}
                                   </span>
                                 </Link>

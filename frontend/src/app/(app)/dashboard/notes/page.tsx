@@ -37,7 +37,7 @@ export default async function NotesPage({
       <h1 id="notes-heading" className="text-2xl font-semibold tracking-tight">
         Notes
       </h1>
-      <p className="mt-0.5 mb-6 text-sm text-muted-foreground">
+      <p className="mt-1 mb-6 text-sm text-muted-foreground">
         One continuous note per project, with a heading for every lesson.
       </p>
 

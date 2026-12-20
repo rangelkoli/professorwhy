@@ -141,7 +141,7 @@ export function ProjectCalendar({
               ? "bg-brand-solid font-semibold text-white"
               : "bg-foreground font-semibold text-background"
             : hasPlan
-              ? "bg-brand/12 font-medium text-foreground hover:bg-brand/20"
+              ? "font-medium text-foreground hover:bg-muted"
               : iso < activeToday
                 ? "text-muted-foreground/50 hover:bg-muted"
                 : "text-foreground/80 hover:bg-muted";
@@ -162,8 +162,10 @@ export function ProjectCalendar({
               {day}
               {(hasPlan || hasReview) && (
                 <span aria-hidden="true" className="absolute bottom-1 flex gap-0.5">
-                  {hasPlan && <span className="size-1 rounded-full bg-brand" />}
-                  {hasReview && <span className="size-1 rounded-full bg-emerald-500" />}
+                  {hasPlan && (
+                    <span className={`size-1 rounded-full ${isSelected ? (isToday ? "bg-white" : "bg-background") : "bg-brand"}`} />
+                  )}
+                  {hasReview && <span className="size-1 rounded-full bg-emerald-600" />}
                 </span>
               )}
             </button>
@@ -177,7 +179,7 @@ export function ProjectCalendar({
           Lesson planned
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="size-1.5 rounded-full bg-emerald-500" />
+          <span className="size-1.5 rounded-full bg-emerald-600" />
           Review due
         </span>
       </div>

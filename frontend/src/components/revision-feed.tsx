@@ -187,7 +187,7 @@ export function RevisionFeed({
               className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted"
             >
               <div
-                className="h-full rounded-full bg-emerald-500"
+                className="h-full rounded-full bg-emerald-600"
                 style={{ width: `${progress}%` }}
               />
             </div>
@@ -197,7 +197,7 @@ export function RevisionFeed({
             <p className="text-sm text-muted-foreground">
               Couldn&apos;t load revision progress
             </p>
-            <Button onClick={onStart}>Start revision</Button>
+            <Button onClick={onStart} className="bg-brand-solid text-white hover:bg-brand-solid-hover">Start revision</Button>
           </div>
         )}
       </header>
@@ -217,7 +217,7 @@ export function RevisionFeed({
           <Section
             title="Due now"
             topics={due}
-            action={<Button onClick={onStart}>Start revision</Button>}
+            action={<Button onClick={onStart} className="bg-brand-solid text-white hover:bg-brand-solid-hover">Start revision</Button>}
             meta={(topic) => dueLabel(topic.due, now)}
           />
           {practiceCards.length > 0 && (

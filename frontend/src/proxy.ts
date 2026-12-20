@@ -1,7 +1,10 @@
-import { clerkMiddleware } from "@clerk/nextjs/server";
+import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
 
+const isPrivate = createRouteMatcher(["/dashboard(.*)", "/qa(.*)"]);
+
 export default clerkMiddleware(async (auth, request) => {
+  if (isPrivate(request)) await auth.protect();
   if (request.nextUrl.pathname === "/" && (await auth()).userId) {
     return NextResponse.redirect(new URL("/dashboard", request.url));
   }

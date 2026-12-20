@@ -8,45 +8,6 @@ import { ProjectLogo } from "@/components/project-logo";
 import type { Project, Topic } from "@/lib/projects";
 import { dueCount, nextDue } from "@/lib/review";
 
-function ProgressRing({ percent }: { percent: number }) {
-  const radius = 6.5;
-  const circumference = 2 * Math.PI * radius;
-  const clamped = Math.max(0, Math.min(100, percent));
-  const offset = circumference - (clamped / 100) * circumference;
-
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      aria-hidden="true"
-      className="size-4 shrink-0 -rotate-90"
-    >
-      <circle
-        cx="8"
-        cy="8"
-        r={radius}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        className="text-muted"
-      />
-      {clamped > 0 && (
-        <circle
-          cx="8"
-          cy="8"
-          r={radius}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeDasharray={circumference}
-          strokeDashoffset={offset}
-          className="text-brand"
-        />
-      )}
-    </svg>
-  );
-}
-
 function projectRank(project: Project) {
   const done = project.topics.filter((topic) => topic.status === "done").length;
   const remaining = project.topics.length - done;
@@ -73,35 +34,12 @@ export function Overview({ projects }: { projects: Project[] }) {
 
   return (
     <section aria-labelledby="overview-heading">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <p className="text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
-            Home
-          </p>
-          <h1
-            id="overview-heading"
-            className="mt-0.5 text-2xl font-semibold tracking-tight"
-          >
-            Overview
-          </h1>
-          <p className="mt-0.5 text-sm text-muted-foreground">
-            Everything you&apos;re learning, in one place.
-          </p>
-        </div>
-
-        <div className="inline-flex items-center gap-2 self-start rounded-full border border-border bg-card px-3 py-1.5 text-xs whitespace-nowrap text-muted-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-          <ProgressRing percent={percent} />
-          <span className="font-medium text-foreground tabular-nums">
-            {percent}% complete
-          </span>
-          <span aria-hidden="true" className="text-border">
-            ·
-          </span>
-          <span className="tabular-nums">
-            {doneTopics} of {totalTopics} {totalTopics === 1 ? "topic" : "topics"}
-          </span>
-        </div>
-      </div>
+      <h1 id="overview-heading" className="text-2xl font-semibold tracking-tight">
+        Overview
+      </h1>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Everything you&apos;re learning, in one place.
+      </p>
 
       <div className="mt-6 grid grid-cols-1 divide-y divide-border/70 rounded-2xl border border-border bg-muted/35 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
         <div className="px-5 py-3.5">
@@ -145,7 +83,7 @@ export function Overview({ projects }: { projects: Project[] }) {
         {projects.length > 0 && (
           <Link
             href="/dashboard/new"
-            className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground rounded-sm focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
           >
             <Plus className="size-3.5" />
             New project
@@ -160,7 +98,7 @@ export function Overview({ projects }: { projects: Project[] }) {
           </p>
           <Link
             href="/dashboard/new"
-            className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-brand-solid px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-solid-hover"
+            className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-brand-solid px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-solid-hover focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
           >
             <Plus className="size-3.5" />
             Start your first project
@@ -219,7 +157,7 @@ export function Overview({ projects }: { projects: Project[] }) {
                       <h3 className="min-w-0 flex-1">
                         <Link
                           href={`/dashboard/projects/${project.id}`}
-                          className="group flex min-w-0 items-center gap-2"
+                          className="group flex min-w-0 items-center gap-2 rounded-sm focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
                         >
                           {isActive && (
                             <span
@@ -286,7 +224,7 @@ export function Overview({ projects }: { projects: Project[] }) {
                   <DeleteProject projectId={project.id} title={project.title} />
                   <Link
                     href={actionHref}
-                    className="group inline-flex items-center gap-1 text-xs font-medium text-brand transition-colors hover:text-brand-hover"
+                    className="group inline-flex items-center gap-1 text-xs font-medium text-brand transition-colors hover:text-brand-hover rounded-sm focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
                   >
                     {actionLabel}
                     <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" />

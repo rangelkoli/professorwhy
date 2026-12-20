@@ -224,7 +224,7 @@ async function ProjectDashboard({
   return (
     <div className="@container mx-auto w-full min-w-0 max-w-6xl flex-1">
       <WarmLessonView />
-      <header className="flex flex-col gap-4 pb-7 sm:flex-row sm:items-end sm:justify-between">
+      <header className="flex flex-col gap-4 pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
           <h1 className="flex items-center gap-3 text-2xl font-semibold tracking-tight text-balance">
             <ProjectIllustration
@@ -244,13 +244,16 @@ async function ProjectDashboard({
             />
             {project.title}
           </h1>
+          {project.goal && project.goal !== project.title && (
+            <p className="mt-1.5 line-clamp-1 text-sm text-muted-foreground">{project.goal}</p>
+          )}
           {total > 0 && (
             <div className="mt-3 flex items-center gap-3">
               <div aria-hidden="true" className="flex w-40 gap-1 sm:w-56">
                 {entries.map((entry) => (
                   <span
                     key={entry.topicId}
-                    className={`h-1.5 flex-1 rounded-full ${
+                    className={`h-1.5 flex-1 rounded-full transition-colors ${
                       entry.status === "done"
                         ? "bg-emerald-600"
                         : entry.topicId === nextEntry?.topicId
@@ -269,8 +272,7 @@ async function ProjectDashboard({
         <Tabs projectId={project.id} concepts={concepts} current={current?.id} />
       </header>
 
-      <div className="grid items-start gap-6 @5xl:grid-cols-[minmax(0,1fr)_304px]">
-
+      <div className="grid items-start gap-6 @5xl:grid-cols-[minmax(0,1fr)_320px]">
         {active ? (
           <Card className="min-w-0 rounded-2xl">
             <CardContent className="min-w-0">
@@ -317,58 +319,60 @@ async function ProjectDashboard({
             {remaining.length > 0 && current && nextEntry ? (
               <section
                 aria-labelledby="focus-label"
-                className="rounded-2xl bg-card p-5 ring-1 ring-brand/25 sm:p-6"
+                className="rounded-2xl bg-card p-5 ring-1 ring-brand/30 sm:p-6"
               >
-                <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums">
-                  <span id="focus-label" className="font-semibold text-brand">
-                    Up next
-                  </span>
-                  <span aria-hidden="true" className="text-muted-foreground">·</span>
-                  <span className="text-muted-foreground">
-                    Topic {nextEntry.index + 1} of {total}
-                  </span>
-                </p>
-                <div className="mt-2 flex flex-col gap-5 @2xl:flex-row @2xl:items-end @2xl:justify-between">
-                  <div className="flex min-w-0 items-start gap-4">
-                    <ProjectIllustration
-                      projectId={project.id}
-                      topicId={current.id}
-                      alt=""
-                      className="size-20 shrink-0 overflow-hidden rounded-2xl border border-border/60 bg-muted/40 @2xl:size-24"
-                      fallback={
-                        <span className="flex size-20 shrink-0 items-center justify-center rounded-2xl border border-border/60 bg-muted/40 text-muted-foreground @2xl:size-24">
-                          <BookOpen className="size-7" aria-hidden="true" />
-                        </span>
-                      }
-                    />
-                    <div className="min-w-0">
-                      <p className="font-marker text-2xl leading-tight text-balance @2xl:text-3xl">{current.title}</p>
-                      {current.body && current.body !== current.title && (
-                        <p className="mt-2 line-clamp-2 max-w-prose text-sm text-pretty text-muted-foreground">
-                          {current.body}
-                        </p>
-                      )}
-                      {nextEntry.planned && (
-                        <p
-                          className={`mt-3 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium tabular-nums ${
-                            nextEntry.behind
-                              ? "bg-red-500/10 text-red-700 dark:text-red-400"
-                              : "bg-muted text-muted-foreground"
-                          }`}
-                        >
-                          <CalendarDays className="size-3.5" aria-hidden />
-                          {plannedText(nextEntry.planned, today)}
-                          {nextEntry.behind ? " · Overdue" : ""}
-                        </p>
-                      )}
-                    </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums">
+                    <span
+                      id="focus-label"
+                      className="rounded-full bg-brand/12 px-2.5 py-1 font-semibold text-brand"
+                    >
+                      Up next
+                    </span>
+                    <span className="text-muted-foreground">
+                      Topic {nextEntry.index + 1} of {total}
+                    </span>
+                  </p>
+                  {nextEntry.planned && (
+                    <p
+                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium tabular-nums ${
+                        nextEntry.behind
+                          ? "bg-red-500/10 text-red-700 dark:text-red-400"
+                          : "bg-muted text-muted-foreground"
+                      }`}
+                    >
+                      <CalendarDays className="size-3.5" aria-hidden />
+                      {plannedText(nextEntry.planned, today)}
+                      {nextEntry.behind ? " · Overdue" : ""}
+                    </p>
+                  )}
+                </div>
+                <div className="mt-4 flex min-w-0 flex-col gap-5 @2xl:flex-row @2xl:items-center">
+                  <ProjectIllustration
+                    projectId={project.id}
+                    topicId={current.id}
+                    alt=""
+                    className="size-20 shrink-0 overflow-hidden rounded-2xl border border-border/60 bg-muted/40 @2xl:size-28"
+                    fallback={
+                      <span className="flex size-20 shrink-0 items-center justify-center rounded-2xl border border-border/60 bg-muted/40 text-muted-foreground @2xl:size-28">
+                        <BookOpen className="size-7" aria-hidden="true" />
+                      </span>
+                    }
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-marker text-2xl leading-tight text-balance @2xl:text-[28px]">{current.title}</p>
+                    {current.body && current.body !== current.title && (
+                      <p className="mt-2 line-clamp-2 max-w-prose text-sm text-pretty text-muted-foreground">
+                        {current.body}
+                      </p>
+                    )}
+                    <Button asChild size="lg" className={`mt-4 h-10 w-full px-5 @2xl:w-auto ${brandButton}`}>
+                      <Link href={`/dashboard/projects/${project.id}?topic=${current.id}`}>
+                        Open lesson
+                        <ArrowRight />
+                      </Link>
+                    </Button>
                   </div>
-                  <Button asChild size="lg" className={`h-10 w-full px-5 @2xl:w-auto ${brandButton}`}>
-                    <Link href={`/dashboard/projects/${project.id}?topic=${current.id}`}>
-                      Open lesson
-                      <ArrowRight />
-                    </Link>
-                  </Button>
                 </div>
               </section>
             ) : (
@@ -406,7 +410,7 @@ async function ProjectDashboard({
             />
 
             <section aria-labelledby="roadmap-label" className="rounded-2xl bg-card p-2 ring-1 ring-foreground/10 sm:p-3">
-              <div className="flex items-baseline justify-between gap-3 px-3 pt-2 pb-3">
+              <div className="flex items-baseline justify-between gap-3 px-3 pt-3 pb-3">
                 <h2 id="roadmap-label" className="text-sm font-semibold">
                   Roadmap
                 </h2>
@@ -427,7 +431,7 @@ async function ProjectDashboard({
                           href={`/dashboard/projects/${project.id}?topic=${entry.topicId}`}
                           aria-current={isCurrent ? "step" : undefined}
                           className={`group grid grid-cols-[24px_minmax(0,1fr)_auto] items-center gap-x-3 rounded-xl px-3 transition-colors ${focusRing} ${
-                            isCurrent ? "bg-brand/[0.07] hover:bg-brand/10" : "hover:bg-muted/60"
+                            isCurrent ? "bg-brand/[0.08] ring-1 ring-brand/20 hover:bg-brand/12" : "hover:bg-muted/60"
                           }`}
                         >
                           <span aria-hidden="true" className="flex flex-col items-center self-stretch">
@@ -495,7 +499,7 @@ async function ProjectDashboard({
           </div>
         )}
 
-        <aside className="grid items-start justify-items-stretch gap-4 @xl:grid-cols-[repeat(auto-fit,minmax(260px,1fr))] @5xl:flex @5xl:flex-col @5xl:items-stretch @5xl:sticky @5xl:top-6">
+        <aside className="grid items-start justify-items-stretch gap-4 @xl:grid-cols-[repeat(auto-fit,minmax(260px,1fr))] @5xl:flex @5xl:flex-col @5xl:items-stretch @5xl:sticky @5xl:top-6 @5xl:max-h-[calc(100dvh-3rem)] @5xl:overflow-y-auto @5xl:[scrollbar-width:thin]">
           {active && (
             <section aria-labelledby="focus-label" className="rounded-2xl bg-card p-4 ring-1 ring-brand/30">
               <p id="focus-label" className="text-xs font-medium text-brand">
@@ -533,9 +537,10 @@ async function ProjectDashboard({
             schedule={schedule}
             plan={plan}
             today={today}
-          >
+          />
+          <section aria-label="Calendar" className="rounded-2xl bg-card p-4 ring-1 ring-foreground/10">
             <ProjectCalendar projectId={project.id} plan={plan} reviewDue={project.review_due} today={today} />
-          </ProjectSchedule>
+          </section>
         </aside>
       </div>
     </div>
