@@ -1,4 +1,5 @@
 import { TEACHING_VERSION } from "./canvas.ts";
+import { fetchRetrying503 } from "./utils.ts";
 import type { CanvasDoc, CanvasElement, CanvasOp, CanvasPhase, CanvasState, CanvasObjective } from "@/lib/canvas";
 import type { Scene } from "@/lib/scene";
 import type { Detour, DetourReason, Episode, EpisodeResponse, Rung, Session } from "@/lib/episode";
@@ -501,7 +502,7 @@ async function postJson<T>(token: string, url: string, body: unknown, what: stri
 
 /** 404 when there is no lesson yet, 422 when the stored lesson predates episodes. */
 export async function loadEpisode(token: string, projectId: string, topicId: string): Promise<EpisodeResponse> {
-  const res = await fetch(`${lessonPath(projectId, topicId)}/episode`, { headers: auth(token), cache: "no-store" });
+  const res = await fetchRetrying503(`${lessonPath(projectId, topicId)}/episode`, { headers: auth(token), cache: "no-store" });
   if (!res.ok) throw new LessonHttpError(res.status, "load this lesson");
   return (await res.json()) as EpisodeResponse;
 }

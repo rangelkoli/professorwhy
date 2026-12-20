@@ -1,8 +1,8 @@
 import { auth } from "@clerk/nextjs/server";
 import { cache } from "react";
 
-import type { Lesson } from "@/lib/lessons";
 import type { Depth, Source } from "@/lib/probe";
+import { fetchRetrying503 } from "@/lib/utils";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -32,33 +32,12 @@ export const loadProjects = cache(async (): Promise<Project[]> => {
   const token = await getToken();
   if (!token) return [];
 
-  const request = () =>
-    fetch(`${API_URL}/api/projects`, {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: "no-store",
-    });
-  let res = await request();
-  // The API answers 503 when its first database connection after idle fails; the next attempt reconnects.
-  if (res.status === 503) res = await request();
+  const res = await fetchRetrying503(`${API_URL}/api/projects`, {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: "no-store",
+  });
   if (!res.ok) throw new Error(`Could not load projects (${res.status})`);
 
   const data: { projects: Project[] } = await res.json();
   return data.projects;
 });
-
-export async function loadLesson(projectId: string, topicId: string): Promise<Lesson | null> {
-  const { getToken } = await auth();
-  const token = await getToken();
-  if (!token) return null;
-
-  const res = await fetch(
-    `${API_URL}/api/projects/${projectId}/lessons/${encodeURIComponent(topicId)}`,
-    {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: "no-store",
-    },
-  );
-  if (!res.ok) return null;
-
-  return (await res.json()) as Lesson;
-}
