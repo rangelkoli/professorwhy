@@ -24,244 +24,10 @@ export type Lesson = {
 
 export type LessonTopic = { title: string; objective: string; known: boolean };
 
-export type LessonSpeed = { ttftMs: number; tokens: number; tokPerSec?: number };
-
-export type LessonSection = {
-  title?: string;
-  objective: string;
-  misconception: string;
-  parts: LessonPart[];
-  check: LessonCheck[];
-  next?: string[];
-};
-
-export type DraftSublesson = {
-  title?: string;
-  objective?: string;
-  misconception?: string;
-  parts?: LessonPart[];
-  check?: LessonCheck[];
-};
-
-/** The lesson as far as it has been written: only values the model has finished. */
-export type LessonDraft = {
-  objective?: string;
-  misconception?: string;
-  parts?: LessonPart[];
-  check?: LessonCheck[];
-  sublessons?: DraftSublesson[];
-  next?: string[];
-};
-
-export function isDeep(lesson: { sublessons?: unknown[] }): boolean {
-  return Boolean(lesson.sublessons?.length);
-}
-
-/** A standard lesson is one section; a deep lesson is one section per sublesson. */
-export function sectionsOf(lesson: Lesson | LessonDraft): LessonSection[] {
-  if (Array.isArray(lesson.sublessons)) {
-    return lesson.sublessons.map((sub) => ({
-      title: sub.title,
-      objective: sub.objective ?? "",
-      misconception: sub.misconception ?? "",
-      parts: sub.parts ?? [],
-      check: sub.check ?? [],
-      next: lesson.next,
-    }));
-  }
-  return [
-    {
-      objective: lesson.objective ?? "",
-      misconception: lesson.misconception ?? "",
-      parts: lesson.parts ?? [],
-      check: lesson.check ?? [],
-      next: lesson.next,
-    },
-  ];
-}
-
-export function hasCards(section: LessonSection): boolean {
-  return Boolean(section.objective || section.misconception) || section.parts.length > 0;
-}
-
-export function draftSectionIndex(sections: LessonSection[]): number {
-  for (let index = sections.length - 1; index >= 0; index--) {
-    if (hasCards(sections[index])) return index;
-  }
-  return 0;
-}
-
-/** Questions the lesson leaves the learner wanting to ask. Lessons stored before they existed get these. */
-export function suggestions(lesson: { next?: string[] }, title: string): string[] {
-  if (lesson.next?.length) return lesson.next;
-  return [
-    `Explain ${title} again with a different example.`,
-    `What is a common mistake with ${title}?`,
-    `What should I learn after ${title}?`,
-  ];
-}
-
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
 
-const SPACE = /\s/;
-
-function skipSpace(text: string, i: number): number {
-  while (i < text.length && SPACE.test(text[i])) i++;
-  return i;
-}
-
-/** Where the JSON value starting at `i` ends, or -1 when the text stops inside it. */
-function valueEnd(text: string, i: number): number {
-  const open = text[i];
-  if (open === '"') {
-    for (i++; i < text.length; i++) {
-      if (text[i] === "\\") i++;
-      else if (text[i] === '"') return i + 1;
-    }
-    return -1;
-  }
-  if (open === "{" || open === "[") {
-    const close = open === "{" ? "}" : "]";
-    let depth = 0;
-    for (; i < text.length; i++) {
-      if (text[i] === '"') {
-        for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === "\\") i++;
-        if (i >= text.length) return -1;
-      } else if (text[i] === open) depth++;
-      else if (text[i] === close && --depth === 0) return i + 1;
-    }
-    return -1;
-  }
-  while (i < text.length && !",}] \n\r\t".includes(text[i])) i++;
-  return i;
-}
-
-function parsed<T>(text: string, start: number, end: number): T | undefined {
-  try {
-    return JSON.parse(text.slice(start, end)) as T;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Finished elements by `start:end`, so a value already read keeps its identity as the text grows. */
-type Finished = Map<string, unknown>;
-
-/** The complete elements of the array whose `[` is at `start`. */
-function elements<T>(text: string, start: number, end: number, finished: Finished): T[] {
-  const items: T[] = [];
-  for (let i = skipSpace(text, start + 1); i < end && text[i] === "{"; ) {
-    const itemEnd = valueEnd(text, i);
-    if (itemEnd < 0) break;
-    const key = `${i}:${itemEnd}`;
-    let item = finished.get(key) as T | undefined;
-    if (item === undefined) {
-      item = parsed<T>(text, i, itemEnd);
-      if (item !== undefined) finished.set(key, item);
-    }
-    if (item !== undefined) items.push(item);
-    i = skipSpace(text, itemEnd);
-    if (text[i] !== ",") break;
-    i = skipSpace(text, i + 1);
-  }
-  return items;
-}
-
-function readSublesson(text: string, start: number, end: number, finished: Finished): DraftSublesson {
-  const sub: DraftSublesson = { parts: [], check: [] };
-  let i = skipSpace(text, start + 1);
-  while (i < end && text[i] === '"') {
-    const keyEnd = valueEnd(text, i);
-    if (keyEnd < 0) break;
-    const key = parsed<string>(text, i, keyEnd);
-    i = skipSpace(text, keyEnd);
-    if (text[i] !== ":" || key === undefined) break;
-    i = skipSpace(text, i + 1);
-    const itemEnd = valueEnd(text, i);
-    if (key === "parts" || key === "check") {
-      if (text[i] === "[") {
-        const items = elements(text, i, itemEnd < 0 ? end : itemEnd, finished);
-        if (key === "parts") sub.parts = items as LessonPart[];
-        else sub.check = items as LessonCheck[];
-      }
-    } else if (itemEnd >= 0 && (key === "title" || key === "objective" || key === "misconception")) {
-      const value = parsed<string>(text, i, itemEnd);
-      if (typeof value === "string") sub[key] = value;
-    }
-    if (itemEnd < 0) break;
-    i = skipSpace(text, itemEnd);
-    if (text[i] !== ",") break;
-    i = skipSpace(text, i + 1);
-  }
-  return sub;
-}
-
-/** Finished sublessons plus the one still being written, with its finished parts and checks. */
-function sublessonsIn(text: string, start: number, end: number, finished: Finished): DraftSublesson[] {
-  const items: DraftSublesson[] = [];
-  for (let i = skipSpace(text, start + 1); i < end && text[i] === "{"; ) {
-    const itemEnd = valueEnd(text, i);
-    items.push(readSublesson(text, i, itemEnd < 0 ? end : Math.min(itemEnd, end), finished));
-    if (itemEnd < 0) break;
-    i = skipSpace(text, itemEnd);
-    if (text[i] !== ",") break;
-    i = skipSpace(text, i + 1);
-  }
-  return items;
-}
-
-/**
- * Reads a lesson out of the text written so far. Only finished values count: a string once its quote
- * closes, a part or check once its closing brace arrives. Safe to call at any split point. Pass the
- * same `finished` map for each longer prefix of one text to get back the same objects for finished elements.
- */
-export function readDraft(text: string, finished: Finished = new Map()): LessonDraft {
-  const draft: LessonDraft = { parts: [], check: [] };
-  let i = skipSpace(text, 0);
-  if (text[i] !== "{") return draft;
-  i = skipSpace(text, i + 1);
-  while (i < text.length && text[i] === '"') {
-    const keyEnd = valueEnd(text, i);
-    if (keyEnd < 0) break;
-    const key = parsed<string>(text, i, keyEnd);
-    i = skipSpace(text, keyEnd);
-    if (text[i] !== ":" || key === undefined) break;
-    i = skipSpace(text, i + 1);
-    const end = valueEnd(text, i);
-    if (key === "parts" || key === "check") {
-      // An unfinished array still yields the elements inside it that are finished.
-      if (text[i] === "[") {
-        const items = elements(text, i, end < 0 ? text.length : end, finished);
-        if (key === "parts") draft.parts = items as LessonPart[];
-        else draft.check = items as LessonCheck[];
-      }
-    } else if (key === "sublessons") {
-      if (text[i] === "[") {
-        draft.sublessons = sublessonsIn(text, i, end < 0 ? text.length : end, finished);
-      }
-    } else if (end >= 0 && (key === "objective" || key === "misconception")) {
-      const value = parsed<string>(text, i, end);
-      if (typeof value === "string") draft[key] = value;
-    }
-    if (end < 0) break;
-    i = skipSpace(text, end);
-    if (text[i] !== ",") break;
-    i = skipSpace(text, i + 1);
-  }
-  return draft;
-}
-
-type Handlers = {
-  onLesson: (draft: LessonDraft) => void;
-  onReset: () => void;
-  onDone: (lesson: Lesson) => void;
-  onError: (message: string) => void;
-  onSpeed?: (speed: LessonSpeed | null) => void;
-};
-
-/** One `event:`/`data:` block, or null for a keepalive or a block with no data. */
 function readEvent(block: string): { event: string; data: string } | null {
   let event = "message";
   const data: string[] = [];
@@ -320,73 +86,6 @@ export async function* streamEvents(
   }
 }
 
-/** Drafts the lesson on one topic, reporting the cards as they are written. */
-export async function draftLessonStream(
-  token: string,
-  projectId: string,
-  topicId: string,
-  goal: string,
-  topic: LessonTopic,
-  handlers: Handlers,
-  signal: AbortSignal,
-): Promise<void> {
-  let written = "";
-  let finished: Finished = new Map();
-  // One draft per frame: a lesson arrives in thousands of deltas.
-  let frame: number | undefined;
-  const flush = () => {
-    if (frame === undefined) return;
-    cancelAnimationFrame(frame);
-    frame = undefined;
-    handlers.onLesson(readDraft(written, finished));
-  };
-  try {
-    const body = { project_id: projectId, topic_id: topicId, goal, topic };
-    for await (const { event, data } of streamEvents(token, "/api/lessons/stream", body, signal)) {
-      if (event === "reset") {
-        if (frame !== undefined) cancelAnimationFrame(frame);
-        frame = undefined;
-      } else if (event === "done" || event === "error") flush();
-      if (event === "delta") {
-        written += (JSON.parse(data) as { text: string }).text;
-        if (typeof requestAnimationFrame !== "function") handlers.onLesson(readDraft(written, finished));
-        else
-          frame ??= requestAnimationFrame(() => {
-            frame = undefined;
-            handlers.onLesson(readDraft(written, finished));
-          });
-      } else if (event === "speed") {
-        const raw = JSON.parse(data) as { ttft_ms: number; tokens: number; tok_per_sec?: number };
-        handlers.onSpeed?.({
-          ttftMs: raw.ttft_ms,
-          tokens: raw.tokens,
-          ...(raw.tok_per_sec === undefined ? {} : { tokPerSec: raw.tok_per_sec }),
-        });
-      } else if (event === "reset") {
-        written = "";
-        finished = new Map();
-        handlers.onReset();
-        handlers.onSpeed?.(null);
-      } else if (event === "done") {
-        handlers.onDone(JSON.parse(data) as Lesson);
-        return;
-      } else if (event === "error") {
-        handlers.onError((JSON.parse(data) as { message: string }).message);
-        return;
-      }
-    }
-    flush();
-    handlers.onError("The lesson stopped before it was finished");
-  } catch (error) {
-    if (!signal.aborted) {
-      flush();
-      handlers.onError(error instanceof Error ? error.message : "Request failed");
-    }
-  } finally {
-    if (frame !== undefined) cancelAnimationFrame(frame);
-  }
-}
-
 export type TopicCompletion = { review_due?: Record<string, string> };
 
 export async function completeTopic(
@@ -408,24 +107,6 @@ export async function completeTopic(
 }
 
 export type Confidence = "guessing" | "fairly_sure" | "certain";
-
-export async function saveCheckAttempt(
-  token: string,
-  projectId: string,
-  topicId: string,
-  body: { section: number; question: number; choice: number; confidence: Confidence },
-): Promise<{ correct: boolean }> {
-  const res = await fetch(
-    `${API_URL}/api/projects/${projectId}/lessons/${encodeURIComponent(topicId)}/checks`,
-    {
-      method: "POST",
-      headers: { ...auth(token), "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
-  );
-  if (!res.ok) throw new Error(`Could not save this answer (${res.status})`);
-  return (await res.json()) as { correct: boolean };
-}
 
 export type ReviewState = "learning" | "solid" | "fading" | "lapsed";
 
@@ -489,6 +170,20 @@ export async function loadReviewQueue(
   });
   if (!res.ok) throw new ReviewQueueError(res.status);
   return (await res.json()) as ReviewQueue;
+}
+
+export async function loadPreQuestion(
+  token: string,
+  projectId: string,
+  topicId: string,
+): Promise<ReviewQuestion | null> {
+  const res = await fetch(
+    `${API_URL}/api/projects/${projectId}/pre-question?topic_id=${encodeURIComponent(topicId)}`,
+    { headers: auth(token), cache: "no-store" },
+  );
+  if (!res.ok) throw new Error(`Could not load the pre-question (${res.status})`);
+  const data = (await res.json()) as { pre_question: ReviewQuestion | null };
+  return data.pre_question;
 }
 
 export type ReviewSubmitBody = {

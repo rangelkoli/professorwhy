@@ -103,15 +103,6 @@ def test_whiteboard_flows_do_not_auto_draft_or_buffer(v3, monkeypatch):
             assert main._next_chunk(v3["t2"]) is None
             assert prefetches == []
 
-            stream = await client.post("/api/lessons/stream", json={
-                "project_id": 1, "topic_id": "t6", "goal": "Learn caching",
-                "topic": {"title": "Topic 6", "objective": "Explain a TTL.", "known": False},
-            })
-            stream.raise_for_status()
-            await settled()
-            assert "event: done" in stream.text
-            assert prefetches == []
-
             path = "/api/projects/1/topics/t1/complete"
             for response in await asyncio.gather(client.post(path), client.post(path)):
                 response.raise_for_status()

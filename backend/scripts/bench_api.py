@@ -68,16 +68,9 @@ async def main_():
         # A long-lived server has its pool filled; let background connects finish before timing.
         await asyncio.sleep(2)
         p, t = project["id"], topic["id"]
-        stream_body = {
-            "project_id": int(p),
-            "topic_id": t,
-            "goal": project.get("goal") or project["title"],
-            "topic": {"title": topic["title"], "objective": topic.get("body") or topic["title"], "known": False},
-        }
         cases = {
             "GET /api/projects": lambda: client.get("/api/projects"),
             "GET lesson": lambda: client.get(f"/api/projects/{p}/lessons/{t}"),
-            "POST /api/lessons/stream (stored)": lambda: client.post("/api/lessons/stream", json=stream_body),
             "GET review-queue": lambda: client.get(f"/api/projects/{p}/review-queue?limit=3"),
             "GET notes": lambda: client.get(f"/api/projects/{p}/notes"),
             "GET note": lambda: client.get(f"/api/projects/{p}/note"),
