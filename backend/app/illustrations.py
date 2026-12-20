@@ -94,17 +94,3 @@ async def generate(user_id: str, project_id: int):
     except Exception as exc:
         logger.warning("Project illustration job interrupted: %s", type(exc).__name__)
 
-
-async def for_video(user_id: str, project_id: int, topic_id: str):
-    try:
-        async with db.database() as conn:
-            rows = await conn.execute(
-                """SELECT illustrations->'topics'->%s::text FROM projects
-                   WHERE user_id = %s AND id = %s""",
-                (topic_id, user_id, project_id),
-            )
-            row = await rows.fetchone()
-            return row and row[0]
-    except Exception as exc:
-        logger.warning("Topic illustration unavailable: %s", type(exc).__name__)
-        return None

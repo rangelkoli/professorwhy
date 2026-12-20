@@ -118,7 +118,7 @@ def concept_at(ep: dict, index: int, statuses: dict[str, str]) -> str | None:
     return earlier[-1] if earlier else None
 
 
-def check_order(ep: dict, allow_short: bool = False, require_teachback: bool = True) -> dict:
+def check_order(ep: dict, allow_short: bool = False) -> dict:
     """The episode unchanged, or ValueError naming the timeline item and the broken invariant."""
     concepts = {concept["id"]: concept for concept in ep["concepts"]}
     if len(concepts) != len(ep["concepts"]):
@@ -184,42 +184,12 @@ def check_order(ep: dict, allow_short: bool = False, require_teachback: bool = T
                 raise ValueError(f"item {index}: I4 the teach-back must be last")
         else:
             raise ValueError(f"item {index}: unknown kind {kind!r}")
-    if require_teachback and (not timeline or timeline[-1]["kind"] != "teachback"):
+    if not timeline or timeline[-1]["kind"] != "teachback":
         raise ValueError("I4 the timeline must end with a teach-back")
     for concept_id in concepts:
         if concept_id not in assessed:
             raise ValueError(f"I4 concept {concept_id!r} is never assessed by a check")
     return ep
-
-
-REEL_KINDS = ["segment", "check", "check"]
-REEL_LEGACY_KINDS = ["segment", "check", "check", "teachback"]
-REEL_PATTERNS = frozenset({"flow", "compare", "cause", "timeline", "cycle", "steps"})
-REEL_MAX_WORDS = 150
-
-
-def check_reel(ep: dict) -> dict:
-    """The reel unchanged, or ValueError naming the broken reel rule."""
-    if not ep.get("reel"):
-        raise ValueError("a reel must set reel true")
-    concepts = ep.get("concepts") or []
-    if len(concepts) != 1:
-        raise ValueError(f"a reel teaches exactly 1 concept, got {len(concepts)}")
-    timeline = ep.get("timeline") or []
-    kinds = [item.get("kind") for item in timeline]
-    if kinds not in (REEL_KINDS, REEL_LEGACY_KINDS):
-        raise ValueError(f"a reel timeline is {', '.join(REEL_KINDS)}, got {kinds}")
-    scene = timeline[0].get("scene") or {}
-    pattern = scene.get("pattern")
-    if pattern not in REEL_PATTERNS:
-        raise ValueError(f"a reel scene uses one of {sorted(REEL_PATTERNS)}, got {pattern!r}")
-    beats = scene.get("beats") or []
-    if not 4 <= len(beats) <= 6:
-        raise ValueError(f"a reel scene has 4 to 6 beats, got {len(beats)}")
-    words = len(say_text(scene).split())
-    if words > REEL_MAX_WORDS:
-        raise ValueError(f"a reel narrates at most {REEL_MAX_WORDS} words, got {words}")
-    return check_order(ep, require_teachback=False)
 
 
 def check_chunk_count(ep: dict, depth: str) -> dict:
@@ -397,20 +367,6 @@ def _resume(s: dict) -> None:
     s["handoff"] = False
 
 
-def _last_check(ep: dict) -> int:
-    return max(
-        (index for index, item in enumerate(ep["timeline"]) if item["kind"] == "check"),
-        default=-1,
-    )
-
-
-def _maybe_complete(ep: dict, s: dict) -> None:
-    if not ep.get("reel") or s["cursor"]["index"] <= _last_check(ep):
-        return
-    s["complete"] = True
-    _resume(s)
-
-
 def _detour(s: dict, concept_id: str, index: int, beat: int) -> None:
     s["detour"] = {"concept": concept_id, "rung": 1, "return_to": {"index": index, "beat": beat}}
     s["handoff"] = False
@@ -444,7 +400,6 @@ def _check_answered(ep, s, payload):
                 _mark(s, concept_id, "demonstrated")
         _resume(s)
         _advance(s, index + 1)
-        _maybe_complete(ep, s)
         return
     for concept_id in check["assesses"]:
         _mark(s, concept_id, "shaky")
@@ -519,7 +474,6 @@ def _reteach_answered(ep, s, payload):
                 _mark(s, missed, "demonstrated")
             _resume(s)
             _advance(s, back + 1)
-            _maybe_complete(ep, s)
         else:
             _mark(s, concept_id, "demonstrated")
             s["cursor"] = dict(detour["return_to"])
@@ -569,7 +523,6 @@ def _skip_shaky(ep, s, payload):
         back = detour["return_to"]["index"]
         if ep["timeline"][back]["kind"] in ("check", "short"):
             _advance(s, back + 1)
-            _maybe_complete(ep, s)
         else:
             s["cursor"] = dict(detour["return_to"])
     _resume(s)
@@ -604,8 +557,6 @@ def _phase(ep: dict, s: dict) -> str:
     if s["complete"]:
         return "complete"
     index = s["cursor"]["index"]
-    if ep.get("reel") and index > _last_check(ep):
-        return "complete"
     if index >= len(ep["timeline"]):
         return "playing"
     return PHASE_OF_KIND[ep["timeline"][index]["kind"]]

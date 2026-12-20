@@ -2,10 +2,6 @@ import asyncio
 import anyio
 import hashlib
 import json
-try:
-    import fcntl
-except ImportError:
-    fcntl = None
 import logging
 import os
 import random
@@ -63,8 +59,7 @@ from pydantic import (
 )
 
 import agent
-from agent import authored, storyboard
-from app import canvas, db, episode, illustrations, live, live_followups, live_lesson, reel_video, review, stt, style, tts
+from app import canvas, db, episode, illustrations, live, live_followups, live_lesson, review, stt, style, tts
 from app.auth import require_auth
 from app.simulations import IllustratedBeat
 
@@ -1590,7 +1585,6 @@ class Preparation(BaseModel):
 
 class Lesson(BaseModel):
     teaching_version: int | None = None
-    reel: bool | None = None
     objective: Sentence
     misconception: Sentence
     pretest: Sentence | None = None
@@ -1624,8 +1618,6 @@ class Lesson(BaseModel):
                     and self.sublessons is None
                 ):
                     raise ValueError("a chunked lesson has teaching_version 3, concepts, chunks and a timeline")
-                if self.reel:
-                    raise ValueError("a reel is only an episode, not a chunked lesson")
                 stored = self.stored()
                 episode.check_plan(stored)
                 episode.check_prefix(stored)
@@ -1640,15 +1632,10 @@ class Lesson(BaseModel):
                 and chapters
             ):
                 raise ValueError("an episode has teaching_version 2, concepts, a timeline and only chapter sublessons")
-            if self.reel:
-                episode.check_reel(self.stored())
-            else:
-                episode.check_order(self.stored())
+            episode.check_order(self.stored())
             return self
         standard = self.parts is not None and self.check is not None and self.sublessons is None
         deep = self.parts is None and self.check is None and self.sublessons is not None and not chapters
-        if self.reel:
-            raise ValueError("a reel is only an episode, not a standard or deep lesson")
         if not (standard or deep) or self.teaching_version in (EPISODE_VERSION, CHUNKED_VERSION):
             raise ValueError("a lesson has either parts and check, or sublessons, or a timeline")
         return self
@@ -1710,7 +1697,6 @@ class Lesson(BaseModel):
     def public(self) -> dict:
         """The stored shape without the hidden teach-back rubrics or an episode's check answers."""
         data = self.stored()
-        data.pop("reel", None)
         data.pop("teach_back_rubric", None)
         for sublesson in data.get("sublessons") or []:
             sublesson.pop("teach_back_rubric", None)
@@ -2901,16 +2887,6 @@ def usable_lesson(reply, depth: str, episode: bool = False) -> Lesson:
         lesson = Lesson.model_validate(reply)
         if lesson.is_episode or not matches_depth(lesson, depth):
             raise ValueError("lesson shape does not match project depth")
-    require_animated(lesson)
-    return lesson
-
-
-def usable_reel(reply) -> Lesson:
-    if not isinstance(reply, dict):
-        raise ValueError("a reel reply must be an object")
-    lesson = Lesson.model_validate({**reply, "reel": True})
-    if not lesson.is_episode:
-        raise ValueError("a reel must be an episode")
     require_animated(lesson)
     return lesson
 
@@ -4556,208 +4532,6 @@ async def draft_lesson(
         return Lesson.model_validate(lesson).public()
     finally:
         _settle_inflight(key, future)
-
-
-_reel_video_locks: dict[tuple[str, int, str], asyncio.Lock] = {}
-_reel_video_gates: dict[asyncio.AbstractEventLoop, "_RenderGate"] = {}
-
-
-class _RenderGate:
-    """FIFO render slots with priority: lower priority number goes first."""
-
-    def __init__(self, limit: int) -> None:
-        self.limit = limit
-        self.active = 0
-        self.seq = 0
-        self.urgent: set = set()
-        # [priority, seq, future, key, granted]
-        self.waiters: list[list] = []
-
-    async def acquire(self, priority: int, key=None) -> None:
-        if key is not None and key in self.urgent:
-            priority = min(priority, 0)
-        while True:
-            if self.active < self.limit and not any(w[0] < priority for w in self.waiters):
-                self.active += 1
-                return
-            future = asyncio.get_running_loop().create_future()
-            self.seq += 1
-            waiter = [priority, self.seq, future, key, False]
-            self.waiters.append(waiter)
-            try:
-                await future
-                return
-            except asyncio.CancelledError:
-                if waiter in self.waiters:
-                    self.waiters.remove(waiter)
-                elif waiter[4]:
-                    self.release()
-                raise
-
-    def escalate(self, key, priority: int) -> None:
-        if key is None:
-            return
-        if priority <= 0:
-            self.urgent.add(key)
-        for waiter in self.waiters:
-            if waiter[3] == key and waiter[0] > priority:
-                waiter[0] = priority
-        self.waiters.sort(key=lambda waiter: (waiter[0], waiter[1]))
-
-    def release(self, key=None) -> None:
-        self.active = max(0, self.active - 1)
-        self.waiters.sort(key=lambda waiter: (waiter[0], waiter[1]))
-        while self.waiters and self.active < self.limit:
-            waiter = self.waiters.pop(0)
-            if not waiter[2].done():
-                waiter[4] = True
-                self.active += 1
-                waiter[2].set_result(None)
-                break
-
-
-def _reel_render_gate() -> _RenderGate:
-    loop = asyncio.get_running_loop()
-    for closed in [key for key in _reel_video_gates if key.is_closed()]:
-        _reel_video_gates.pop(closed, None)
-    limit = max(1, int(os.getenv("REEL_VIDEO_CONCURRENCY", "1")))
-    return _reel_video_gates.setdefault(loop, _RenderGate(limit))
-
-
-async def _acquire_reel_file_lock(user_id: str, project_id: int, topic_id: str):
-    if fcntl is None:
-        return None
-    path = reel_video.lock_path(user_id, project_id, topic_id)
-    while True:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        handle = open(path, "a+")
-        while True:
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                try:
-                    await asyncio.sleep(0.05)
-                except asyncio.CancelledError:
-                    handle.close()
-                    raise
-            except Exception:
-                handle.close()
-                raise
-        try:
-            lock_stat = os.fstat(handle.fileno())
-            path_stat = os.stat(path)
-            if lock_stat.st_ino != path_stat.st_ino:
-                _release_reel_file_lock(handle)
-                continue
-            os.utime(path.parent, None)
-            return handle
-        except FileNotFoundError:
-            _release_reel_file_lock(handle)
-            continue
-        except Exception:
-            _release_reel_file_lock(handle)
-            raise
-
-
-def _release_reel_file_lock(handle) -> None:
-    if handle is None or fcntl is None:
-        return
-    try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-    finally:
-        handle.close()
-
-
-async def ensure_reel_video(
-    user_id: str, project_id: int, topic_id: str, priority: int = 0
-) -> bool:
-    """Render the topic's reel video if missing or stale. True when it was already cached."""
-    gate_key = (user_id, project_id, topic_id)
-    gate = _reel_render_gate()
-    if priority == 0:
-        gate.escalate(gate_key, 0)
-    try:
-        return await _ensure_reel_video(user_id, project_id, topic_id, priority, gate_key)
-    finally:
-        gate.urgent.discard(gate_key)
-
-
-async def _ensure_reel_video(
-    user_id: str, project_id: int, topic_id: str, priority: int, gate_key
-) -> bool:
-    await asyncio.to_thread(reel_video.prune_old_cache)
-    stored = await db.read_lesson(user_id, project_id, topic_id)
-    if stored is None:
-        raise HTTPException(status_code=404, detail="No lesson for this topic")
-    if reel_video.is_fresh(user_id, project_id, topic_id, lesson_rev(stored)):
-        return True
-    lock = _reel_video_locks.setdefault((user_id, project_id, topic_id), asyncio.Lock())
-    async with lock:
-        stored = await db.read_lesson(user_id, project_id, topic_id)
-        if stored is None:
-            raise HTTPException(status_code=404, detail="No lesson for this topic")
-        rev = lesson_rev(stored)
-        if reel_video.is_fresh(user_id, project_id, topic_id, rev):
-            return True
-        file_lock = await _acquire_reel_file_lock(user_id, project_id, topic_id)
-        try:
-            stored = await db.read_lesson(user_id, project_id, topic_id)
-            if stored is None:
-                raise HTTPException(status_code=404, detail="No lesson for this topic")
-            rev = lesson_rev(stored)
-            if reel_video.is_fresh(user_id, project_id, topic_id, rev):
-                return True
-            if not stored.get("reel"):
-                raise HTTPException(status_code=422, detail="This lesson is not a reel")
-            lesson = Lesson.model_validate(stored)
-            if not lesson.is_episode or not lesson.reel:
-                raise HTTPException(status_code=422, detail="This lesson is not a reel")
-            project = await db.project(user_id, project_id)
-            if project is None:
-                raise HTTPException(status_code=404, detail="No such project")
-            topic = next((t for t in project.get("topics", []) if t.get("id") == topic_id), None)
-            if topic is None:
-                raise HTTPException(status_code=404, detail="No such topic")
-            topic_input = lesson_topic(topic)
-            goal = project.get("goal") or project["title"]
-            gate = _reel_render_gate()
-            engines = reel_video.generator_engines()
-            if any(engine in engines for engine in ("authored", "explainer", "storyboard")):
-                art = await illustrations.for_video(user_id, project_id, topic_id)
-                if art:
-                    topic_input["illustration"] = art
-            for engine in engines:
-                feedback = ""
-                for _ in range(2):
-                    plan = None
-                    try:
-                        if engine in ("authored", "explainer", "storyboard"):
-                            if engine == "authored":
-                                reel_video.write_progress(user_id, project_id, topic_id, "script", 0.02)
-                                plan = await authored.script_turn(goal, topic_input, lesson.public(), feedback=feedback)
-                            else:
-                                plan = await storyboard.storyboard_turn(goal, topic_input, lesson.public(), feedback=feedback)
-                            video = {**plan, "engine": engine}
-                        else:
-                            reply = await agent.remotion_turn(goal, topic_input, lesson.public(), feedback=feedback)
-                            video = reel_video.validate_remotion_reply(reply)
-                        await reel_video.render_reel_video(
-                            user_id, project_id, topic_id, video, rev,
-                            gate=gate, priority=priority, gate_key=gate_key,
-                        )
-                        return False
-                    except Exception as exc:
-                        logger.warning("Reel %s attempt failed: %s", engine, type(exc).__name__)
-                        if engine == "authored" and plan is not None and "Shorten the narration" not in str(exc):
-                            break
-                        feedback = _retry_feedback(exc)
-                        if plan is not None:
-                            feedback += "\nPrevious storyboard:\n" + json.dumps(plan, ensure_ascii=False)
-            reel_video.clear_job(user_id, project_id, topic_id)
-            raise HTTPException(status_code=502, detail="Could not render this reel video")
-        finally:
-            _release_reel_file_lock(file_lock)
 
 
 class ChunkRequest(BaseModel):

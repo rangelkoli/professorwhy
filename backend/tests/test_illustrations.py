@@ -1,5 +1,4 @@
 import asyncio
-import json
 import os
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -7,9 +6,8 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db, illustrations, main, reel_video
+from app import db, illustrations, main
 from app.auth import require_auth
-from test_reel import reel
 
 client = TestClient(main.app)
 ART = {"label": "Book", "paths": [
@@ -87,8 +85,6 @@ def test_postgres_batch_recovery_isolation_and_deletion(monkeypatch):
             art, available = await illustrations.read(owner, pid)
             assert art["status"] == "failed" and not available and len(art["topics"]) == 4
             assert await illustrations.read("other", pid) is None
-            assert await illustrations.for_video("other", pid, "0") is None
-            assert await illustrations.for_video(owner, pid, "0") == ART
             async with db.database() as conn:
                 await conn.execute("UPDATE projects SET illustration_lease = NULL WHERE user_id = %s AND id = %s", (owner, pid))
             await illustrations.generate(owner, pid)
@@ -151,50 +147,3 @@ def test_multi_batch_retry_from_failed_publishes_pending_between_batches(monkeyp
         ("ready", ["0", "1", "2", "3", "4", "5"]),
     ]
 
-
-def test_reel_video_passes_saved_project_illustration_to_storyboard(tmp_path, monkeypatch):
-    monkeypatch.setenv("REEL_CACHE_DIR", str(tmp_path))
-    monkeypatch.setenv("REEL_GENERATOR", "storyboard")
-    monkeypatch.setitem(main.app.dependency_overrides, require_auth, lambda: {"sub": "owner"})
-    monkeypatch.setattr(db, "read_lesson", AsyncMock(return_value=main.usable_reel(reel()).new_draft()))
-    monkeypatch.setattr(
-        db,
-        "project",
-        AsyncMock(return_value={
-            "id": 7,
-            "title": "DNS",
-            "goal": "Learn DNS",
-            "topics": [{"id": "step-1", "title": "Caching and TTLs", "body": "Explain TTL."}],
-        }),
-    )
-    for_video = AsyncMock(return_value=ART)
-    monkeypatch.setattr(illustrations, "for_video", for_video)
-    seen = []
-
-    async def director(goal, topic, lesson, feedback=""):
-        seen.append((goal, topic, lesson))
-        beat = {
-            "say": "A cached answer stays fresh until it expires.",
-            "caption": "Cached answer stays fresh.",
-            "heading": "TTL",
-            "format": "comparison",
-            "action": "pop",
-            "objects": [{"asset": "custom", **ART}],
-        }
-        return {"title": "Caching", "beats": [dict(beat) for _ in range(6)]}
-
-    async def fake_render(user_id, project_id, topic_id, video, lesson_rev="", **kwargs):
-        path = reel_video.video_path(user_id, project_id, topic_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"fake-mp4")
-        reel_video.meta_path(user_id, project_id, topic_id).write_text(
-            json.dumps({**video, "lesson_rev": lesson_rev}), encoding="utf-8"
-        )
-        return path
-
-    monkeypatch.setattr(main.storyboard, "storyboard_turn", director)
-    monkeypatch.setattr(reel_video, "render_reel_video", fake_render)
-
-    assert asyncio.run(main.ensure_reel_video("owner", 7, "step-1")) is False
-    for_video.assert_awaited_once_with("owner", 7, "step-1")
-    assert len(seen) == 1 and seen[0][1]["illustration"] == ART

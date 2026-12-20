@@ -12,6 +12,3 @@ node_modules/
 out/
 backend/models/
 backend/.cache/
-backend/.reel-cache/
-.reel-cache/
-renderer/node_modules/

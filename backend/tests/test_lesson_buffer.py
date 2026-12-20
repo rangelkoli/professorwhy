@@ -2,15 +2,14 @@ import asyncio
 
 from httpx import ASGITransport, AsyncClient
 
-from app import db, illustrations, main, reel_video
+from app import db, illustrations, main
 from app.main import schedule_prefetch, warm_chunk
 from test_chunked import chunk_reply, ev, plan_reply, v3
-from test_reel import reel as reel_reply
 
 
-def test_whiteboard_flows_do_not_auto_draft_render_or_buffer_reels(v3, monkeypatch):
+def test_whiteboard_flows_do_not_auto_draft_or_buffer(v3, monkeypatch):
     topics = [{"id": f"t{i}", "title": f"Topic {i}", "status": "todo"} for i in range(1, 8)]
-    plans, chunks, narration, reels, videos, prefetches = [], [], [], [], [], []
+    plans, chunks, narration, prefetches = [], [], [], []
 
     async def course(*args):
         return {"topics": topics, "taught": list(v3), "graphs": {}, "depth": "standard"}
@@ -38,17 +37,8 @@ def test_whiteboard_flows_do_not_auto_draft_render_or_buffer_reels(v3, monkeypat
         await asyncio.sleep(0)
         return chunk_reply()
 
-    async def reel_turn(goal, topic, prior=None, knowledge="", style=""):
-        reels.append(topic["title"])
-        await asyncio.sleep(0)
-        return reel_reply()
-
     async def voice(items):
         narration.extend(item["title"] for item in items if item["kind"] == "segment")
-
-    async def video(*args, **kwargs):
-        videos.append(args)
-        await asyncio.sleep(0)
 
     async def prefetch(*args, **kwargs):
         prefetches.append(args)
@@ -66,9 +56,6 @@ def test_whiteboard_flows_do_not_auto_draft_render_or_buffer_reels(v3, monkeypat
     monkeypatch.setattr(main, "warm_chunk", warm_chunk)
     monkeypatch.setattr(main, "plan_turn", plan)
     monkeypatch.setattr(main, "chunk_turn", chunk)
-    monkeypatch.setattr(main.agent, "reel_turn", reel_turn)
-    monkeypatch.setattr(main, "ensure_reel_video", video)
-    monkeypatch.setattr(reel_video, "render_reel_video", video)
     monkeypatch.setattr(main.tts, "warm_narration", voice)
 
     async def settled():
@@ -86,7 +73,7 @@ def test_whiteboard_flows_do_not_auto_draft_render_or_buffer_reels(v3, monkeypat
             await settled()
             assert v3 == {}
             assert plans == [] and chunks == []
-            assert reels == [] and videos == [] and prefetches == []
+            assert prefetches == []
 
             lesson = await client.post("/api/lessons", json={
                 "project_id": 1, "topic_id": "t6", "goal": "Learn caching",
@@ -96,17 +83,16 @@ def test_whiteboard_flows_do_not_auto_draft_render_or_buffer_reels(v3, monkeypat
             await settled()
             assert set(v3) == {"t6"}
             assert v3["t6"]["teaching_version"] == 3
-            assert not v3["t6"].get("reel")
             assert plans == ["Topic 6"] and chunks == ["Topic 6"]
             assert narration.count("Saved answers") == 1
             assert narration.count("Going stale") == 1
-            assert reels == [] and videos == [] and prefetches == []
+            assert prefetches == []
 
             stored = await client.get("/api/projects/1/lessons/t6")
             stored.raise_for_status()
             await settled()
             assert stored.json()["teaching_version"] == 3
-            assert reels == [] and videos == [] and prefetches == []
+            assert prefetches == []
 
             v3["t2"] = main._plan_draft(plan_reply(), "standard")
             reopened = await client.get("/api/projects/1/lessons/t2/episode")
@@ -115,7 +101,7 @@ def test_whiteboard_flows_do_not_auto_draft_render_or_buffer_reels(v3, monkeypat
             assert plans == ["Topic 6"]
             assert chunks == ["Topic 6", "Topic 2"]
             assert main._next_chunk(v3["t2"]) is None
-            assert reels == [] and videos == [] and prefetches == []
+            assert prefetches == []
 
             stream = await client.post("/api/lessons/stream", json={
                 "project_id": 1, "topic_id": "t6", "goal": "Learn caching",
@@ -124,14 +110,14 @@ def test_whiteboard_flows_do_not_auto_draft_render_or_buffer_reels(v3, monkeypat
             stream.raise_for_status()
             await settled()
             assert "event: done" in stream.text
-            assert reels == [] and videos == [] and prefetches == []
+            assert prefetches == []
 
             path = "/api/projects/1/topics/t1/complete"
             for response in await asyncio.gather(client.post(path), client.post(path)):
                 response.raise_for_status()
             await settled()
             assert set(v3) == {"t2", "t6"}
-            assert reels == [] and videos == [] and prefetches == []
+            assert prefetches == []
 
             async def append_event(user_id, project_id, topic_id, rev, client_id, make):
                 events = [
@@ -151,6 +137,6 @@ def test_whiteboard_flows_do_not_auto_draft_render_or_buffer_reels(v3, monkeypat
             await settled()
             assert next(topic for topic in topics if topic["id"] == "t2")["status"] == "done"
             assert set(v3) == {"t2", "t6"}
-            assert reels == [] and videos == [] and prefetches == []
+            assert prefetches == []
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=5))

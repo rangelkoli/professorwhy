@@ -1,16 +1,62 @@
 import json
+import re
 
-from .storyboard import (
-    FILLS,
-    _COORD_LIMIT,
-    _MAX_COMMANDS,
-    _MAX_PATH_LENGTH,
-    _MAX_PATHS,
-    _items,
-    _record,
-    _string,
-    _validate_path,
-)
+FILLS = "#fff8e7 #172c46 #3165df #e95339 #8fe3bd #ffcb48 #fafaf7 #ffffff #1f1f23 #6d4bd8 #2f7fb8 #2f8f5b #c98a2e #c0392b none".split()
+_MAX_PATHS = 8
+_MAX_PATH_LENGTH = 512
+_MAX_COMMANDS = 32
+_COORD_LIMIT = 150
+_PATH_ARITY = {"M": 2, "L": 2, "H": 1, "V": 1, "C": 6, "Q": 4, "Z": 0}
+_PATH_COMMAND = re.compile(r"([MLHVCQZ])")
+_PATH_SEPARATOR = re.compile(r" *, *| +")
+_COORD = re.compile(r"-?(?:[0-9]{1,3}(?:\.[0-9]{1,3})?|\.[0-9]{1,3})")
+
+
+def _record(value, at: str, required: set[str], optional: tuple[str, ...] = ()) -> dict:
+    if (
+        type(value) is not dict
+        or not required <= value.keys()
+        or value.keys() - required - set(optional)
+    ):
+        raise ValueError(f"{at} has missing or unexpected fields")
+    return value
+
+
+def _items(value, at: str, low: int, high: int) -> list:
+    if type(value) is not list or not low <= len(value) <= high:
+        raise ValueError(f"{at} must be an array with {low} to {high} items")
+    return value
+
+
+def _string(value, at: str, limit: int | None = None) -> str:
+    if type(value) is not str or not value.strip() or (limit is not None and len(value) > limit):
+        constraint = f" of at most {limit} characters" if limit is not None else ""
+        raise ValueError(f"{at} must be a nonempty string{constraint}")
+    return value
+
+
+def _validate_path(value, at: str) -> None:
+    path = _record(value, at, {"d", "fill"})
+    if _string(path["fill"], f"{at}.fill", 7).lower() not in FILLS:
+        raise ValueError(f"{at}.fill is outside the palette")
+    d = _string(path["d"], f"{at}.d", _MAX_PATH_LENGTH)
+    prefix, *parts = _PATH_COMMAND.split(d)
+    if prefix.strip(" ") or not parts or parts[0] != "M" or len(parts) > 2 * _MAX_COMMANDS:
+        raise ValueError(f"{at}.d must start with M and use at most {_MAX_COMMANDS} commands")
+    previous = ""
+    drawn = False
+    for cmd, args in zip(parts[::2], parts[1::2]):
+        args = args.strip(" ")
+        points = _PATH_SEPARATOR.split(args) if args else []
+        if len(points) != _PATH_ARITY[cmd] or (previous == "Z" and cmd != "M"):
+            raise ValueError(f"{at}.d has invalid arguments or placement for {cmd}")
+        if any(not _COORD.fullmatch(p) or abs(float(p)) > _COORD_LIMIT for p in points):
+            raise ValueError(f"{at}.d needs plain coordinates between -{_COORD_LIMIT} and {_COORD_LIMIT}")
+        drawn |= cmd not in ("M", "Z")
+        previous = cmd
+    if not drawn:
+        raise ValueError(f"{at}.d must draw geometry")
+
 
 _MAX_LABEL = 16
 _MIN_PATHS = 2
@@ -28,8 +74,8 @@ Each asset has exactly two fields, label and paths:
 
 Visual direction:
 - Give each topic one distinct, polished, custom vector illustration. Never repeat the same illustration for two topics. The cover may reuse a topic, but topic illustrations must differ from each other.
-- Match the storyboard's warm-paper editorial style: flat cut-paper silhouettes, bold readable masses, crisp clean edges, overlapping shapes, and no strokes, gradients, filters, shadows, textures, or background panels.
-- Use the storyboard palette only: {", ".join(FILLS)}. Anchor each illustration with #172c46 ink and #fff8e7 paper, plus one or two accents. Use at least two colors so shapes read on light and dark surfaces. Do not fill a full-canvas background rectangle.
+- Match a warm-paper editorial style: flat cut-paper silhouettes, bold readable masses, crisp clean edges, overlapping shapes, and no strokes, gradients, filters, shadows, textures, or background panels.
+- Use this palette only: {", ".join(FILLS)}. Anchor each illustration with #172c46 ink and #fff8e7 paper, plus one or two accents. Use at least two colors so shapes read on light and dark surfaces. Do not fill a full-canvas background rectangle.
 - Compose one concrete physical object, scene, or action per illustration. Show the mechanism as a recognizable thing, not an abstract blob or just the topic name. Use the cover for a simple project emblem or one representative topic.
 - Keep the family cohesive across the batch: the same flat geometric construction, similar visual weight and detail density, and consistent color roles. Vary silhouettes and accents so each topic feels specific.
 - Build recognizable forms from a large main silhouette, one or two supporting shapes, and small paper or ink highlights. Keep shapes large enough to read at thumbnail size. Avoid thin slivers, tiny detached marks, and clutter. Center the composition around (0, 0) and let the main mass span roughly 200 to 260 units.

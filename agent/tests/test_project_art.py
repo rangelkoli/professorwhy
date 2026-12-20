@@ -5,8 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from agent.graph import IN_DEPTH_REPLY_TOKENS
-from agent.project_art import PROJECT_ART_PROMPT, project_art_turn, validate_project_art
-from agent.storyboard import FILLS
+from agent.project_art import FILLS, PROJECT_ART_PROMPT, project_art_turn, validate_project_art
 
 
 def _path(d="M -80 -60 L 80 -60 L 80 60 L -80 60 Z", fill="#3165df"):
@@ -64,7 +63,7 @@ class ProjectArtValidationTest(unittest.TestCase):
         ]
         self.assertEqual(validate_project_art(full, topics), full)
 
-    def test_accepts_topic_id_alias_and_every_storyboard_palette_fill(self):
+    def test_accepts_topic_id_alias_and_every_palette_fill(self):
         topics = [{"topicId": "cache", "title": "Cache expiry"}]
         for fill in FILLS:
             with self.subTest(fill=fill):
@@ -211,7 +210,7 @@ class ProjectArtTurnTest(unittest.IsolatedAsyncioTestCase):
             "distinct",
             "2 to 8",
             "16 characters",
-            "storyboard",
+            "warm-paper",
             "#fff8e7",
             "#172c46",
             "answer",
