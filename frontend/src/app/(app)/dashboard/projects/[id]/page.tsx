@@ -269,7 +269,6 @@ async function ProjectDashboard({
                   projectId={project.id}
                   topicId={active.id}
                   topicTitle={active.title}
-                  graph={active.status === "todo" ? "no-lesson" : undefined}
                   known={active.status === "done"}
                   depth={project.depth}
                 />

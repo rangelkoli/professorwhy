@@ -1487,7 +1487,6 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.lesson-header-spacer,
 .lesson-header .sp {
   flex: 1 1 auto;
   min-width: 8px;
@@ -2876,7 +2875,6 @@
     flex: 1 1 auto;
   }
   .lesson-header .sp,
-  .lesson-header-spacer,
   .lesson-header .lesson-rail {
     display: none;
   }

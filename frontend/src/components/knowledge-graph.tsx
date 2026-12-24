@@ -94,7 +94,7 @@ export function KnowledgeGraph({
             : "This topic has no lesson yet. Open the whiteboard to write it; its concept map appears once it's saved."}
         </p>
         <Link
-          href="/dashboard/live"
+          href={`/dashboard/projects/${projectId}?topic=${topicId}`}
           className="mt-3 inline-flex rounded-sm text-sm font-medium text-brand underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
         >
           Open whiteboard

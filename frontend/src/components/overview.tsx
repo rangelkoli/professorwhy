@@ -72,7 +72,7 @@ export function Overview({ projects }: { projects: Project[] }) {
 
   return (
     <>
-      <h1 className="mb-6 text-3xl font-semibold tracking-tight">{lead ? "Pick up where you left off" : "Every lesson done"}</h1>
+      <h1 className="mb-6 text-3xl font-semibold tracking-tight">{!lead ? "Every lesson done" : lead.done > 0 ? "Pick up where you left off" : "Start your first lesson"}</h1>
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
         <AppUi>{[...(lead ? [nextLesson(lead)] : []), element(CourseGrid, {}, courses.map(courseCard))]}</AppUi>
         <aside aria-label="Reviews and progress" className="grid gap-6">

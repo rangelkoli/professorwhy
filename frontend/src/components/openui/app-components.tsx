@@ -159,7 +159,8 @@ export const CourseCard = defineComponent({
     const done = props.lessons.filter((lesson) => lesson === "done").length;
     const total = props.lessons.length;
     return (
-      <Card className="h-full rounded-2xl transition-shadow hover:shadow-md">
+      // OpenUI keys children by position, so without this a deleted card hands its state to the next one.
+      <Card key={props.projectId} className="h-full rounded-2xl transition-shadow hover:shadow-md">
         <CardHeader className="has-data-[slot=card-action]:grid-cols-[1fr_auto]">
           <div className="flex min-w-0 items-center gap-3">
             <Art
