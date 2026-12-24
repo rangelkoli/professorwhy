@@ -90,7 +90,7 @@ def test_turn_stops_after_max_steps_and_reports_stream_errors():
 
     async def broken(payload):
         yield chunk("Hel")
-        raise RuntimeError("Fireworks returned 500")
+        raise RuntimeError("OpenAI returned 500")
 
     events = run(live.turn_events([{"role": "user", "content": "hi"}], "", broken, "m"))
     assert events == [{"type": "text", "delta": "Hel"}, {"type": "error", "message": "Live turn failed"}]
@@ -102,7 +102,7 @@ def test_route_frames_each_event_as_sse_data(monkeypatch):
         yield {"type": "text", "delta": "Hi"}
         yield {"type": "done", "messages": [], "model": model, "first_token_ms": 1, "total_ms": 2}
 
-    monkeypatch.setenv("FIREWORKS_API_KEY", "test")
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
     monkeypatch.setattr(live, "turn_events", fake_events)
     app.dependency_overrides[chat_owner] = lambda: "user"
     try:

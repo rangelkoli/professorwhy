@@ -25,7 +25,7 @@ def post(monkeypatch, reply):
             raise reply
         return reply
 
-    monkeypatch.setenv("FIREWORKS_API_KEY", "test")
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
     monkeypatch.setattr(live_followups, "complete", fake_complete)
     app.dependency_overrides[chat_owner] = lambda: "user"
     try:

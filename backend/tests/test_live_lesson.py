@@ -256,8 +256,8 @@ def serve_chunks(monkeypatch, *steps, error=None):
         if error is not None:
             raise error
 
-    monkeypatch.setattr(live, "fireworks_chunks", lambda client, key: chunks)
-    monkeypatch.setenv("FIREWORKS_API_KEY", "test")
+    monkeypatch.setattr(live, "openai_chunks", lambda client, key: chunks)
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
     return payloads
 
 
@@ -705,7 +705,7 @@ def test_turn_sends_a_windowed_history_that_never_starts_on_a_tool_message(live_
 
 def test_aborted_or_unconfigured_turn_persists_nothing(live_state, monkeypatch):
     rev = install(live_state)
-    serve_chunks(monkeypatch, [chunk("Hel")], error=RuntimeError("Fireworks returned 500"))
+    serve_chunks(monkeypatch, [chunk("Hel")], error=RuntimeError("OpenAI returned 500"))
     res = post_turn(rev, action="ask", message="hi")
     assert res.status_code == 200
     events = read_sse(res.text)
@@ -713,8 +713,8 @@ def test_aborted_or_unconfigured_turn_persists_nothing(live_state, monkeypatch):
     assert live_state["appends"] == []
     assert live_state["live"] == {}
 
-    monkeypatch.delenv("FIREWORKS_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     res = post_turn(rev, action="ask", message="hi")
-    assert read_sse(res.text) == [{"type": "error", "message": "FIREWORKS_API_KEY is not set"}]
+    assert read_sse(res.text) == [{"type": "error", "message": "OPENAI_API_KEY is not set"}]
     assert live_state["appends"] == []
     assert live_state["live"] == {}

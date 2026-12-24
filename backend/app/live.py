@@ -1,4 +1,4 @@
-"""Realtime whiteboard tutor: one streamed agentic turn over Fireworks' OpenAI-compatible API."""
+"""Realtime whiteboard tutor: one streamed agentic turn over the OpenAI API."""
 
 import json
 import logging
@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-URL = "https://api.fireworks.ai/inference/v1/chat/completions"
+URL = "https://api.openai.com/v1/chat/completions"
 MAX_STEPS = 10
 
 COLOR = {"type": "string", "description": "CSS color, e.g. #2563eb"}
@@ -297,13 +297,13 @@ class ToolCalls:
 Chunks = Callable[[dict], AsyncIterator[dict]]
 
 
-def fireworks_chunks(client: httpx.AsyncClient, key: str) -> Chunks:
+def openai_chunks(client: httpx.AsyncClient, key: str) -> Chunks:
     async def chunks(payload: dict) -> AsyncIterator[dict]:
         headers = {"Authorization": f"Bearer {key}", "Accept": "text/event-stream"}
         async with client.stream("POST", URL, json=payload, headers=headers) as response:
             if response.status_code != 200:
                 body = (await response.aread()).decode(errors="replace")[:300]
-                raise RuntimeError(f"Fireworks returned {response.status_code}: {body}")
+                raise RuntimeError(f"OpenAI returned {response.status_code}: {body}")
             async for line in response.aiter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -334,10 +334,10 @@ async def turn_events(
         for _ in range(MAX_STEPS):
             calls = ToolCalls({t["function"]["name"] for t in tools})
             text = ""
-            # Thinking first costs about 4.5 s before the first spoken token; "none" measured 0.5 s.
+            # Reasoning would delay the first spoken token.
             payload = {
                 "model": model, "messages": history + added, "tools": tools, "stream": True,
-                "max_tokens": 8192, "reasoning_effort": "none",
+                "max_completion_tokens": 8192, "reasoning_effort": "none",
             }
             async for chunk in chunks(payload):
                 delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
@@ -378,7 +378,7 @@ def sse(event: dict) -> str:
     return f"data: {json.dumps(event)}\n\n"
 
 
-DEFAULT_MODEL = "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
+DEFAULT_MODEL = "gpt-6.1-terra"
 
 
 def model_name() -> str:
@@ -398,14 +398,14 @@ async def turn_stream(
     on_done: Callable[[dict], Awaitable[None]] | None = None,
     extra_tools: Sequence[dict] = (),
 ) -> AsyncIterator[str]:
-    """SSE frames for one live turn: the Fireworks key check, client and turn_events."""
-    key = os.getenv("FIREWORKS_API_KEY")
+    """SSE frames for one live turn: the OpenAI key check, client and turn_events."""
+    key = os.getenv("OPENAI_API_KEY")
     if not key:
-        yield sse({"type": "error", "message": "FIREWORKS_API_KEY is not set"})
+        yield sse({"type": "error", "message": "OPENAI_API_KEY is not set"})
         return
     model = model_name()
     async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=5)) as client:
-        chunks = fireworks_chunks(client, key)
+        chunks = openai_chunks(client, key)
         events = (
             turn_events(messages, board, chunks, model, context, extra_tools)
             if context or extra_tools

@@ -98,7 +98,7 @@ export const initialLiveView = (): LiveView => ({
 });
 
 /**
- * One voice conversation with the Fireworks whiteboard tutor. Every state change goes through
+ * One voice conversation with the whiteboard tutor. Every state change goes through
  * `transition` from lib/live. Capture identity owns mic permission; turn generations reject stale
  * transcription and replies without closing the continuous mic.
  */

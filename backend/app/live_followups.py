@@ -53,14 +53,14 @@ async def complete(payload: dict, key: str) -> str:
 
 @router.post("/api/live/followups", dependencies=[Depends(throttle("live", 40))])
 async def live_followups(req: LiveRequest) -> dict:
-    key = os.getenv("FIREWORKS_API_KEY")
+    key = os.getenv("OPENAI_API_KEY")
     if not key:
         return {"suggestions": []}
     messages = [m.model_dump(exclude_none=True) for m in req.messages]
     payload = {
-        "model": os.getenv("LIVE_FOLLOWUP_MODEL") or "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast",
+        "model": os.getenv("LIVE_FOLLOWUP_MODEL") or "gpt-6-luna",
         "messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": transcript(messages, req.board)}],
-        "max_tokens": 200,
+        "max_completion_tokens": 200,
         "reasoning_effort": "none",
         "response_format": {"type": "json_object"},
     }

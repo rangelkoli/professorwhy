@@ -10,8 +10,7 @@ import openai
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
-BASE_URL = "https://api.fireworks.ai/inference/v1"
-MODEL = os.getenv("FIREWORKS_MODEL", "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast")
+MODEL = os.getenv("OPENAI_MODEL") or "gpt-6.1-terra"
 
 PROBE_PROMPT = """You find out what a learner already understands before a course is planned for them. You are given their goal and the exchange so far. Reply with exactly one JSON object: a clarifying question, a quiz question, or your conclusion.
 
@@ -542,9 +541,9 @@ def _new_llm(max_tokens: int, model: str = MODEL) -> ChatOpenAI:
     # ponytail: placeholder key keeps the keyless wiring self-check constructible
     return ChatOpenAI(
         model=model,
-        base_url=BASE_URL,
-        api_key=SecretStr(os.getenv("FIREWORKS_API_KEY") or "not-set"),
+        api_key=SecretStr(os.getenv("OPENAI_API_KEY") or "not-set"),
         max_tokens=max_tokens,
+        reasoning_effort="low",
         # A non-streaming reply sends no bytes until it is done, so read covers the whole generation.
         timeout=openai.Timeout(120 if max_tokens <= SMALL_REPLY_TOKENS else 600, connect=5),
         max_retries=1,
@@ -573,7 +572,7 @@ def _structured_llm(depth: str):
     tokens = IN_DEPTH_REPLY_TOKENS if depth == "in_depth" else LESSON_REPLY_TOKENS
     return _llm(tokens).bind(
         response_format={"type": "json_object"},
-        extra_body={"reasoning_effort": "low" if depth == "standard" else "medium"},
+        reasoning_effort="low" if depth == "standard" else "medium",
     )
 
 

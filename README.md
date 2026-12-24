@@ -70,7 +70,7 @@ flowchart TB
 
     subgraph External["External services"]
         direction LR
-        FW["Fireworks AI<br/>OpenAI-compatible inference"]
+        OA["OpenAI API<br/>model inference"]
         PPLX["Perplexity<br/>search + page context"]
         TTS["TTS<br/>Cartesia · Gemini · Deepgram · Kokoro"]
         STT["STT<br/>Deepgram · Gemini · whisper"]
@@ -81,8 +81,8 @@ flowchart TB
     Browser -- "HTTPS + SSE, bearer session token" --> Auth
     API --> Graph
     Art --> PArt
-    Graph --> FW
-    LiveR -- "httpx streaming tool calls" --> FW
+    Graph --> OA
+    LiveR -- "httpx streaming tool calls" --> OA
     Search --> PPLX
     Voice --> TTS
     Voice --> STT
@@ -93,7 +93,7 @@ flowchart TB
 
 1. The browser signs in with Clerk and sends its session token as a bearer header to FastAPI. `require_auth` verifies it, and every query is scoped by the Clerk user id.
 2. Route handlers in `main.py` validate input with Pydantic models, read and write Postgres through `db.py`, and call into the agent for model work.
-3. Agent functions build a prompt, call a Fireworks model through `ChatOpenAI`, and parse a single JSON object from the reply. General chat runs a real LangGraph loop (`model ⇄ tools`) with `web_search`, `fetch_url`, and `word_count`.
+3. Agent functions build a prompt, call an OpenAI model through `ChatOpenAI`, and parse a single JSON object from the reply. General chat runs a real LangGraph loop (`model ⇄ tools`) with `web_search`, `fetch_url`, and `word_count`.
 4. Long outputs stream back as server-sent events. This covers lesson generation, live whiteboard turns, chat replies, and audio.
 5. Pure modules hold the rules that must not depend on a model. `episode.py` folds lesson events into a session and enforces that checks only ask about concepts already taught. `review.py` runs FSRS. `style.py` infers teaching style. `canvas.py` validates board edits. `simulations.py` validates declarative demos.
 
@@ -108,7 +108,7 @@ sequenceDiagram
     participant FE as Lesson player
     participant API as FastAPI
     participant AG as agent
-    participant FW as Fireworks
+    participant OA as OpenAI
     participant DB as Postgres
 
     L->>FE: Open topic
@@ -116,8 +116,8 @@ sequenceDiagram
     API->>DB: Stored lesson?
     alt Not generated yet
         API->>AG: plan_turn(goal, topic, prior)
-        AG->>FW: Plan + chunk 1
-        FW-->>AG: concepts, chunk outline, first segment + check
+        AG->>OA: Plan + chunk 1
+        OA-->>AG: concepts, chunk outline, first segment + check
         AG-->>API: Validated chunk
         API->>DB: Save lesson (teaching_version 3)
     end
@@ -131,7 +131,7 @@ sequenceDiagram
     alt Wrong answer or "lost me"
         FE->>API: POST /lessons/{topic}/detour
         API->>AG: detour_turn(concept, level, reason)
-        AG->>FW: Simpler reteach scene
+        AG->>OA: Simpler reteach scene
         API-->>FE: Detour, then return to next chunk
     end
     L->>FE: Teach-back at the end
@@ -142,17 +142,17 @@ sequenceDiagram
 
 ### Live whiteboard turn
 
-The live tutor bypasses LangGraph and talks to Fireworks' streaming chat API directly with `httpx`. This keeps first-token latency low. Each step is one spoken sentence plus the tool calls that draw it. The frontend applies drawing calls to a tldraw canvas as they arrive. It runs `run_simulation` code inside a QuickJS WASM sandbox with memory, stack, and time limits.
+The live tutor bypasses LangGraph and talks to the OpenAI streaming chat API directly with `httpx`. This keeps first-token latency low. Each step is one spoken sentence plus the tool calls that draw it. The frontend applies drawing calls to a tldraw canvas as they arrive. It runs `run_simulation` code inside a QuickJS WASM sandbox with memory, stack, and time limits.
 
 ```mermaid
 sequenceDiagram
     participant FE as Live board
     participant API as /api/live/turn
-    participant FW as Fireworks (LIVE_MODEL)
+    participant OA as OpenAI (LIVE_MODEL)
     FE->>API: messages + board listing
     loop up to 6 steps
-        API->>FW: stream chat with tools
-        FW-->>API: sentence + tool calls
+        API->>OA: stream chat with tools
+        OA-->>API: sentence + tool calls
         API-->>FE: SSE text and tool events
         FE->>FE: speak sentence, draw_shape / draw_arrow / animate_flow / highlight / run_simulation / pan_to
     end
@@ -193,7 +193,7 @@ stop.sh     free ports 8000 and 3000
 
 ## Run locally
 
-Prerequisites: [uv](https://docs.astral.sh/uv/), Node 20+, a [Neon](https://neon.tech) Postgres database, a Clerk application, and a Fireworks API key.
+Prerequisites: [uv](https://docs.astral.sh/uv/), Node 20+, a [Neon](https://neon.tech) Postgres database, a Clerk application, and an OpenAI API key.
 
 ```bash
 cp backend/.env.example backend/.env           # fill in the keys below
@@ -219,9 +219,10 @@ Backend (`backend/.env`):
 | --- | --- |
 | `DATABASE_URL` | Neon connection string. Backend only, never ship it to the frontend. |
 | `CLERK_SECRET_KEY` | Verifies session tokens. |
-| `FIREWORKS_API_KEY` | Model inference. |
-| `FIREWORKS_MODEL` | Agent model. Defaults to `accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast`. |
-| `LIVE_MODEL` | Live whiteboard model. Defaults to `accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast`. |
+| `OPENAI_API_KEY` | Model inference. |
+| `OPENAI_MODEL` | Agent model. Defaults to `gpt-6.1-terra`. |
+| `LIVE_MODEL` | Live whiteboard model. Defaults to `gpt-6.1-terra`. It must accept `reasoning_effort: "none"`. |
+| `LIVE_FOLLOWUP_MODEL` | Follow-up chips on the live whiteboard. Defaults to `gpt-6-luna`. |
 | `FRONTEND_ORIGIN` | CORS origin, and the only `azp` the backend accepts on session tokens. Must match the browser origin exactly, with no trailing slash. |
 | `API_DOCS` | Set to `1` to serve `/docs` and `/openapi.json`. Off by default. |
 | `PERPLEXITY_API_KEY` | Web search and page fetch for the agent. |
@@ -259,6 +260,6 @@ Add a `@tool` function in `agent/src/agent/graph.py` and append it to `TOOLS`. E
 Built during the Fireworks Ultra-fast Buildathon, Dec 14 to 20 2026, in the Indie track.
 
 - **Fireworks Nexus.** Built with the Claude Code coding agent connected through Fireworks Nexus (`nexus claude`) on Nexus Auto for the duration of the build week. Nexus drove the scaffold, the Next.js chat UI and dashboard, the React Flow whiteboard, the LangGraph agent, and the adaptive probe.
-- **Runtime inference is separate.** The shipped app calls the Fireworks inference API directly for its own model calls (`agent/src/agent/graph.py` and `backend/app/live.py`). That is product behavior, not the Nexus usage above.
+- **Runtime inference is separate.** During the buildathon the app called the Fireworks inference API directly for its own model calls. It now calls the OpenAI API from the same two places (`agent/src/agent/graph.py` and `backend/app/live.py`). That is product behavior, not the Nexus usage above.
 - **Assets.** The layered hero painting in `frontend/public/alpine/` and `frontend/public/sun.webp` is AI-generated for this project. No third-party images, fonts, or datasets are used.
 - **AI assistance.** AI coding assistants were used throughout, as disclosed above. All results in this README are measured by running the checks it lists.
