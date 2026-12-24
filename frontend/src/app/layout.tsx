@@ -1,9 +1,9 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono, Shantell_Sans } from "next/font/google";
+import { Gabarito, Geist, Geist_Mono, Shantell_Sans } from "next/font/google";
 
 import { ThemeInit } from "@/components/theme-toggle";
 
-// ponytail: the landing page draws in Gabarito and Shantell only, so the app fonts load when used
+// ponytail: the landing page draws in Gabarito and Shantell only, so Geist loads when used
 const geistSans = Geist({
   variable: "--font-geist-sans",
   subsets: ["latin"],
@@ -18,6 +18,12 @@ const geistMono = Geist_Mono({
 
 const shantellSans = Shantell_Sans({
   variable: "--font-shantell-sans",
+  subsets: ["latin"],
+});
+
+// Headings share the landing page's face, so signing in does not change typeface.
+const gabarito = Gabarito({
+  variable: "--font-gabarito",
   subsets: ["latin"],
 });
 
@@ -43,7 +49,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${geistSans.variable} ${geistMono.variable} ${shantellSans.variable} h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} ${shantellSans.variable} ${gabarito.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
         <ThemeInit />
