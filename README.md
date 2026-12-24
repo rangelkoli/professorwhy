@@ -223,7 +223,7 @@ Backend (`backend/.env`):
 | `CLERK_SECRET_KEY` | Verifies session tokens. |
 | `OPENAI_API_KEY` | Model inference. |
 | `OPENAI_MODEL` | Agent model. Defaults to `gpt-6.1-terra`. |
-| `LIVE_MODEL` | Live whiteboard model. Defaults to `gpt-6.1-terra`. It must accept `reasoning_effort: "none"`. |
+| `LIVE_MODEL` | Live whiteboard model. Defaults to `gpt-6-sol`. It must accept tools with `reasoning_effort: "none"` on Chat Completions, which `gpt-6.1-terra` does not document. |
 | `LIVE_FOLLOWUP_MODEL` | Follow-up chips on the live whiteboard. Defaults to `gpt-6-luna`. |
 | `FRONTEND_ORIGIN` | CORS origin, and the only `azp` the backend accepts on session tokens. Must match the browser origin exactly, with no trailing slash. |
 | `API_DOCS` | Set to `1` to serve `/docs` and `/openapi.json`. Off by default. |
