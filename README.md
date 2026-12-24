@@ -181,6 +181,8 @@ sequenceDiagram
 frontend/   Next.js 16 App Router, React 19, Tailwind 4, Clerk, tldraw, React Flow, BlockNote, KaTeX
   src/app/          (marketing) landing page and (app) dashboard routes
   src/components/   lesson player, live board, roadmap, mastery map, notes, review UI
+    ui/             shadcn/ui primitives
+    openui/         OpenUI library for the home and project screens, built on ui/
   src/lib/          API clients and pure logic, each with a node:test file beside it
 backend/    FastAPI app, Postgres access, voice, domain rules
   app/              routes and modules listed in the diagram
@@ -237,11 +239,11 @@ Local Kokoro TTS downloads its ONNX model on first use. Local whisper STT needs 
 ## Checks
 
 ```bash
-cd backend && uv run pytest -q                          # 854 passed, 25 skipped
+cd backend && uv run pytest -q                          # 812 passed, 23 skipped
 uv run python -m pytest -q ../agent/tests               # agent tests
 uv run python ../agent/src/agent/graph.py               # agent wiring self-check
 uv run python ../agent/src/agent/search.py              # search parsing self-check
-cd frontend && node --test src/lib/*.test.mjs           # 298 passed
+cd frontend && node --test 'src/**/*.test.mjs'          # 325 passed
 npm run build
 ```
 

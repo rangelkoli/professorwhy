@@ -28,7 +28,7 @@ import type { Project, Topic, TopicStatus } from "@/lib/projects";
 export function TopicMark({ status }: { status: TopicStatus }) {
   if (status === "done") {
     return (
-      <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white">
+      <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-success text-card">
         <Check className="size-3" strokeWidth={2.5} />
       </span>
     );
@@ -54,7 +54,7 @@ const LOOP =
   "M 9 3 C 40 -2, 88 -3, 97 9 C 102 32, 102 78, 95 93 C 72 102, 22 102, 4 94 C -2 74, -3 22, 3 8 C 5 3, 10 1, 17 0";
 
 const STATUS_CLASS: Record<TopicStatus, string> = {
-  done: "border-emerald-600/35",
+  done: "border-success/35",
   current: "border-border",
   todo: "border-border",
 };
@@ -215,9 +215,9 @@ const RoadmapEdge = memo(function RoadmapEdge({
         strokeWidth={2}
         strokeLinecap="round"
         strokeLinejoin="round"
-        className={done ? "stroke-emerald-600/70" : "stroke-foreground/30"}
+        className={done ? "stroke-success/70" : "stroke-foreground/30"}
       />
-      <polygon points={arrow} className={done ? "fill-emerald-600/70" : "fill-foreground/40"} />
+      <polygon points={arrow} className={done ? "fill-success/70" : "fill-foreground/40"} />
     </g>
   );
 });

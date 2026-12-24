@@ -7,6 +7,11 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { LessonPreparation } from "@/components/lesson-preparation";
 import { ProjectIllustration } from "@/components/project-illustration";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { WhiteboardPanel } from "@/components/whiteboard";
 import { promptScene } from "@/lib/scene";
 import {
@@ -84,29 +89,29 @@ function RecallCard({
   return (
     <>
       <WhiteboardPanel scene={promptScene(title, "From memory")} preview title={title} />
-      <div className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
-        <p className="text-xs font-medium text-muted-foreground">Recall</p>
-        <label htmlFor={`recall-${topicId}`} className="mt-1 block font-medium text-pretty">
+      <Card className="gap-0 rounded-2xl px-4">
+        <p className="font-medium text-muted-foreground">Recall</p>
+        <Label htmlFor={`recall-${topicId}`} className="mt-1 block text-base leading-normal text-pretty">
           {recall.prompt}
-        </label>
-        <textarea
+        </Label>
+        <Textarea
           id={`recall-${topicId}`}
           value={value}
           rows={5}
           maxLength={5000}
           onChange={(event) => onChange(event.target.value)}
           placeholder="In your own words, without opening the lesson."
-          className="mt-3 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
+          className="mt-3 min-h-32 resize-y"
         />
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          <Button variant="ghost" size="sm" onClick={onSkip}>
+          <Button variant="ghost" onClick={onSkip}>
             Skip recall
           </Button>
-          <Button disabled={!value.trim()} onClick={onContinue}>
+          <Button className="h-10 px-4" disabled={!value.trim()} onClick={onContinue}>
             Continue to questions
           </Button>
         </div>
-      </div>
+      </Card>
     </>
   );
 }
@@ -137,79 +142,85 @@ export function CheckCard({
   const questionId = `check-${topicId}-${checkIndex}`;
   const answerAt = order.indexOf(check.answer);
   return (
-    <div className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
-      {topicTitle && <p className="mb-1 text-xs font-medium text-muted-foreground">{topicTitle}</p>}
-      <p id={questionId} className="font-medium text-pretty">
+    <Card className="gap-0 rounded-2xl px-4">
+      {topicTitle && <p className="mb-1 font-medium text-muted-foreground">{topicTitle}</p>}
+      <p id={questionId} className="text-base font-medium text-pretty">
         {topicTitle && <span className="sr-only">{topicTitle}: </span>}
         {check.question}
       </p>
-      <div role="group" aria-labelledby={questionId} className="mt-3 grid gap-2">
+      <RadioGroup
+        aria-labelledby={questionId}
+        value={pick.choice === undefined ? "" : String(pick.choice)}
+        disabled={locked}
+        onValueChange={(value) => onPick({ choice: Number(value) })}
+        className="mt-3"
+      >
         {order.map((stored, o) => {
           const right = answered && o === answerAt;
           const mine = answered && o === pick.choice;
           const wrong = mine && !correct;
           const tone = right
-            ? "border-emerald-600 text-emerald-700 dark:text-emerald-400"
+            ? "border-success text-success"
             : wrong
               ? "border-destructive text-destructive"
               : !answered && o === pick.choice
-                ? "border-foreground"
-                : "border-border";
+                ? "border-primary bg-primary/5"
+                : "";
           return (
-            <button
+            <Label
               key={stored}
-              type="button"
-              disabled={locked}
-              aria-pressed={o === pick.choice}
-              onClick={() => onPick({ choice: o })}
-              className={`flex items-start gap-3 rounded-lg border px-3 py-2 text-left text-sm transition-colors disabled:cursor-default ${tone} ${
-                answered && !right && !wrong ? "opacity-50" : ""
-              }`}
+              className={`items-start gap-3 rounded-lg border px-3 py-2.5 leading-5 font-normal transition-colors ${
+                locked ? "" : "cursor-pointer hover:border-foreground/25"
+              } ${tone} ${answered && !right && !wrong ? "opacity-50" : ""}`}
             >
-              <span className="font-mono text-xs text-muted-foreground">{LETTERS[o]}</span>
+              <RadioGroupItem value={String(o)} className="mt-0.5 disabled:opacity-100" />
+              <span className="font-mono text-muted-foreground">{LETTERS[o]}</span>
               <span className="flex-1">{check.options[stored]}</span>
               {answered && (right || mine) && (
-                <span className="shrink-0 text-xs font-medium">
+                <span className="shrink-0 font-medium">
                   {right ? "Correct answer" : "Your answer"}
                   {right && mine ? " (yours)" : ""}
                 </span>
               )}
-            </button>
+            </Label>
           );
         })}
-      </div>
+      </RadioGroup>
       {!answered && (
-        <div role="group" aria-label="How sure are you?" className="mt-3 flex flex-wrap gap-1.5">
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          aria-label="How sure are you?"
+          value={pick.confidence ?? ""}
+          disabled={locked}
+          onValueChange={(value) => {
+            if (value) onPick({ confidence: value as Confidence });
+          }}
+          className="mt-3 flex-wrap"
+        >
           {CONFIDENCE.map(({ value, label }) => (
-            <button
+            <ToggleGroupItem
               key={value}
-              type="button"
-              aria-pressed={pick.confidence === value}
-              disabled={locked}
-              onClick={() => onPick({ confidence: value })}
-              className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
-                pick.confidence === value
-                  ? "border-foreground bg-foreground text-background"
-                  : "border-border text-muted-foreground hover:text-foreground"
-              }`}
+              value={value}
+              className="data-[state=on]:border-primary data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
             >
               {label}
-            </button>
+            </ToggleGroupItem>
           ))}
-        </div>
+        </ToggleGroup>
       )}
       {answered && check.scene && (
         <WhiteboardPanel scene={check.scene} preview title={topicTitle} className="mt-3" />
       )}
       {answered && (
         <p className="mt-3 text-sm text-muted-foreground">
-          <strong className={correct ? "text-emerald-700 dark:text-emerald-400" : "text-destructive"}>
+          <strong className={correct ? "text-success" : "text-destructive"}>
             {correct ? "Right." : "Not quite."}
           </strong>{" "}
           {check.explanation}
         </p>
       )}
-    </div>
+    </Card>
   );
 }
 
@@ -224,10 +235,10 @@ function ResultCard({
 }) {
   const rightCount = result.checks.filter((item) => item.correct).length;
   return (
-    <div
+    <Card
       ref={resultRef}
       tabIndex={-1}
-      className="rounded-xl bg-card p-4 ring-1 ring-foreground/10 focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
+      className="gap-0 rounded-2xl px-4 focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
     >
       {topic.scene && <WhiteboardPanel scene={topic.scene} preview title={topic.title} className="mb-3" />}
       <p className="text-sm font-medium">
@@ -242,11 +253,11 @@ function ResultCard({
       </ul>
       {result.recall && (
         <div className="mt-3 mb-3">
-          <p className="text-xs font-medium text-muted-foreground">Your recall</p>
+          <p className="text-sm font-medium text-muted-foreground">Your recall</p>
           <ul className="mt-1 grid gap-1 text-sm">
             {result.recall.ideas.map((item) => (
               <li key={item.idea}>
-                <strong className={item.status === "present" ? "text-emerald-700 dark:text-emerald-400" : "text-destructive"}>
+                <strong className={item.status === "present" ? "text-success" : "text-destructive"}>
                   {IDEA_STATUS[item.status]}:
                 </strong>{" "}
                 {item.idea}
@@ -262,7 +273,7 @@ function ResultCard({
       <p className="mt-1 text-sm text-muted-foreground">
         Next review {new Date(result.next_due).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.
       </p>
-    </div>
+    </Card>
   );
 }
 
@@ -278,8 +289,8 @@ function CalibrationNote({
   const summary = calibrationSummary(picks, results);
   if (summary.confidentWrong === 0 && summary.guessingRight === 0) return null;
   return (
-    <div className={`rounded-xl bg-card p-4 ring-1 ring-foreground/10${className ? ` ${className}` : ""}`}>
-      <p className="text-xs font-medium text-muted-foreground">Calibration</p>
+    <Card className={`gap-0 rounded-2xl px-4 ${className ?? ""}`}>
+      <p className="font-medium text-muted-foreground">Calibration</p>
       {summary.confidentWrong > 0 && (
         <p className="mt-1 text-sm">
           {summary.confidentWrong} confident and wrong. A confident miss is a misconception worth fixing.
@@ -290,7 +301,7 @@ function CalibrationNote({
           {summary.guessingRight} guessing and right. A lucky guess still needs practice.
         </p>
       )}
-    </div>
+    </Card>
   );
 }
 
@@ -395,7 +406,7 @@ function TopicReview({
 
   return (
     <section aria-label={topic.title} className="grid gap-4 pb-6">
-      <p className="text-xs text-muted-foreground">{topic.title}</p>
+      <p className="text-sm text-muted-foreground">{topic.title}</p>
 
       {topic.recall && stage === "recall" && (
         <RecallCard
@@ -420,22 +431,23 @@ function TopicReview({
           {topic.recall && stage === "quiz" && (
             <p className="text-sm text-muted-foreground">
               {skipRecall ? "Recall skipped." : "Recall saved."}{" "}
-              <button
+              <Button
                 type="button"
-                className="rounded-sm underline underline-offset-2 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
+                variant="link"
+                className="px-1"
                 onClick={() => {
                   setSkipRecall(false);
                   setStage("recall");
                 }}
               >
                 {skipRecall ? "Write it instead" : "Edit recall"}
-              </button>
+              </Button>
             </p>
           )}
 
           {(stage === "quiz" || stage === "feedback") && current && (
             <>
-              <p className="text-xs font-medium text-muted-foreground">
+              <p className="text-sm font-medium text-muted-foreground">
                 Question {step + 1} of {total}
               </p>
               <CheckCard
@@ -478,16 +490,17 @@ function TopicReview({
           <p role="alert" className="text-sm text-destructive">
             {error.text}{" "}
             {error.editRecall && (
-              <button
+              <Button
                 type="button"
-                className="rounded-sm underline underline-offset-2 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
+                variant="link"
+                className="px-1"
                 onClick={() => {
                   setError(null);
                   setStage("recall");
                 }}
               >
                 Edit recall
-              </button>
+              </Button>
             )}
           </p>
         )}
@@ -497,43 +510,43 @@ function TopicReview({
         {stage === "result" ? (
           <>
             <span />
-            <Button onClick={onAdvance}>{last ? doneLabel : "Next topic"}</Button>
+            <Button className="h-10 px-4" onClick={onAdvance}>{last ? doneLabel : "Next topic"}</Button>
           </>
         ) : (
           <>
             <div className="flex items-center gap-2">
               {stage !== "feedback" && (
-                <Button variant="ghost" size="sm" disabled={saving} onClick={onAdvance}>
+                <Button variant="ghost" disabled={saving} onClick={onAdvance}>
                   {skipLabel}
                 </Button>
               )}
               {(stage === "feedback" || stage === "quiz") && step > 0 && (
-                <Button variant="ghost" size="sm" disabled={saving} onClick={() => setStep(step - 1)}>
+                <Button variant="ghost" disabled={saving} onClick={() => setStep(step - 1)}>
                   Back
                 </Button>
               )}
             </div>
             {stage === "quiz" ? (
               total === 0 ? (
-                <Button onClick={onAdvance}>{last ? doneLabel : "Next topic"}</Button>
+                <Button className="h-10 px-4" onClick={onAdvance}>{last ? doneLabel : "Next topic"}</Button>
               ) : lastQuestion ? (
                 error?.reload ? (
-                  <Button onClick={() => window.location.reload()}>Reload</Button>
+                  <Button className="h-10 px-4" onClick={() => window.location.reload()}>Reload</Button>
                 ) : (
-                  <Button disabled={!ready || saving} onClick={submit}>
+                  <Button className="h-10 px-4" disabled={!ready || saving} onClick={submit}>
                     {saving ? "Saving…" : error ? "Retry" : "Submit"}
                   </Button>
                 )
               ) : (
-                <Button disabled={!currentAnswered || saving} onClick={() => setStep(step + 1)}>
+                <Button className="h-10 px-4" disabled={!currentAnswered || saving} onClick={() => setStep(step + 1)}>
                   Next
                 </Button>
               )
             ) : stage === "feedback" ? (
               lastQuestion ? (
-                <Button onClick={() => setStage("result")}>See results</Button>
+                <Button className="h-10 px-4" onClick={() => setStage("result")}>See results</Button>
               ) : (
-                <Button onClick={() => setStep(step + 1)}>Next</Button>
+                <Button className="h-10 px-4" onClick={() => setStep(step + 1)}>Next</Button>
               )
             ) : null}
           </>
@@ -697,7 +710,7 @@ function MultiTopicReview({
       if (topic.recall) {
         return (
           <section aria-label={topic.title} className="grid gap-4 pb-6">
-            <p className="text-xs text-muted-foreground">{topic.title}</p>
+            <p className="text-sm text-muted-foreground">{topic.title}</p>
             <RecallCard
               topicId={topic.topic_id}
               title={topic.title}
@@ -714,7 +727,7 @@ function MultiTopicReview({
               }}
             />
             <div className="sticky bottom-0 z-10 flex items-center justify-between gap-3 bg-background/95 py-2 backdrop-blur">
-              <Button variant="ghost" size="sm" onClick={() => skipTopic(topic)}>
+              <Button variant="ghost" onClick={() => skipTopic(topic)}>
                 {skipLabel}
               </Button>
             </div>
@@ -728,7 +741,7 @@ function MultiTopicReview({
   if (editTopic?.recall) {
     return (
       <section aria-label={editTopic.title} className="grid gap-4 pb-6">
-        <p className="text-xs text-muted-foreground">{editTopic.title}</p>
+        <p className="text-sm text-muted-foreground">{editTopic.title}</p>
         <RecallCard
           topicId={editTopic.topic_id}
           title={editTopic.title}
@@ -759,7 +772,7 @@ function MultiTopicReview({
             if (!result) return null;
             return (
               <div key={topic.topic_id} className="grid gap-2">
-                <h2 className="text-xs font-medium text-muted-foreground">{topic.title}</h2>
+                <h2 className="text-lg font-semibold">{topic.title}</h2>
                 <ResultCard topic={topic} result={result} />
                 <ProjectIllustration
                   projectId={projectId}
@@ -785,7 +798,7 @@ function MultiTopicReview({
           )}
           {current && (
             <>
-              <p className="text-xs font-medium text-muted-foreground">
+              <p className="text-sm font-medium text-muted-foreground">
                 Question {step + 1} of {total}
               </p>
               <CheckCard
@@ -811,16 +824,17 @@ function MultiTopicReview({
           <p role="alert" className="text-sm text-destructive">
             {error.text}{" "}
             {error.editRecall && error.topicId && (
-              <button
+              <Button
                 type="button"
-                className="rounded-sm underline underline-offset-2 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
+                variant="link"
+                className="px-1"
                 onClick={() => {
                   setEditingRecall(error.topicId ?? null);
                   setError(null);
                 }}
               >
                 Edit recall
-              </button>
+              </Button>
             )}
           </p>
         )}
@@ -830,32 +844,32 @@ function MultiTopicReview({
         {phase === "results" ? (
           <>
             <span />
-            <Button onClick={onDone}>{doneLabel}</Button>
+            <Button className="h-10 px-4" onClick={onDone}>{doneLabel}</Button>
           </>
         ) : (
           <>
             <div className="flex items-center gap-2">
-              <Button variant="ghost" size="sm" disabled={saving} onClick={onDone}>
+              <Button variant="ghost" disabled={saving} onClick={onDone}>
                 {skipLabel}
               </Button>
               {step > 0 && (
-                <Button variant="ghost" size="sm" disabled={saving} onClick={() => setStep(step - 1)}>
+                <Button variant="ghost" disabled={saving} onClick={() => setStep(step - 1)}>
                   Back
                 </Button>
               )}
             </div>
             {total === 0 ? (
-              <Button onClick={onDone}>{doneLabel}</Button>
+              <Button className="h-10 px-4" onClick={onDone}>{doneLabel}</Button>
             ) : lastQuestion ? (
               error?.reload ? (
-                <Button onClick={() => window.location.reload()}>Reload</Button>
+                <Button className="h-10 px-4" onClick={() => window.location.reload()}>Reload</Button>
               ) : (
-                <Button disabled={!ready || saving} onClick={submit}>
+                <Button className="h-10 px-4" disabled={!ready || saving} onClick={submit}>
                   {saving ? "Saving…" : error ? "Retry" : "Submit"}
                 </Button>
               )
             ) : (
-              <Button disabled={!currentAnswered || saving} onClick={() => setStep(step + 1)}>
+              <Button className="h-10 px-4" disabled={!currentAnswered || saving} onClick={() => setStep(step + 1)}>
                 Next
               </Button>
             )}
@@ -895,11 +909,11 @@ export function ReviewSession({
     return (
       <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col overflow-y-auto px-4 pt-10 pb-0">
         {showCount && (
-          <p className="text-xs font-medium text-brand">
+          <p className="text-sm font-medium text-brand">
             Review {topics.length} topics
           </p>
         )}
-        <h1 className="mt-1 font-marker text-2xl leading-snug">{heading}</h1>
+        <h1 className="mt-1 text-3xl font-semibold tracking-tight">{heading}</h1>
         <p className="mt-2 mb-6 text-sm text-muted-foreground">{intro}</p>
         <MultiTopicReview
           key={topics.map((item) => item.topic_id).join(":")}
@@ -916,11 +930,11 @@ export function ReviewSession({
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col overflow-y-auto px-4 pt-10 pb-0">
       {showCount && (
-        <p className="text-xs font-medium text-brand">
+        <p className="text-sm font-medium text-brand">
           Review {index + 1} of {topics.length}
         </p>
       )}
-      <h1 className="mt-1 font-marker text-2xl leading-snug">{heading}</h1>
+      <h1 className="mt-1 text-3xl font-semibold tracking-tight">{heading}</h1>
       <p className="mt-2 mb-6 text-sm text-muted-foreground">{topic.preparation_section != null ? `Review ${topic.title} with a worked example before you practice.` : intro}</p>
       <TopicReview
         key={topic.topic_id}

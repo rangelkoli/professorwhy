@@ -3,6 +3,8 @@
 import { useEffect, useRef } from "react";
 
 import { ThemeToggle } from "@/components/theme-toggle";
+import { Switch } from "@/components/ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 const RATES = [0.75, 1, 1.25, 1.5];
 
@@ -71,31 +73,31 @@ export function LessonSettings({
     >
       <div className="lesson-set-row">
         <span className="lesson-set-label">Speed</span>
-        <div className="lesson-seg" role="group" aria-label="Playback speed">
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          spacing={0}
+          aria-label="Playback speed"
+          value={String(rate)}
+          onValueChange={(value) => {
+            if (value) onRate(Number(value));
+          }}
+        >
           {RATES.map((value) => (
-            <button
+            <ToggleGroupItem
               key={value}
-              type="button"
-              className="lesson-seg-btn"
-              aria-pressed={rate === value}
-              onClick={() => onRate(value)}
+              value={String(value)}
+              className="data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
             >
               {value}x
-            </button>
+            </ToggleGroupItem>
           ))}
-        </div>
+        </ToggleGroup>
       </div>
 
       <div className="lesson-set-row">
         <span className="lesson-set-label">Captions</span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={captions}
-          aria-label="Captions"
-          className="lesson-switch"
-          onClick={() => onCaptions(!captions)}
-        />
+        <Switch checked={captions} onCheckedChange={onCaptions} aria-label="Captions" />
       </div>
 
       <div className="lesson-set-row">
@@ -103,14 +105,7 @@ export function LessonSettings({
           Narration voice
           <small>Off is text mode: read and type, no audio</small>
         </span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={voice}
-          aria-label="Narration voice"
-          className="lesson-switch"
-          onClick={() => onVoice(!voice)}
-        />
+        <Switch checked={voice} onCheckedChange={onVoice} aria-label="Narration voice" />
       </div>
 
       <div className="lesson-set-row">

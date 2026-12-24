@@ -4,6 +4,10 @@ import { useAuth } from "@clerk/nextjs";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
 import { WhiteboardPanel } from "@/components/whiteboard";
 import { loadPreparation, type Preparation } from "@/lib/lessons";
 import { hasBeats } from "@/lib/scene";
@@ -52,67 +56,72 @@ export function LessonPreparation({
   const scene = candidate && hasBeats(candidate) && candidate.beats.length > 0 ? candidate : null;
 
   return (
-    <section className="grid gap-4 rounded-xl bg-card p-5 ring-1 ring-foreground/10" aria-live="polite">
-      {content ? (
-        <>
-          {scene ? (
-            <>
-              <WhiteboardPanel scene={scene} autoPlay />
-              <details className="text-sm">
-                <summary className="cursor-pointer font-medium">Read as text</summary>
-                <div className="mt-2 grid gap-3">
-                  <div>
-                    <h2 className="font-medium">The idea</h2>
-                    <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{content.explanation}</p>
-                  </div>
-                  <div>
-                    <h2 className="font-medium">Worked example</h2>
-                    <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{content.example}</p>
-                  </div>
+    <section aria-live="polite">
+      <Card className="overflow-visible rounded-2xl px-5">
+        {content ? (
+          <>
+            {scene ? (
+              <>
+                <WhiteboardPanel scene={scene} autoPlay />
+                <Collapsible>
+                  <CollapsibleTrigger asChild>
+                    <Button variant="outline">Read as text</Button>
+                  </CollapsibleTrigger>
+                  <CollapsibleContent className="mt-3 grid gap-3">
+                    <div>
+                      <h2 className="text-lg font-semibold">The idea</h2>
+                      <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{content.explanation}</p>
+                    </div>
+                    <div>
+                      <h2 className="text-lg font-semibold">Worked example</h2>
+                      <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{content.example}</p>
+                    </div>
+                  </CollapsibleContent>
+                </Collapsible>
+              </>
+            ) : (
+              <>
+                <div>
+                  <h2 className="text-lg font-semibold">The idea</h2>
+                  <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed">{content.explanation}</p>
                 </div>
-              </details>
-            </>
-          ) : (
-            <>
+                <div>
+                  <h2 className="text-lg font-semibold">Worked example</h2>
+                  <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed">{content.example}</p>
+                </div>
+              </>
+            )}
+            {content.why && (
               <div>
-                <h2 className="font-medium">The idea</h2>
-                <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed">{content.explanation}</p>
+                <h2 className="text-lg font-semibold">Why it works</h2>
+                <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed">{content.why}</p>
+                <Textarea
+                  value={why}
+                  onChange={(event) => setWhyByKey({ key: requestKey, text: event.target.value })}
+                  rows={3}
+                  aria-label="Your explanation of why the steps work"
+                  placeholder="Optional: explain why these steps work."
+                  className="mt-3 min-h-20 resize-y"
+                />
               </div>
-              <div>
-                <h2 className="font-medium">Worked example</h2>
-                <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed">{content.example}</p>
-              </div>
-            </>
-          )}
-          {content.why && (
-            <div>
-              <h2 className="font-medium">Why it works</h2>
-              <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed">{content.why}</p>
-              <textarea
-                value={why}
-                onChange={(event) => setWhyByKey({ key: requestKey, text: event.target.value })}
-                rows={3}
-                aria-label="Your explanation of why the steps work"
-                placeholder="Optional: explain why these steps work."
-                className="mt-3 w-full resize-y rounded-lg border border-border bg-background p-3 text-sm"
-              />
-            </div>
-          )}
-        </>
-      ) : (
-        <p role="status" className="text-sm text-muted-foreground">
-          {failed ? "Couldn’t load this example. Your progress is saved." : "Preparing a worked example…"}
-        </p>
-      )}
-      <div className="sticky bottom-0 z-10 -mx-1 flex items-center justify-between gap-2 bg-background/95 px-1 py-2 backdrop-blur">
-        {onSkip && <Button variant="ghost" size="sm" onClick={onSkip}>{skipLabel}</Button>}
-        {content && <Button className="ml-auto" onClick={onReady}>I’m ready</Button>}
-        {failed && (
-          <Button className="ml-auto" onClick={() => setAttempt(attempt + 1)}>
-            Try again
-          </Button>
+            )}
+          </>
+        ) : (
+          <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+            {!failed && <Spinner aria-hidden="true" className="motion-reduce:animate-none" />}
+            {failed ? "Couldn’t load this example. Your progress is saved." : "Preparing a worked example…"}
+          </p>
         )}
-      </div>
+        <div className="sticky bottom-0 z-10 -mx-1 flex items-center justify-between gap-2 bg-card/95 px-1 py-2 backdrop-blur">
+          {onSkip && <Button variant="ghost" onClick={onSkip}>{skipLabel}</Button>}
+          {content && <Button className="ml-auto h-10 px-4" onClick={onReady}>I’m ready</Button>}
+          {failed && (
+            <Button className="ml-auto h-10 px-4" onClick={() => setAttempt(attempt + 1)}>
+              Try again
+            </Button>
+          )}
+        </div>
+      </Card>
     </section>
   );
 }

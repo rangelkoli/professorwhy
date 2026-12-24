@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { auth } from "@clerk/nextjs/server";
-import { ArrowRight, NotebookPen } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
@@ -8,6 +8,7 @@ import { NotesProjectSwitcher } from "@/components/notes-project-switcher";
 import { ProjectLogo } from "@/components/project-logo";
 import { ProjectNotes } from "@/components/project-notes";
 import { Button } from "@/components/ui/button";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { loadProjects } from "@/lib/projects";
 
 export const metadata: Metadata = { title: "Notes" };
@@ -34,7 +35,7 @@ export default async function NotesPage({
 
   return (
     <section aria-labelledby="notes-heading" className="notes-page mx-auto w-full max-w-3xl">
-      <h1 id="notes-heading" className="text-2xl font-semibold tracking-tight">
+      <h1 id="notes-heading" className="text-3xl font-semibold tracking-tight">
         Notes
       </h1>
       <p className="mt-1 mb-6 text-sm text-muted-foreground">
@@ -42,21 +43,22 @@ export default async function NotesPage({
       </p>
 
       {!selected ? (
-        <div className="flex flex-col items-center rounded-xl bg-card px-6 py-14 text-center ring-1 ring-foreground/10">
-          <span className="flex size-11 items-center justify-center rounded-full bg-brand/10 text-brand">
-            <NotebookPen aria-hidden="true" className="size-5" />
-          </span>
-          <p className="mt-4 font-marker text-lg leading-snug">Nothing to take notes on yet</p>
-          <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-            Start a project and its notes appear here, already split into a section for every lesson.
-          </p>
-          <Button asChild size="lg" className="mt-5 bg-brand-solid text-white hover:bg-brand-solid-hover">
-            <Link href="/dashboard/new">
-              Start a project
-              <ArrowRight />
-            </Link>
-          </Button>
-        </div>
+        <Empty className="rounded-2xl bg-card px-6 py-14 ring-1 ring-foreground/10">
+          <EmptyHeader>
+            <EmptyTitle className="text-lg font-semibold">Nothing to take notes on yet</EmptyTitle>
+            <EmptyDescription>
+              Start a project and its notes appear here, already split into a section for every lesson.
+            </EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button asChild className="h-10 px-4">
+              <Link href="/dashboard/new">
+                Start a project
+                <ArrowRight />
+              </Link>
+            </Button>
+          </EmptyContent>
+        </Empty>
       ) : (
         <>
           {projects.length > 1 && (
@@ -75,15 +77,15 @@ export default async function NotesPage({
                   className="mt-0.5 size-7 shrink-0"
                 />
                 <div className="min-w-0 flex-1">
-                  <h2 className="font-marker text-xl leading-snug text-balance">{selected.title}</h2>
+                  <h2 className="text-xl font-semibold text-balance">{selected.title}</h2>
                   {selected.goal && (
                     <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{selected.goal}</p>
                   )}
                   {total > 0 && (
-                    <p className="mt-2 text-xs text-muted-foreground tabular-nums">
+                    <p className="mt-2 text-sm text-muted-foreground tabular-nums">
                       {total} {total === 1 ? "lesson" : "lessons"}
                       <span aria-hidden="true"> · </span>
-                      <span className="text-emerald-700 dark:text-emerald-400">{done} done</span>
+                      <span className="text-success">{done} done</span>
                     </p>
                   )}
                 </div>

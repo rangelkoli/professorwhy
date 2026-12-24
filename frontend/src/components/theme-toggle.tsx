@@ -3,6 +3,7 @@
 import { Monitor, Moon, Sun } from "lucide-react";
 import { useEffect, useSyncExternalStore } from "react";
 
+import { Button } from "@/components/ui/button";
 import { nextTheme, parseTheme, resolveTheme, THEME_STORAGE_KEY, type ThemePreference } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
@@ -82,17 +83,16 @@ export function ThemeToggle({ className }: { className?: string }) {
   const Icon = pref === "light" ? Sun : pref === "dark" ? Moon : Monitor;
 
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      size="icon"
       aria-label={label}
       title={label}
       onClick={() => setPreference(next)}
-      className={cn(
-        "inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        className,
-      )}
+      className={cn("text-muted-foreground", className)}
     >
-      <Icon className="size-4" />
-    </button>
+      <Icon />
+    </Button>
   );
 }

@@ -47,6 +47,7 @@ import {
   type Point,
   wrapTextLines,
 } from "@/lib/knowledge-graph";
+import { Button } from "@/components/ui/button";
 import type { KnowledgeGraph, KnowledgeGraphNode } from "@/lib/knowledge";
 
 type RegionStyle = "nebula" | "hull" | "off";
@@ -1608,7 +1609,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
               <circle cx="48" cy="36" r="4.5" className="fill-foreground/55" />
             </svg>
           </div>
-          <h1 id="knowledge-heading" className="font-marker text-2xl tracking-tight">
+          <h1 id="knowledge-heading" className="text-2xl font-semibold tracking-tight">
             All You Need to Know
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
@@ -2131,13 +2132,12 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
 
               {/* Deep link action */}
               {selected.href && (
-                <Link
-                  href={selected.href}
-                  className="mt-3.5 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-brand-solid px-3.5 text-sm font-medium text-white shadow-xs transition-colors hover:bg-brand-solid-hover focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  <span>{hrefLabel(selected.href)}</span>
-                  <ArrowUpRight aria-hidden="true" className="size-4" />
-                </Link>
+                <Button asChild size="lg" className="mt-3.5 w-full">
+                  <Link href={selected.href}>
+                    {hrefLabel(selected.href)}
+                    <ArrowUpRight aria-hidden="true" />
+                  </Link>
+                </Button>
               )}
 
               {/* Connections */}
