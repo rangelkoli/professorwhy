@@ -6,8 +6,9 @@ import {
   Check,
   ChevronRight,
   ListChecks,
-  LayoutDashboard,
+  House,
   LogOut,
+  type LucideIcon,
   Network,
   NotebookPen,
   PanelLeftClose,
@@ -25,6 +26,7 @@ import { preloadNoteEditor } from "@/components/project-notes";
 import { ProjectIllustration } from "@/components/project-illustration";
 import { ProjectLogo } from "@/components/project-logo";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Sidebar,
@@ -44,6 +46,13 @@ import {
   SidebarResizeHandle,
   useSidebar,
 } from "@/components/ui/sidebar";
+
+const NAV: { href: string; label: string; icon: LucideIcon; warm?: () => void }[] = [
+  { href: "/dashboard", label: "Home", icon: House },
+  { href: "/dashboard/live", label: "Live whiteboard", icon: AudioLines },
+  { href: "/dashboard/knowledge", label: "All You Need to Know", icon: Network },
+  { href: "/dashboard/notes", label: "Notes", icon: NotebookPen, warm: preloadNoteEditor },
+];
 
 const noopSubscribe = () => () => {};
 const groupListeners = new Set<() => void>();
@@ -75,7 +84,7 @@ function writeGroups(next: Record<string, boolean>) {
 function TopicMark({ status }: { status: Topic["status"] }) {
   if (status === "done") {
     return (
-      <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white">
+      <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-success text-card">
         <Check className="size-2.5" strokeWidth={2.5} />
       </span>
     );
@@ -105,9 +114,6 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const currentProjectId = pathname.match(/^\/dashboard\/projects\/([^/]+)/)?.[1];
-  const isDashboardHome = pathname === "/dashboard";
-  const isKnowledge = pathname === "/dashboard/knowledge";
-  const isNotes = pathname === "/dashboard/notes";
   const isNew = pathname === "/dashboard/new";
   const mounted = useSyncExternalStore(noopSubscribe, () => true, () => false);
   const rawExpanded = useSyncExternalStore(subscribeGroups, readGroupsSnapshot, () => "{}");
@@ -143,17 +149,15 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
           <SidebarMenuItem className="flex h-12 items-center gap-1 rounded-lg px-1 transition-colors group-data-[collapsible=icon]:px-0">
             <SidebarMenuButton
               asChild
-              isActive={isDashboardHome && !isCollapsed}
               size="lg"
               className="h-10 min-w-0 flex-1 group-data-[collapsible=icon]:hidden"
             >
               <Link
                 href="/dashboard"
                 aria-label="professorwhy dashboard"
-                aria-current={isDashboardHome ? "page" : undefined}
               >
                 <Image src="/logo.svg" alt="" width={26} height={26} />
-                <span className="truncate font-semibold tracking-tight">
+                <span className="truncate font-heading text-base font-semibold tracking-tight">
                   professorwhy
                 </span>
               </Link>
@@ -168,81 +172,34 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
           </SidebarMenuItem>
         </SidebarMenu>
 
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              asChild
-              variant="outline"
-              aria-label="New project"
-              tooltip="New project"
-              isActive={isNew}
-              className="font-medium"
-            >
-              <Link href="/dashboard/new" aria-current={isNew ? "page" : undefined}>
-                <Plus />
-                <span className="group-data-[collapsible=icon]:hidden">
-                  New project
-                </span>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              asChild
-              aria-label="All You Need to Know"
-              tooltip="All You Need to Know"
-              isActive={isKnowledge}
-              className="font-medium"
-            >
-              <Link
-                href="/dashboard/knowledge"
-                aria-current={isKnowledge ? "page" : undefined}
-              >
-                <Network />
-                <span className="group-data-[collapsible=icon]:hidden">
-                  All You Need to Know
-                </span>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              asChild
-              aria-label="Notes"
-              tooltip="Notes"
-              isActive={isNotes}
-              className="font-medium"
-            >
-              <Link
-                href="/dashboard/notes"
-                aria-current={isNotes ? "page" : undefined}
-                onPointerEnter={preloadNoteEditor}
-                onFocus={preloadNoteEditor}
-              >
-                <NotebookPen />
-                <span className="group-data-[collapsible=icon]:hidden">Notes</span>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton asChild aria-label="Live whiteboard" tooltip="Live whiteboard" isActive={pathname === "/dashboard/live"} className="font-medium">
-              <Link href="/dashboard/live" aria-current={pathname === "/dashboard/live" ? "page" : undefined}>
-                <AudioLines />
-                <span className="group-data-[collapsible=icon]:hidden">Live whiteboard</span>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-          <SidebarMenuItem className="hidden group-data-[collapsible=icon]:block">
-            <SidebarMenuButton asChild tooltip="Overview" isActive={isDashboardHome}>
-              <Link
-                href="/dashboard"
-                aria-label="Overview"
-                aria-current={isDashboardHome ? "page" : undefined}
-              >
-                <LayoutDashboard />
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
+        <Button
+          asChild
+          size="lg"
+          className="justify-start group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+        >
+          <Link href="/dashboard/new" aria-label="New project" title="New project" aria-current={isNew ? "page" : undefined}>
+            <Plus />
+            <span className="group-data-[collapsible=icon]:hidden">New project</span>
+          </Link>
+        </Button>
+
+        <SidebarMenu className="mt-1">
+          {NAV.map(({ href, label, icon: Icon, warm }) => (
+            <SidebarMenuItem key={href}>
+              <SidebarMenuButton asChild tooltip={label} isActive={pathname === href} className="h-9 font-medium">
+                <Link
+                  href={href}
+                  aria-label={label}
+                  aria-current={pathname === href ? "page" : undefined}
+                  onPointerEnter={warm}
+                  onFocus={warm}
+                >
+                  <Icon />
+                  <span className="group-data-[collapsible=icon]:hidden">{label}</span>
+                </Link>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          ))}
         </SidebarMenu>
       </SidebarHeader>
 
@@ -321,12 +278,12 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                             }
                           />
                           <span className="truncate">{project.title}</span>
-                          <span className="ml-auto shrink-0 text-[11px] tabular-nums text-sidebar-foreground/65 group-data-[collapsible=icon]:hidden">
+                          <span className="ml-auto shrink-0 text-xs tabular-nums text-sidebar-foreground/70 group-data-[collapsible=icon]:hidden">
                             {done}/{project.topics.length}
                           </span>
                           <DueCount
                             reviewDue={project.review_due}
-                            className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-brand-solid px-1 text-[10px] font-medium tabular-nums text-white group-data-[collapsible=icon]:hidden"
+                            className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-sun px-1 text-[11px] font-semibold tabular-nums text-[#0a2550] group-data-[collapsible=icon]:hidden"
                           />
                         </Link>
                       </SidebarMenuButton>
@@ -375,7 +332,7 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                                   <span className="min-w-0 flex-1 truncate">
                                     {topic.title}
                                   </span>
-                                  <span className="shrink-0 text-[11px] tabular-nums text-sidebar-foreground/65">
+                                  <span className="shrink-0 text-xs tabular-nums text-sidebar-foreground/70">
                                     {String(index + 1).padStart(2, "0")}
                                   </span>
                                 </Link>
@@ -396,7 +353,7 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                                 <span className="min-w-0 flex-1 truncate">Review quiz</span>
                                 <DueCount
                                   reviewDue={project.review_due}
-                                  className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-brand-solid px-1 text-[10px] font-medium tabular-nums text-white"
+                                  className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-sun px-1 text-[11px] font-semibold tabular-nums text-[#0a2550]"
                                 />
                               </Link>
                             </SidebarMenuSubButton>
@@ -416,11 +373,11 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
         <SidebarMenu>
           <SidebarMenuItem>
             <div className="flex items-center gap-1 group-data-[collapsible=icon]:flex-col">
-              <button
-                type="button"
+              <Button
+                variant="ghost"
                 onClick={() => openUserProfile()}
                 aria-label="Open account settings"
-                className="flex h-8 min-w-0 flex-1 items-center gap-1 rounded-md px-1 text-left hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+                className="min-w-0 flex-1 justify-start px-1 hover:bg-sidebar-accent group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
               >
                 {mounted ? (
                   <UserAvatar appearance={{ elements: { avatarBox: "size-6!" } }} />
@@ -430,17 +387,18 @@ export function ProjectSidebar({ projects }: { projects: Project[] }) {
                 <span className="truncate text-sm text-sidebar-foreground/70 group-data-[collapsible=icon]:hidden">
                   Account
                 </span>
-              </button>
+              </Button>
               <ThemeToggle className="size-8 text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-sidebar-ring" />
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="icon"
                 onClick={() => signOut({ redirectUrl: "/" })}
                 aria-label="Sign out"
                 title="Sign out"
-                className="flex size-8 shrink-0 items-center justify-center rounded-md text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+                className="text-sidebar-foreground/60 hover:bg-sidebar-accent"
               >
-                <LogOut className="size-4" />
-              </button>
+                <LogOut />
+              </Button>
             </div>
           </SidebarMenuItem>
         </SidebarMenu>

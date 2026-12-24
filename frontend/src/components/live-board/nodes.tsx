@@ -158,7 +158,7 @@ function SimulationView({ id, data, width = SIM_W, height = SIM_H, selected }: N
   );
 }
 
-const CardTitle = ({ data }: { data: UiData; ask?: (question: string) => void }) => <h2 className="ui-title">{data.title}</h2>;
+const CardTitle = ({ data }: { data: UiData; ask?: (question: string) => void }) => <h2 className="mb-3 text-[22px] leading-tight font-semibold">{data.title}</h2>;
 // If the chunk fails to load the card keeps its title instead of taking the whole board down.
 const UiCard = lazy(() => import("./ui-card").catch(() => ({ default: CardTitle })));
 

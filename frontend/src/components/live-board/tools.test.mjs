@@ -11,6 +11,8 @@ const stubs = {
   "./camera": "export const viewportBounds = () => ({ x: 0, y: 0, w: 1200, h: 700 }); export const panTo = () => {}; export const followIfOutside = () => false;",
   "./flow": "export const controlFlow = (board, direction, path) => (globalThis.flowCalls?.push([direction, path]), { direction, paused: false });",
 };
+// Registered first so the stubs below win: node runs the newest hooks first.
+registerUiCard();
 const hooks = registerHooks({
   resolve(specifier, context, next) {
     if (context.parentURL === toolsUrl) {
@@ -26,7 +28,6 @@ const hooks = registerHooks({
     return next(specifier, context);
   },
 });
-registerUiCard();
 const { executeTool, describeBoard } = await import(toolsUrl);
 const { Board } = await import("./board.ts");
 hooks.deregister();

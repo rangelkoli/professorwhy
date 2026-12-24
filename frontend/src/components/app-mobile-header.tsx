@@ -13,7 +13,7 @@ export function AppMobileHeader() {
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 md:hidden">
       <SidebarTrigger id="sidebar-trigger" className="size-10" />
-      <Link href="/dashboard" className="text-sm font-semibold tracking-tight">
+      <Link href="/dashboard" className="font-heading text-base font-semibold tracking-tight">
         professorwhy
       </Link>
     </header>

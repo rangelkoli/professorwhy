@@ -12,8 +12,10 @@ const { Board } = await import("./board.ts");
 
 const BASE = 'root = Card("Lists", [t])\nt = Table(["Op", "Array", "Linked list"], [r1, r2])\nr1 = Row(["Read", "fast", "slow"])';
 const R2 = 'r2 = Row(["Insert", "shift", "relink"])';
-const html = (source, ask) => renderToStaticMarkup(createElement(UiCard, { data: { title: "", source, pulse: 0 }, ask }));
-const rows = (markup) => markup.split("<tbody>")[1].match(/<tr/g).length;
+const markup = (source, ask) => renderToStaticMarkup(createElement(UiCard, { data: { title: "", source, pulse: 0 }, ask }));
+// Styling attributes are dropped so the tests read structure only.
+const html = (source, ask) => markup(source, ask).replace(/ (class|data-[a-z]+)="[^"]*"/g, "");
+const rows = (body) => body.split("<tbody>")[1].match(/<tr/g).length;
 
 test("a card builds up: a new statement adds a row, a repeated one rewrites it, a new root replaces the card", () => {
   const first = mergeCard(undefined, BASE);
@@ -26,7 +28,7 @@ test("a card builds up: a new statement adds a row, a repeated one rewrites it, 
 
   const third = mergeCard(second.source, 'r1 = Row(["Read", "instant", "slow"], true)');
   assert.equal(rows(html(third.source)), 2);
-  assert.match(html(third.source), /<tr class="emphasis" aria-current="true"><th scope="row">Read<\/th><td>instant<\/td>/);
+  assert.match(html(third.source), /<tr aria-current="true"><th scope="row">Read<\/th><td>instant<\/td>/);
   assert.doesNotMatch(third.source, /fast/);
 
   const replaced = mergeCard(third.source, 'root = Card("Check", [q])\nq = Quiz("Which reads faster?", ["Array", "List"])');
@@ -78,9 +80,10 @@ test("the table has real headers, one cell per column, and escaped text", () => 
 
 test("quiz options are unpressed buttons, disabled where no tutor can answer", () => {
   const { source } = mergeCard(undefined, 'root = Card("Check", [q])\nq = Quiz("Which one?", ["Array", "List"])');
-  assert.equal(html(source, () => {}).match(/<button type="button" class="nodrag nopan" aria-pressed="false">/g).length, 2);
+  assert.equal(html(source, () => {}).match(/<button type="button" aria-pressed="false">/g).length, 2);
+  assert.equal(markup(source, () => {}).match(/class="[^"]*nodrag nopan/g).length, 2);
   assert.doesNotMatch(html(source, () => {}), /disabled/);
-  assert.match(html(source), /<fieldset class="ui-quiz" disabled="">/);
+  assert.match(html(source), /<fieldset disabled="">/);
 });
 
 test("a saved card loads back unchanged", () => {
@@ -96,7 +99,7 @@ test("a saved card loads back unchanged", () => {
 test("the devtools flag is claimed before react-lang loads", () => {
   assert.equal(globalThis[Symbol.for("openui.devtools.autoMount")], true);
   const [first] = readFileSync(new URL("./ui-card.tsx", import.meta.url), "utf8").match(/^import .*$/m);
-  assert.equal(first, 'import "./openui-devtools-off";');
+  assert.equal(first, 'import "../openui/devtools-off";');
 });
 
 test("the tutor's prompt carries every component signature", () => {

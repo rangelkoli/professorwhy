@@ -1,8 +1,12 @@
-import "./openui-devtools-off";
+import "../openui/devtools-off";
 
 import { createLibrary, createParser, defineComponent, mergeStatements, Renderer, tagSchemaId, useTriggerAction } from "@openuidev/react-lang";
 import { createContext, useContext, useState } from "react";
 import { z } from "zod";
+
+import { Button } from "@/components/ui/button";
+import * as Ui from "@/components/ui/table";
+import { cn } from "cn";
 
 import type { UiData } from "./board";
 
@@ -25,40 +29,51 @@ const Row = defineComponent({
   component: () => null,
 });
 
+const CELL = "h-auto px-3 py-2.5 align-top whitespace-normal";
+
 const Table = defineComponent({
   name: "Table",
   description: "A comparison or lookup table.",
   props: z.object({ columns: labels, rows: z.array(Row.ref) }),
   component: ({ props: { columns, rows } }) => (
-    <table className="ui-table">
-      <thead>
-        <tr>
-          {columns.map((column, i) => (
-            <th key={i} scope="col">
-              {String(column ?? "")}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {rows
-          .filter((row) => row.typeName === "Row")
-          .map(({ props: { cells, emphasis } }, i) => (
-            <tr key={i} className={emphasis ? "emphasis" : undefined} aria-current={emphasis || undefined}>
-              {columns.map((_, j) => {
-                const cell = String(cells[j] ?? "");
-                return j === 0 ? (
-                  <th key={j} scope="row">
-                    {cell}
-                  </th>
-                ) : (
-                  <td key={j}>{cell}</td>
-                );
-              })}
-            </tr>
-          ))}
-      </tbody>
-    </table>
+    // Cells are padded 12px, so the table hangs out by that much to line its text up with the title.
+    <div className="-mx-3">
+      <Ui.Table className="text-[1em]">
+        <Ui.TableHeader>
+          <Ui.TableRow className="hover:bg-transparent">
+            {columns.map((column, i) => (
+              <Ui.TableHead key={i} scope="col" className={cn(CELL, "text-muted-foreground")}>
+                {String(column ?? "")}
+              </Ui.TableHead>
+            ))}
+          </Ui.TableRow>
+        </Ui.TableHeader>
+        <Ui.TableBody>
+          {rows
+            .filter((row) => row.typeName === "Row")
+            .map(({ props: { cells, emphasis } }, i) => (
+              <Ui.TableRow
+                key={i}
+                aria-current={emphasis || undefined}
+                className="animate-in fade-in duration-300 hover:bg-transparent aria-[current]:bg-brand/15 motion-reduce:animate-none"
+              >
+                {columns.map((_, j) => {
+                  const cell = String(cells[j] ?? "");
+                  return j === 0 ? (
+                    <Ui.TableHead key={j} scope="row" className={cn(CELL, "font-semibold")}>
+                      {cell}
+                    </Ui.TableHead>
+                  ) : (
+                    <Ui.TableCell key={j} className={CELL}>
+                      {cell}
+                    </Ui.TableCell>
+                  );
+                })}
+              </Ui.TableRow>
+            ))}
+        </Ui.TableBody>
+      </Ui.Table>
+    </div>
   ),
 });
 
@@ -67,16 +82,17 @@ function QuizView({ question, options }: { question: string; options: string[] }
   const enabled = useContext(CanAnswer);
   const [picked, setPicked] = useState("");
   return (
-    <fieldset className="ui-quiz" disabled={!enabled}>
-      <legend>{question}</legend>
+    <fieldset className="grid min-w-0 gap-2" disabled={!enabled}>
+      <legend className="mb-3">{question}</legend>
       {options.map((option, i) => {
         // Keyed by the question too, so a new question in the same place starts unanswered.
         const key = `${i} ${option} ${question}`;
         return (
-          <button
+          <Button
             key={key}
             type="button"
-            className="nodrag nopan"
+            variant="outline"
+            className="nodrag nopan h-auto w-full justify-start px-3.5 py-2.5 text-start text-[1em] font-normal whitespace-normal aria-pressed:border-brand aria-pressed:bg-brand/15 aria-pressed:font-semibold"
             aria-pressed={picked === key}
             onClick={(event) => {
               event.stopPropagation();
@@ -85,7 +101,7 @@ function QuizView({ question, options }: { question: string; options: string[] }
             }}
           >
             {option}
-          </button>
+          </Button>
         );
       })}
     </fieldset>
@@ -104,10 +120,10 @@ const Card = defineComponent({
   description: "The whole card: a title above its content.",
   props: z.object({ title: label, children: z.array(z.union([Table.ref, Quiz.ref])) }),
   component: ({ props, renderNode }) => (
-    <>
-      <h2 className="ui-title">{String(props.title)}</h2>
+    <div className="grid gap-4">
+      <h2 className="text-[22px] leading-tight font-semibold">{String(props.title)}</h2>
       {renderNode(props.children)}
-    </>
+    </div>
   ),
 });
 

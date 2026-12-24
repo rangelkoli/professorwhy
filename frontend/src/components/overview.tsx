@@ -1,240 +1,101 @@
-import { ArrowRight, Plus } from "lucide-react";
+"use client";
+
+import { AudioLines } from "lucide-react";
 import Link from "next/link";
 
-import { DeleteProject } from "@/components/delete-project";
-import { DueLabel } from "@/components/due-label";
-import { ProjectIllustration } from "@/components/project-illustration";
-import { ProjectLogo } from "@/components/project-logo";
-import type { Project, Topic } from "@/lib/projects";
+import { CourseCard, CourseGrid, NextLesson, NoCourses, ReviewList, Stats } from "@/components/openui/app-components";
+import { AppUi } from "@/components/openui/app-ui";
+import { element } from "@/components/openui/element";
+import { Button } from "@/components/ui/button";
+import type { Project } from "@/lib/projects";
 import { dueCount, nextDue } from "@/lib/review";
 
-function projectRank(project: Project) {
-  const done = project.topics.filter((topic) => topic.status === "done").length;
-  const remaining = project.topics.length - done;
-  if (done > 0 && remaining > 0) return 0;
-  if (remaining > 0) return 1;
-  return 2;
+function progress(project: Project) {
+  const remaining = project.topics.filter((topic) => topic.status !== "done");
+  const done = project.topics.length - remaining.length;
+  // Started first, then not started, then finished.
+  const rank = remaining.length === 0 ? 2 : done > 0 ? 0 : 1;
+  return { project, done, next: remaining[0], rank, due: dueCount(project.review_due), href: `/dashboard/projects/${project.id}` };
 }
 
-function segmentTone(topic: Topic, isCurrent: boolean) {
-  if (topic.status === "done") return "bg-emerald-600";
-  if (isCurrent) return "bg-brand-solid";
-  return "bg-muted";
+type CourseProgress = ReturnType<typeof progress>;
+
+function nextLesson({ project, next, done, href }: CourseProgress) {
+  return element(NextLesson, {
+    projectId: project.id,
+    topicId: next.id,
+    course: project.title,
+    title: next.title,
+    body: next.body,
+    href: `${href}?topic=${next.id}`,
+    action: done > 0 ? "Continue lesson" : "Start lesson",
+    position: project.topics.indexOf(next) + 1,
+    done,
+    total: project.topics.length,
+  });
+}
+
+function courseCard({ project, next, done, due, href }: CourseProgress) {
+  // Review leads only when the course is finished; mid-course keeps lesson progress primary.
+  const [action, actionHref] = next
+    ? [done > 0 ? "Continue" : "Start", `${href}?topic=${next.id}`]
+    : due > 0
+      ? ["Review", `${href}/review`]
+      : ["Revisit", href];
+  return element(CourseCard, {
+    projectId: project.id,
+    title: project.title,
+    logo: project.logo ?? undefined,
+    lessons: project.topics.map((topic) => (topic.status === "done" ? "done" : topic === next ? "current" : "todo")),
+    next: next?.title,
+    href,
+    actionHref,
+    action,
+    due,
+    nextReview: nextDue(project.review_due) ?? undefined,
+  });
 }
 
 export function Overview({ projects }: { projects: Project[] }) {
-  const totalTopics = projects.reduce((sum, project) => sum + project.topics.length, 0);
-  const doneTopics = projects.reduce(
-    (sum, project) => sum + project.topics.filter((topic) => topic.status === "done").length,
-    0,
-  );
-  const percent = totalTopics === 0 ? 0 : Math.round((doneTopics / totalTopics) * 100);
-  const totalDue = projects.reduce((sum, project) => sum + dueCount(project.review_due), 0);
-  const ordered = [...projects].sort((a, b) => projectRank(a) - projectRank(b));
+  if (projects.length === 0) {
+    return (
+      <>
+        <h1 className="sr-only">Home</h1>
+        <AppUi>{[element(NoCourses, {})]}</AppUi>
+      </>
+    );
+  }
+
+  const courses = projects.map(progress).sort((a, b) => a.rank - b.rank);
+  const lead = courses.find((course) => course.next);
+  const review = courses.filter((course) => course.due > 0);
 
   return (
-    <section aria-labelledby="overview-heading">
-      <h1 id="overview-heading" className="text-2xl font-semibold tracking-tight">
-        Overview
-      </h1>
-      <p className="mt-1 text-sm text-muted-foreground">
-        Everything you&apos;re learning, in one place.
-      </p>
-
-      <div className="mt-6 grid grid-cols-1 divide-y divide-border/70 rounded-2xl border border-border bg-muted/35 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-        <div className="px-5 py-3.5">
-          <div className="text-lg font-semibold tabular-nums">{projects.length}</div>
-          <div className="text-xs text-muted-foreground">
-            {projects.length === 1 ? "Project" : "Projects"}
-          </div>
-        </div>
-        <div className="px-5 py-3.5">
-          <div className="text-lg font-semibold tabular-nums">
-            {doneTopics} / {totalTopics}
-          </div>
-          <div className="text-xs text-muted-foreground">Topics done</div>
-        </div>
-        <div className="px-5 py-3.5">
-          <div className="flex items-center gap-3">
-            <span className="text-lg font-semibold tabular-nums">{percent}%</span>
-            <div
-              aria-hidden="true"
-              className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted"
-            >
-              <div
-                className="h-full rounded-full bg-emerald-600 transition-[width]"
-                style={{ width: `${percent}%` }}
-              />
-            </div>
-          </div>
-          <div className="text-xs text-muted-foreground">Mastery</div>
-        </div>
+    <>
+      <h1 className="mb-6 text-3xl font-semibold tracking-tight">{lead ? "Pick up where you left off" : "Every lesson done"}</h1>
+      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
+        <AppUi>{[...(lead ? [nextLesson(lead)] : []), element(CourseGrid, {}, courses.map(courseCard))]}</AppUi>
+        <aside aria-label="Reviews and progress" className="grid gap-6">
+          <AppUi>
+            {[
+              element(ReviewList, {
+                courses: review.map(({ project, due, href }) => ({ title: project.title, due, href: `${href}/review` })),
+              }),
+              element(Stats, {
+                done: courses.reduce((sum, { done }) => sum + done, 0),
+                total: courses.reduce((sum, { project }) => sum + project.topics.length, 0),
+                projects: courses.length,
+              }),
+            ]}
+          </AppUi>
+          <Button asChild variant="outline" size="lg" className="h-11 justify-start bg-card">
+            <Link href="/dashboard/live">
+              <AudioLines className="text-brand" />
+              Ask on the live whiteboard
+            </Link>
+          </Button>
+        </aside>
       </div>
-
-      <div className="mt-7 mb-3 flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-sm font-semibold">
-          Your projects
-          {totalDue > 0 && (
-            <span className="rounded-full bg-brand/10 px-2 py-0.5 text-[11px] font-medium text-brand tabular-nums">
-              {totalDue} due for revision
-            </span>
-          )}
-        </h2>
-        {projects.length > 0 && (
-          <Link
-            href="/dashboard/new"
-            className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground rounded-sm focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
-          >
-            <Plus className="size-3.5" />
-            New project
-          </Link>
-        )}
-      </div>
-
-      {ordered.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-border bg-card/50 px-6 py-10 text-center">
-          <p className="text-sm text-muted-foreground">
-            No learning paths yet. Name any topic to turn it into a step-by-step whiteboard.
-          </p>
-          <Link
-            href="/dashboard/new"
-            className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-brand-solid px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-solid-hover focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
-          >
-            <Plus className="size-3.5" />
-            Start your first project
-          </Link>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
-          {ordered.map((project) => {
-            const total = project.topics.length;
-            const done = project.topics.filter((topic) => topic.status === "done").length;
-            const remaining = project.topics.filter((topic) => topic.status !== "done");
-            const next = remaining[0] ?? null;
-            const isActive = done > 0 && remaining.length > 0;
-            const isComplete = total > 0 && remaining.length === 0;
-            const due = dueCount(project.review_due);
-            const upcoming = nextDue(project.review_due);
-            const reviewHref = `/dashboard/projects/${project.id}/review`;
-            // Review leads only when the course is finished; mid-course keeps lesson progress primary.
-            const reviewFirst = due > 0 && isComplete;
-            const actionHref = reviewFirst
-              ? reviewHref
-              : next
-                ? `/dashboard/projects/${project.id}?topic=${next.id}`
-                : `/dashboard/projects/${project.id}`;
-            const actionLabel = reviewFirst
-              ? "Review"
-              : isComplete
-                ? "Revisit"
-                : isActive
-                  ? "Continue"
-                  : "Start";
-
-            return (
-              <div
-                key={project.id}
-                className="flex flex-col rounded-2xl border border-border bg-card p-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)] transition-[border-color,box-shadow] hover:border-foreground/20 hover:shadow-[0_4px_14px_rgba(0,0,0,0.05)]"
-              >
-                <div className="flex min-w-0 items-start gap-3">
-                  <ProjectIllustration
-                    projectId={project.id}
-                    alt=""
-                    className="size-11 shrink-0 overflow-hidden rounded-xl border border-border/60 bg-muted/40"
-                    fallback={
-                      <span className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-border/60 bg-muted/40">
-                        <ProjectLogo
-                          projectId={project.id}
-                          title={project.title}
-                          logo={project.logo}
-                          className="size-5"
-                        />
-                      </span>
-                    }
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="min-w-0 flex-1">
-                        <Link
-                          href={`/dashboard/projects/${project.id}`}
-                          className="group flex min-w-0 items-center gap-2 rounded-sm focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
-                        >
-                          {isActive && (
-                            <span
-                              aria-hidden="true"
-                              className="size-2 shrink-0 rounded-full bg-brand-solid"
-                            />
-                          )}
-                          {isComplete && (
-                            <span
-                              aria-hidden="true"
-                              className="size-2 shrink-0 rounded-full bg-emerald-600"
-                            />
-                          )}
-                          <span
-                            title={project.title}
-                            className="line-clamp-2 text-[15px] font-semibold tracking-tight transition-colors group-hover:text-brand"
-                          >
-                            {project.title}
-                          </span>
-                        </Link>
-                      </h3>
-                      <span className="flex shrink-0 items-center gap-1.5">
-                        {due > 0 && (
-                          <Link
-                            href={reviewHref}
-                            aria-label={`Review ${due} due ${due === 1 ? "topic" : "topics"} in ${project.title}`}
-                            className="rounded-full bg-brand/10 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-brand transition-colors hover:bg-brand/20 focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
-                          >
-                            {due} due
-                          </Link>
-                        )}
-                        <span className="rounded-full border border-border bg-muted/40 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                          {done}/{total} {total === 1 ? "topic" : "topics"}
-                        </span>
-                      </span>
-                    </div>
-
-                    {total > 0 && (
-                      <div aria-hidden="true" className="mt-3.5 flex gap-1.5">
-                        {project.topics.map((topic) => (
-                          <span
-                            key={topic.id}
-                            className={`h-1.5 flex-1 rounded-full ${segmentTone(
-                              topic,
-                              next?.id === topic.id,
-                            )}`}
-                          />
-                        ))}
-                      </div>
-                    )}
-
-                    <p className="mt-2.5 truncate text-xs text-muted-foreground">
-                      {next ? `Next up: ${next.title}` : "Every topic complete"}
-                    </p>
-                    {due === 0 && upcoming !== null && (
-                      <p className="mt-1 truncate text-xs text-muted-foreground">
-                        Revision: <DueLabel due={upcoming} />
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="mt-4 flex items-center justify-between gap-2 border-t border-border/60 pt-3">
-                  <DeleteProject projectId={project.id} title={project.title} />
-                  <Link
-                    href={actionHref}
-                    className="group inline-flex items-center gap-1 text-xs font-medium text-brand transition-colors hover:text-brand-hover rounded-sm focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
-                  >
-                    {actionLabel}
-                    <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" />
-                  </Link>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </section>
+    </>
   );
 }
