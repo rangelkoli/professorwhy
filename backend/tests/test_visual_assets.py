@@ -328,8 +328,8 @@ def test_lesson_calls_limit_reasoning_to_the_depth():
     graph._llm = model
     try:
         asyncio.run(graph.plan_turn('goal', {'title': 'Topic', 'objective': 'Learn it.'}, depth='standard'))
-        assert (model.max_tokens, model.bound['extra_body']) == (graph.LESSON_REPLY_TOKENS, {'reasoning_effort': 'low'})
+        assert (model.max_tokens, model.bound['reasoning_effort']) == (graph.LESSON_REPLY_TOKENS, 'low')
         asyncio.run(graph.chunk_turn('goal', {'title': 'Topic', 'objective': 'Learn it.'}, {'chunks': [{'id': 'k1'}], 'concepts': [{'id': 'c1'}]}, 'k1', depth='in_depth'))
-        assert model.bound['extra_body'] == {'reasoning_effort': 'medium'}
+        assert model.bound['reasoning_effort'] == 'medium'
     finally:
         graph._llm = original

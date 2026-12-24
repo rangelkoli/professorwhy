@@ -90,7 +90,7 @@ def test_turn_stops_after_max_steps_and_reports_stream_errors():
 
     async def broken(payload):
         yield chunk("Hel")
-        raise RuntimeError("Fireworks returned 500")
+        raise RuntimeError("OpenAI returned 500")
 
     events = run(live.turn_events([{"role": "user", "content": "hi"}], "", broken, "m"))
     assert events == [{"type": "text", "delta": "Hel"}, {"type": "error", "message": "Live turn failed"}]
@@ -102,7 +102,7 @@ def test_route_frames_each_event_as_sse_data(monkeypatch):
         yield {"type": "text", "delta": "Hi"}
         yield {"type": "done", "messages": [], "model": model, "first_token_ms": 1, "total_ms": 2}
 
-    monkeypatch.setenv("FIREWORKS_API_KEY", "test")
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
     monkeypatch.setattr(live, "turn_events", fake_events)
     app.dependency_overrides[chat_owner] = lambda: "user"
     try:
@@ -208,3 +208,12 @@ def test_simulations_are_staged_storyboards():
     assert "show_stage" in {t["function"]["name"] for t in live.TOOLS}
     assert "call show_stage" in live.SYSTEM_PROMPT
     assert "hotspot(x,y,w,h,label)" in live.SIMULATION_API
+
+
+def test_show_ui_is_offered_and_the_prompt_says_when_to_use_it():
+    assert "show_ui" in offered("Compare arrays and linked lists")
+    tool = next(t for t in live.TOOLS if t["function"]["name"] == "show_ui")["function"]
+    assert tool["parameters"]["required"] == ["id", "ui"]
+    assert set(tool["parameters"]["properties"]) == {"id", "ui", "x", "y", "width", "height"}
+    assert "show_ui card instead when" in live.SYSTEM_PROMPT
+    assert "it is a simulation, whatever the topic" not in live.SYSTEM_PROMPT

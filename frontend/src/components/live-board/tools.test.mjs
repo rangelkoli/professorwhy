@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
+import { registerUiCard } from "./ui-card.hooks.mjs";
+
 const toolsUrl = new URL("./tools.ts", import.meta.url).href;
 const sceneUrl = new URL("./simulation/scene.ts", import.meta.url).href;
 const stub = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
@@ -9,6 +11,8 @@ const stubs = {
   "./camera": "export const viewportBounds = () => ({ x: 0, y: 0, w: 1200, h: 700 }); export const panTo = () => {}; export const followIfOutside = () => false;",
   "./flow": "export const controlFlow = (board, direction, path) => (globalThis.flowCalls?.push([direction, path]), { direction, paused: false });",
 };
+// Registered first so the stubs below win: node runs the newest hooks first.
+registerUiCard();
 const hooks = registerHooks({
   resolve(specifier, context, next) {
     if (context.parentURL === toolsUrl) {
@@ -86,4 +90,41 @@ test("show_stage holds a clamped stage on the named or latest staged simulation"
   assert.equal(board.node("a").data.offset, 0);
   assert.ok(board.node("a").data.start > 0);
   assert.deepEqual(await executeTool(board, "show_stage", { stage: "two" }), { error: "show_stage needs a numeric stage." });
+});
+
+test("show_ui creates a card, extends it in place, and keeps it when a call is invalid", async () => {
+  const board = new Board();
+  const root = 'root = Card("Lists", [t])\nt = Table(["Op", "Array"], [r1, r2])\nr1 = Row(["Read", "fast"])';
+  assert.deepEqual(await executeTool(board, "show_ui", { id: "c", ui: root, x: 300, y: 80, width: 640 }), { shape_id: "c" });
+  assert.match(describeBoard(board), /^c ui "Lists" at 300,80 size 640x320$/m);
+  board.update("c", (node) => ({ ...node, height: 410 }), "view");
+  assert.deepEqual(await executeTool(board, "highlight", { id: "c", color: "red" }), { ok: true });
+  const { pulse, color } = board.node("c").data;
+  assert.ok(pulse > 0);
+  assert.equal(color, undefined);
+
+  assert.deepEqual(await executeTool(board, "show_ui", { id: "c", ui: 'r2 = Row(["Insert", "slow"])' }), { shape_id: "c" });
+  assert.equal(board.nodes.length, 1);
+  assert.deepEqual(board.bounds(board.node("c")), { x: 300, y: 80, w: 640, h: 410 });
+  assert.match(board.node("c").data.source, /r1 = .*\nr2 = /);
+  assert.equal(board.node("c").data.pulse, pulse);
+
+  const kept = board.node("c");
+  assert.ok((await executeTool(board, "show_ui", { id: "c", ui: "just prose" })).error);
+  assert.equal(board.node("c"), kept);
+
+  await executeTool(board, "draw_shape", shape("s", 1200));
+  assert.ok((await executeTool(board, "show_ui", { id: "s", ui: 'r2 = Row(["x", "y"])' })).error);
+  assert.equal(board.node("s").type, "shape");
+  await executeTool(board, "show_ui", { id: "s", ui: root });
+  assert.equal(board.node("s").type, "ui");
+});
+
+test("show_ui draws nothing once its turn is cancelled", async () => {
+  const board = new Board();
+  const turn = new AbortController();
+  const run = executeTool(board, "show_ui", { id: "c", ui: 'root = Card("T", [])' }, turn.signal);
+  turn.abort();
+  assert.ok((await run).error);
+  assert.equal(board.nodes.length, 0);
 });

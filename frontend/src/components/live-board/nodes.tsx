@@ -1,13 +1,13 @@
 "use client";
 
 import { Handle, NodeResizer, Position, useConnection, useReactFlow, type Node, type NodeProps } from "@xyflow/react";
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { lazy, Suspense, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
-import { TEXT_SIZE, type BoardNode, type ShapeData, type ShapeKind, type SimulationData, type TextData } from "./board";
+import { TEXT_SIZE, type BoardNode, type ShapeData, type ShapeKind, type SimulationData, type TextData, type UiData } from "./board";
 import { COLORS, onSolid } from "./colors";
 import { useFlowNode } from "./flow-player";
 import { SIM_H, SIM_W } from "./simulation/scene";
-import { Player } from "./simulation/player";
+import { Player, SimulationContext } from "./simulation/player";
 
 /** A pulse replays when its timestamp changes; one already stale at mount (a restored board) stays still. */
 function usePulse(pulse: number) {
@@ -158,4 +158,41 @@ function SimulationView({ id, data, width = SIM_W, height = SIM_H, selected }: N
   );
 }
 
-export const nodeTypes = { shape: ShapeView, text: TextView, simulation: SimulationView };
+const CardTitle = ({ data }: { data: UiData; ask?: (question: string) => void }) => <h2 className="mb-3 text-[22px] leading-tight font-semibold">{data.title}</h2>;
+// If the chunk fails to load the card keeps its title instead of taking the whole board down.
+const UiCard = lazy(() => import("./ui-card").catch(() => ({ default: CardTitle })));
+
+function UiView({ id, data, width = 0, height = 0, selected }: NodeProps<Node<UiData, "ui">>) {
+  const { board, ask } = useContext(SimulationContext);
+  const card = useRef<HTMLDivElement>(null);
+  const animate = usePulse(data.pulse);
+
+  // offsetHeight ignores the board zoom. It is never below the node's own height, so this only grows the node.
+  useEffect(() => {
+    const element = card.current!;
+    const observer = new ResizeObserver(() => {
+      const needed = element.offsetHeight;
+      if (needed > height) board?.update(id, (node) => ({ ...node, height: needed }), "view");
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [board, id, height]);
+
+  // Frame replays its pulse by remounting its children, which would fade every row again and forget a picked answer.
+  useEffect(() => {
+    if (!animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    card.current?.animate({ transform: ["none", "scale(1.06)", "none"] }, { duration: 700, iterations: 2, easing: "ease-out" });
+  }, [animate, data.pulse]);
+
+  return (
+    <Frame id={id} width={width} height={height} color={COLORS.blue.stroke} pulse={0} selected={selected}>
+      <div ref={card} className="ui-card">
+        <Suspense fallback={<CardTitle data={data} />}>
+          <UiCard data={data} ask={ask} />
+        </Suspense>
+      </div>
+    </Frame>
+  );
+}
+
+export const nodeTypes = { shape: ShapeView, text: TextView, simulation: SimulationView, ui: UiView };

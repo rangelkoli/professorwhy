@@ -1,13 +1,13 @@
 import { auth } from "@clerk/nextjs/server";
 import type { Metadata } from "next";
-import { ArrowRight, BookOpen, CalendarDays, Check, CheckCircle2, ChevronRight, RotateCcw } from "lucide-react";
+import { ArrowRight, BookOpen, Check, RotateCcw } from "lucide-react";
 import { io } from "next/cache";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { ViewTransition } from "react";
 
 import { ProjectCalendar } from "@/components/project-calendar";
-import { shortDay } from "@/components/project-dates";
+import { ProjectLesson, ProjectRoadmap } from "@/components/project-home";
 import { ProjectIllustration } from "@/components/project-illustration";
 import { ProjectLogo } from "@/components/project-logo";
 import { BehindBanner, ProjectSchedule } from "@/components/project-schedule";
@@ -15,11 +15,12 @@ import { KnowledgeGraph, LessonStage, WarmLessonView } from "@/components/projec
 import type { SheetProject } from "@/components/lesson-topics-sheet";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
 import { loadProjects, type Project } from "@/lib/projects";
 import { host, sourcesOf } from "@/lib/probe";
 import { dueCount, isDue } from "@/lib/review";
 import { loadRevision, type RevisionSummary } from "@/lib/revision";
-import { isoDay, parseSchedule, schedulePlan, type PlannedEntry } from "@/lib/schedule";
+import { isoDay, parseSchedule, schedulePlan } from "@/lib/schedule";
 
 // ponytail: auth() needs the request, so this route can't prerender
 export const instant = false;
@@ -64,12 +65,7 @@ async function loadRevisionSafe(projectId: string): Promise<RevisionSummary | nu
   }
 }
 
-function plannedText(planned: string, today: string): string {
-  return planned === today ? "Planned today" : `Planned ${shortDay(planned)}`;
-}
-
 const focusRing = "focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none";
-const brandButton = "bg-brand-solid text-white hover:bg-brand-solid-hover";
 
 function RevisionCard({
   projectId,
@@ -92,8 +88,8 @@ function RevisionCard({
   return (
     <section aria-labelledby="revision-label" className="rounded-2xl bg-card p-4 ring-1 ring-foreground/10">
       <div className="flex items-center justify-between gap-2">
-        <h2 id="revision-label" className="flex items-center gap-2 text-sm font-semibold">
-          <RotateCcw className="size-4 text-emerald-600 dark:text-emerald-400" aria-hidden />
+        <h2 id="revision-label" className="flex items-center gap-2 text-lg font-semibold">
+          <RotateCcw className="size-4 text-success" aria-hidden />
           Revision
         </h2>
         {revision && revision.taught > 0 && (
@@ -117,18 +113,22 @@ function RevisionCard({
                 <span className="text-2xl font-semibold tracking-tight tabular-nums">{revision.dueNow}</span>
                 <span className="text-sm font-medium text-brand">due now</span>
               </>
-            ) : (
+            ) : revision.left === 0 ? (
               <span className="text-sm font-medium">All caught up</span>
+            ) : (
+              <span className="text-sm font-medium">No reviews due</span>
             )}
           </p>
-          <div aria-hidden="true" className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-            <div className="h-full rounded-full bg-emerald-600" style={{ width: `${percent}%` }} />
-          </div>
+          <Progress
+            value={percent}
+            aria-label={`${percent}% of taught lessons are solid`}
+            className="mt-3 h-1.5 *:data-[slot=progress-indicator]:bg-success"
+          />
           <p className="mt-1.5 text-xs text-muted-foreground tabular-nums">
             {revision.solid} revised · {revision.left} left
           </p>
           {revision.dueNow > 0 ? (
-            <Button asChild size="lg" variant={primary ? "default" : "outline"} className={`mt-4 w-full ${primary ? brandButton : ""}`}>
+            <Button asChild size="lg" variant={primary ? "default" : "outline"} className="mt-4 w-full">
               <Link href={href}>
                 Start revision
                 <ArrowRight />
@@ -173,28 +173,6 @@ function Tabs({ projectId, concepts, current }: { projectId: string; concepts: s
   );
 }
 
-function RoadmapNode({ entry, isCurrent }: { entry: PlannedEntry; isCurrent: boolean }) {
-  if (entry.status === "done") {
-    return (
-      <span className="flex size-6 items-center justify-center rounded-full bg-emerald-600 text-white">
-        <Check className="size-3.5" strokeWidth={3} aria-hidden />
-      </span>
-    );
-  }
-  if (isCurrent) {
-    return (
-      <span className="flex size-6 items-center justify-center rounded-full bg-card ring-2 ring-brand">
-        <span className="size-2.5 rounded-full bg-brand-solid" />
-      </span>
-    );
-  }
-  return (
-    <span className="flex size-6 items-center justify-center rounded-full bg-card text-[11px] font-medium text-muted-foreground tabular-nums ring-1 ring-border">
-      {entry.index + 1}
-    </span>
-  );
-}
-
 async function ProjectDashboard({
   project,
   concepts,
@@ -214,19 +192,12 @@ async function ProjectDashboard({
   const schedule = parseSchedule(project.schedule);
   const plan = schedulePlan(project.topics, schedule, today);
   const revision = await revisionLoad;
-  const nextEntry = plan.entries.find((entry) => entry.status !== "done");
-  const entries = plan.entries;
-  // A connector reads as "travelled" when it joins a finished topic to the next finished or current one.
-  const travelled = (i: number) =>
-    entries[i]?.status === "done" &&
-    (entries[i + 1]?.status === "done" || entries[i + 1]?.topicId === nextEntry?.topicId);
-
   return (
     <div className="@container mx-auto w-full min-w-0 max-w-6xl flex-1">
       <WarmLessonView />
       <header className="flex flex-col gap-4 pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
-          <h1 className="flex items-center gap-3 text-2xl font-semibold tracking-tight text-balance">
+          <h1 className="flex items-center gap-3 text-3xl font-semibold tracking-tight text-balance">
             <ProjectIllustration
               projectId={project.id}
               alt=""
@@ -249,21 +220,12 @@ async function ProjectDashboard({
           )}
           {total > 0 && (
             <div className="mt-3 flex items-center gap-3">
-              <div aria-hidden="true" className="flex w-40 gap-1 sm:w-56">
-                {entries.map((entry) => (
-                  <span
-                    key={entry.topicId}
-                    className={`h-1.5 flex-1 rounded-full transition-colors ${
-                      entry.status === "done"
-                        ? "bg-emerald-600"
-                        : entry.topicId === nextEntry?.topicId
-                          ? "bg-brand-solid"
-                          : "bg-muted"
-                    }`}
-                  />
-                ))}
-              </div>
-              <p className="text-xs text-muted-foreground tabular-nums">
+              <Progress
+                value={percent}
+                aria-label={`${done} of ${total} lessons done`}
+                className="h-1.5 w-40 sm:w-56 *:data-[slot=progress-indicator]:bg-success"
+              />
+              <p className="text-sm text-muted-foreground tabular-nums">
                 <span className="font-medium text-foreground">{done}</span> of {total} done · {percent}%
               </p>
             </div>
@@ -294,7 +256,7 @@ async function ProjectDashboard({
                       }`}
                     >
                       {topic.status === "done" && (
-                        <Check className={`size-3 ${on ? "" : "text-emerald-600"}`} strokeWidth={3} aria-label="Done" />
+                        <Check className={`size-3 ${on ? "" : "text-success"}`} strokeWidth={3} aria-label="Done" />
                       )}
                       {topic.title}
                     </Link>
@@ -316,90 +278,7 @@ async function ProjectDashboard({
           </Card>
         ) : (
           <div className="flex min-w-0 flex-col gap-4">
-            {remaining.length > 0 && current && nextEntry ? (
-              <section
-                aria-labelledby="focus-label"
-                className="rounded-2xl bg-card p-5 ring-1 ring-brand/30 sm:p-6"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums">
-                    <span
-                      id="focus-label"
-                      className="rounded-full bg-brand/12 px-2.5 py-1 font-semibold text-brand"
-                    >
-                      Up next
-                    </span>
-                    <span className="text-muted-foreground">
-                      Topic {nextEntry.index + 1} of {total}
-                    </span>
-                  </p>
-                  {nextEntry.planned && (
-                    <p
-                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium tabular-nums ${
-                        nextEntry.behind
-                          ? "bg-red-500/10 text-red-700 dark:text-red-400"
-                          : "bg-muted text-muted-foreground"
-                      }`}
-                    >
-                      <CalendarDays className="size-3.5" aria-hidden />
-                      {plannedText(nextEntry.planned, today)}
-                      {nextEntry.behind ? " · Overdue" : ""}
-                    </p>
-                  )}
-                </div>
-                <div className="mt-4 flex min-w-0 flex-col gap-5 @2xl:flex-row @2xl:items-center">
-                  <ProjectIllustration
-                    projectId={project.id}
-                    topicId={current.id}
-                    alt=""
-                    className="size-20 shrink-0 overflow-hidden rounded-2xl border border-border/60 bg-muted/40 @2xl:size-28"
-                    fallback={
-                      <span className="flex size-20 shrink-0 items-center justify-center rounded-2xl border border-border/60 bg-muted/40 text-muted-foreground @2xl:size-28">
-                        <BookOpen className="size-7" aria-hidden="true" />
-                      </span>
-                    }
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="font-marker text-2xl leading-tight text-balance @2xl:text-[28px]">{current.title}</p>
-                    {current.body && current.body !== current.title && (
-                      <p className="mt-2 line-clamp-2 max-w-prose text-sm text-pretty text-muted-foreground">
-                        {current.body}
-                      </p>
-                    )}
-                    <Button asChild size="lg" className={`mt-4 h-10 w-full px-5 @2xl:w-auto ${brandButton}`}>
-                      <Link href={`/dashboard/projects/${project.id}?topic=${current.id}`}>
-                        Open lesson
-                        <ArrowRight />
-                      </Link>
-                    </Button>
-                  </div>
-                </div>
-              </section>
-            ) : (
-              project.topics[0] && (
-                <section
-                  aria-labelledby="focus-label"
-                  className="flex flex-col gap-4 rounded-2xl bg-card p-5 ring-1 ring-emerald-600/25 sm:p-6 @2xl:flex-row @2xl:items-center @2xl:justify-between"
-                >
-                  <div className="flex items-start gap-3">
-                    <CheckCircle2 className="mt-1 size-6 shrink-0 text-emerald-600" aria-hidden />
-                    <div>
-                      <p id="focus-label" className="font-marker text-2xl leading-tight">
-                        All done
-                      </p>
-                      <p className="mt-1 text-sm text-muted-foreground">
-                        You finished all {total} topics in this roadmap.
-                      </p>
-                    </div>
-                  </div>
-                  <Button asChild variant="outline" size="lg" className="w-full @2xl:w-auto">
-                    <Link href={`/dashboard/projects/${project.id}?topic=${project.topics[0].id}`}>
-                      Revisit from the start
-                    </Link>
-                  </Button>
-                </section>
-              )
-            )}
+            <ProjectLesson project={project} plan={plan} today={today} />
 
             <BehindBanner
               projectId={project.id}
@@ -409,97 +288,11 @@ async function ProjectDashboard({
               behind={plan.behind}
             />
 
-            <section aria-labelledby="roadmap-label" className="rounded-2xl bg-card p-2 ring-1 ring-foreground/10 sm:p-3">
-              <div className="flex items-baseline justify-between gap-3 px-3 pt-3 pb-3">
-                <h2 id="roadmap-label" className="text-sm font-semibold">
-                  Roadmap
-                </h2>
-                <p className="text-xs text-muted-foreground tabular-nums">
-                  {schedule ? `Finish by ${shortDay(schedule.target_date)}` : `${remaining.length} left`}
-                </p>
-              </div>
-              {entries.length === 0 ? (
-                <p className="px-3 pb-3 text-sm text-muted-foreground">No topics yet.</p>
-              ) : (
-                <ol>
-                  {entries.map((entry, i) => {
-                    const isDone = entry.status === "done";
-                    const isCurrent = !isDone && entry.topicId === nextEntry?.topicId;
-                    return (
-                      <li key={entry.topicId}>
-                        <Link
-                          href={`/dashboard/projects/${project.id}?topic=${entry.topicId}`}
-                          aria-current={isCurrent ? "step" : undefined}
-                          className={`group grid grid-cols-[24px_minmax(0,1fr)_auto] items-center gap-x-3 rounded-xl px-3 transition-colors ${focusRing} ${
-                            isCurrent ? "bg-brand/[0.08] ring-1 ring-brand/20 hover:bg-brand/12" : "hover:bg-muted/60"
-                          }`}
-                        >
-                          <span aria-hidden="true" className="flex flex-col items-center self-stretch">
-                            <span className={`w-px flex-1 ${i === 0 ? "" : travelled(i - 1) ? "bg-emerald-600" : "bg-border"}`} />
-                            <RoadmapNode entry={entry} isCurrent={isCurrent} />
-                            <span
-                              className={`w-px flex-1 ${i === entries.length - 1 ? "" : travelled(i) ? "bg-emerald-600" : "bg-border"}`}
-                            />
-                          </span>
-                          <span className="min-w-0 py-2">
-                            <span className="sr-only">
-                              Topic {entry.index + 1}
-                              {isDone ? ", done" : isCurrent ? ", up next" : ""}:{" "}
-                            </span>
-                            <span className="flex min-w-0 items-center gap-2.5">
-                              <ProjectIllustration
-                                projectId={project.id}
-                                topicId={entry.topicId}
-                                alt=""
-                                className="size-8 shrink-0 overflow-hidden rounded-lg border border-border/50 bg-muted/35"
-                                fallback={
-                                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/50 bg-muted/35 text-muted-foreground">
-                                    <BookOpen className="size-3.5" aria-hidden="true" />
-                                  </span>
-                                }
-                              />
-                              <span
-                                className={`min-w-0 flex-1 truncate text-sm ${
-                                  isDone
-                                    ? "text-muted-foreground"
-                                    : isCurrent
-                                      ? "font-semibold text-foreground"
-                                      : "font-medium text-foreground/85"
-                                }`}
-                              >
-                                {entry.title}
-                              </span>
-                            </span>
-                          </span>
-                          <span className="flex items-center gap-2 text-xs tabular-nums">
-                            {isDone ? (
-                              <span className="text-emerald-700 dark:text-emerald-400">Done</span>
-                            ) : entry.planned ? (
-                              <span
-                                className={
-                                  entry.behind ? "font-medium text-red-600 dark:text-red-400" : "text-muted-foreground"
-                                }
-                              >
-                                {entry.behind ? "Overdue · " : ""}
-                                {entry.planned === today ? "Today" : shortDay(entry.planned)}
-                              </span>
-                            ) : null}
-                            <ChevronRight
-                              aria-hidden
-                              className="size-4 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
-                            />
-                          </span>
-                        </Link>
-                      </li>
-                    );
-                  })}
-                </ol>
-              )}
-            </section>
+            <ProjectRoadmap project={project} plan={plan} today={today} />
           </div>
         )}
 
-        <aside className="grid items-start justify-items-stretch gap-4 @xl:grid-cols-[repeat(auto-fit,minmax(260px,1fr))] @5xl:flex @5xl:flex-col @5xl:items-stretch @5xl:sticky @5xl:top-6 @5xl:max-h-[calc(100dvh-3rem)] @5xl:overflow-y-auto @5xl:[scrollbar-width:thin]">
+        <aside className="grid items-start justify-items-stretch gap-4 @xl:grid-cols-[repeat(auto-fit,minmax(260px,1fr))] @5xl:flex @5xl:flex-col @5xl:items-stretch @5xl:sticky @5xl:top-5 @5xl:-m-1 @5xl:p-1 @5xl:max-h-[calc(100dvh-2.5rem)] @5xl:overflow-y-auto @5xl:[scrollbar-width:thin]">
           {active && (
             <section aria-labelledby="focus-label" className="rounded-2xl bg-card p-4 ring-1 ring-brand/30">
               <p id="focus-label" className="text-xs font-medium text-brand">
@@ -518,11 +311,11 @@ async function ProjectDashboard({
                   }
                 />
               </div>
-              <p className="mt-2 font-marker text-lg leading-snug">{active.title}</p>
+              <p className="mt-2 font-heading text-lg leading-snug font-semibold">{active.title}</p>
               <p className="mt-1 text-xs text-muted-foreground tabular-nums">
                 Topic {project.topics.indexOf(active) + 1} of {total}
               </p>
-              <Button asChild size="lg" className={`mt-4 w-full ${brandButton}`}>
+              <Button asChild size="lg" className="mt-4 w-full">
                 <Link href={`/dashboard/projects/${project.id}?topic=${active.id}`}>
                   Open lesson
                   <ArrowRight />

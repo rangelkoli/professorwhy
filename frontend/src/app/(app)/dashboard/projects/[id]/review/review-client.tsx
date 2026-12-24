@@ -113,16 +113,13 @@ export function ReviewClient({
         </div>
       ) : topics === "not-found" ? (
         <div className={notice}>
-          <h1 className="font-marker text-2xl">Project not found</h1>
+          <h1 className="text-3xl font-semibold tracking-tight">Project not found</h1>
           <p className="mt-2 text-sm text-muted-foreground">
             This project may have been deleted. Pick another from your dashboard.
           </p>
-          <Link
-            href="/dashboard"
-            className="mt-3 inline-flex rounded-sm text-sm font-medium text-brand underline underline-offset-2 focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
-          >
-            Back to dashboard
-          </Link>
+          <Button asChild size="lg" className="mt-4">
+            <Link href="/dashboard">Back to dashboard</Link>
+          </Button>
         </div>
       ) : topics === "error" ? (
         <div className={notice}>
@@ -143,7 +140,7 @@ export function ReviewClient({
         </div>
       ) : topics.length === 0 ? (
         <div className={notice}>
-          <h1 className="font-marker text-2xl">Nothing due right now</h1>
+          <h1 className="text-3xl font-semibold tracking-tight">Nothing due right now</h1>
           <p className="mt-2 text-sm text-muted-foreground">
             You&apos;re all caught up. Come back when a topic is due for revision.
           </p>

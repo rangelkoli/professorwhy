@@ -68,7 +68,7 @@ function normalize(topics: RawTopic[]): Topic[] {
 }
 
 export const projectFixture: Project = {
-  id: "1",
+  id: "2",
   title: "Understand DNS",
   goal: "Know what happens between typing a name and reaching a server.",
   topics: normalize(rawTopics),

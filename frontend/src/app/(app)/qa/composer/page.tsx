@@ -9,6 +9,7 @@ const noop = () => {};
 export default function ComposerQa() {
   return (
     <main className="mx-auto flex w-full max-w-[640px] flex-col gap-8 px-4 py-10">
+      <h1 className="sr-only">Composer QA fixtures</h1>
       <section className="flex flex-col gap-2">
         <h2 className="text-sm text-muted-foreground">Resting</h2>
         <ChatComposer onSubmit={submit} onMic={noop} placeholder="Ask Professor Why anything…" />

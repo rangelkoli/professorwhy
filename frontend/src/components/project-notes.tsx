@@ -22,7 +22,7 @@ type Load =
 
 const dot: Record<SaveStatus | "loading", string> = {
   loading: "bg-muted-foreground/40",
-  saved: "bg-emerald-600",
+  saved: "bg-success",
   saving: "bg-brand-solid motion-safe:animate-pulse",
   error: "bg-destructive",
 };

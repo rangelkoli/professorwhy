@@ -15,7 +15,7 @@ export function PreQuestion({ question, onDone }: { question: ReviewQuestion; on
 
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col overflow-y-auto px-4 pt-10 pb-6">
-      <h1 className="font-marker text-2xl leading-snug">Quick question before today&apos;s lesson</h1>
+      <h1 className="text-3xl font-semibold tracking-tight">Quick question before today&apos;s lesson</h1>
       <p className="mt-2 mb-6 text-sm text-muted-foreground">From {question.title}. Not graded.</p>
       <CheckCard
         topicId={question.topic_id}
@@ -30,13 +30,14 @@ export function PreQuestion({ question, onDone }: { question: ReviewQuestion; on
       />
       <div className="mt-4 flex items-center justify-end gap-2">
         {answered ? (
-          <Button onClick={onDone}>Start lesson</Button>
+          <Button className="h-10 px-4" onClick={onDone}>Start lesson</Button>
         ) : (
           <>
-            <Button variant="ghost" size="sm" onClick={onDone}>
+            <Button variant="ghost" onClick={onDone}>
               Skip
             </Button>
             <Button
+              className="h-10 px-4"
               disabled={pick.choice === undefined || pick.confidence === undefined}
               onClick={() => setAnswered(true)}
             >

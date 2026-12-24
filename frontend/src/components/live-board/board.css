@@ -125,6 +125,16 @@
   pointer-events: all;
 }
 
+.ui-card {
+  min-height: 100%;
+  padding: 20px 24px 24px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--card-foreground);
+  font: 400 18px/1.4 var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
 
 @keyframes board-fade-in {
   from {

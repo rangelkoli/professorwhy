@@ -250,6 +250,10 @@ export const Mark = memo(function Mark({ mark, markers }: { mark: Shown; markers
             fontSize={fitted.fontSize}
             fill={color}
             style={ink}
+            paintOrder="stroke"
+            stroke={boardBg}
+            strokeWidth={3}
+            strokeLinejoin="round"
             clipPath={`url(#${clip})`}
           >
             {fitted.text}
@@ -1015,6 +1019,14 @@ function Player({
 
   const seek = useCallback(
     (index: number) => {
+      if (preview) {
+        genRef.current++;
+        clearTimers();
+        beatIndexRef.current = index;
+        setBeatIndex(index);
+        setProgress(1);
+        return;
+      }
       unlockSpeech();
       genRef.current++;
       clearTimers();
@@ -1030,7 +1042,7 @@ function Player({
       setPlaying(true);
       startBeat(index, 0, false);
     },
-    [clearTimers, startBeat, stopAudio],
+    [clearTimers, preview, startBeat, stopAudio],
   );
 
   const replay = useCallback(() => seek(0), [seek]);
@@ -1229,7 +1241,7 @@ function Player({
           </>
         )}
       </svg>
-      {(!bare || blocked) && (
+      {!preview && (!bare || blocked) && (
       <div className="board-player-bar">
         {!bare && (
         <>

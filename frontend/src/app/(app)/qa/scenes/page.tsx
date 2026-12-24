@@ -275,6 +275,7 @@ const scenes: LayoutScene[] = [
 export default function ScenesQa() {
   return (
     <main className="flex flex-col gap-8 p-6">
+      <h1 className="sr-only">Scene QA fixtures</h1>
       <div className="grid gap-6 sm:grid-cols-2">
         {scenes.map((scene) => (
           <figure key={scene.title} className="rounded-2xl border border-border bg-card p-4">

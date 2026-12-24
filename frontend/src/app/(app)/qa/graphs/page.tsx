@@ -6,6 +6,7 @@ import { graphFixture, projectFixture } from "../graph-fixture";
 export default function GraphsQa() {
   return (
     <main className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-8 p-6">
+      <h1 className="sr-only">Graph QA fixtures</h1>
       <section className="min-w-0">
         <h2 className="mb-3 text-sm font-medium text-muted-foreground">Roadmap</h2>
         <RoadmapMap project={projectFixture} />

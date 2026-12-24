@@ -7,13 +7,12 @@ import { useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } f
 const noopSubscribe = () => () => {};
 
 import { dayParts, longDay, monthName } from "@/components/project-dates";
+import { Button } from "@/components/ui/button";
 import type { PlannedEntry, SchedulePlan } from "@/lib/schedule";
 import { addDays, isoDay } from "@/lib/schedule";
 
 const WEEKDAY_HEADERS = ["S", "M", "T", "W", "T", "F", "S"];
 const KEY_STEP: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
-const navButton =
-  "inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none";
 
 function pad(n: number): string {
   return String(n).padStart(2, "0");
@@ -101,24 +100,20 @@ export function ProjectCalendar({
         </p>
         <div className="flex items-center gap-0.5">
           {!onToday && (
-            <button
-              type="button"
-              onClick={() => select(activeToday)}
-              className={`${navButton} w-auto px-2 text-xs font-medium`}
-            >
+            <Button type="button" variant="ghost" onClick={() => select(activeToday)}>
               Today
-            </button>
+            </Button>
           )}
-          <button type="button" aria-label="Previous month" onClick={() => shiftMonth(-1)} className={navButton}>
-            <ChevronLeft className="size-4" aria-hidden />
-          </button>
-          <button type="button" aria-label="Next month" onClick={() => shiftMonth(1)} className={navButton}>
-            <ChevronRight className="size-4" aria-hidden />
-          </button>
+          <Button type="button" variant="ghost" size="icon" aria-label="Previous month" onClick={() => shiftMonth(-1)}>
+            <ChevronLeft aria-hidden />
+          </Button>
+          <Button type="button" variant="ghost" size="icon" aria-label="Next month" onClick={() => shiftMonth(1)}>
+            <ChevronRight aria-hidden />
+          </Button>
         </div>
       </div>
 
-      <div className="mt-3 grid grid-cols-7 gap-1 text-center text-[10px] font-medium text-muted-foreground">
+      <div className="mt-3 grid grid-cols-7 gap-1 text-center text-xs font-medium text-muted-foreground">
         {WEEKDAY_HEADERS.map((day, i) => (
           <span key={i} aria-hidden="true">
             {day}
@@ -136,67 +131,67 @@ export function ProjectCalendar({
           const hasReview = reviews.has(iso);
           const isToday = iso === activeToday;
           const isSelected = iso === selected;
-          const tone = isSelected
-            ? isToday
-              ? "bg-brand-solid font-semibold text-white"
-              : "bg-foreground font-semibold text-background"
-            : hasPlan
-              ? "font-medium text-foreground hover:bg-muted"
-              : iso < activeToday
-                ? "text-muted-foreground/50 hover:bg-muted"
-                : "text-foreground/80 hover:bg-muted";
           return (
-            <button
+            <Button
               key={iso}
               type="button"
+              variant={isSelected ? "default" : "ghost"}
               data-day={iso}
               tabIndex={iso === tabbable ? 0 : -1}
               aria-pressed={isSelected}
               aria-current={isToday ? "date" : undefined}
               aria-label={`${longDay(iso)}${isToday ? ", today" : ""}${hasPlan ? ", planned topics" : ""}${hasReview ? ", review due" : ""}`}
               onClick={() => setUserSelected(iso)}
-              className={`relative flex aspect-square max-h-10 w-full flex-col items-center justify-center rounded-lg text-xs tabular-nums transition-colors focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none ${tone} ${
-                isToday && !isSelected ? "font-semibold text-brand ring-1 ring-brand/60 ring-inset" : ""
+              className={`relative aspect-square h-auto max-h-10 min-h-8 w-full px-0 tabular-nums ${
+                isSelected
+                  ? ""
+                  : isToday
+                    ? "font-semibold text-brand ring-1 ring-brand/60 ring-inset"
+                    : iso < activeToday && !hasPlan
+                      ? "font-normal text-muted-foreground"
+                      : hasPlan
+                        ? ""
+                        : "font-normal"
               }`}
             >
               {day}
               {(hasPlan || hasReview) && (
                 <span aria-hidden="true" className="absolute bottom-1 flex gap-0.5">
                   {hasPlan && (
-                    <span className={`size-1 rounded-full ${isSelected ? (isToday ? "bg-white" : "bg-background") : "bg-brand"}`} />
+                    <span className={`size-1 rounded-full ${isSelected ? "bg-primary-foreground" : "bg-brand"}`} />
                   )}
-                  {hasReview && <span className="size-1 rounded-full bg-emerald-600" />}
+                  {hasReview && <span className={`size-1 rounded-full ${isSelected ? "bg-primary-foreground" : "bg-success"}`} />}
                 </span>
               )}
-            </button>
+            </Button>
           );
         })}
       </div>
 
-      <div aria-hidden="true" className="mt-3 flex gap-4 text-[11px] text-muted-foreground">
+      <div aria-hidden="true" className="mt-3 flex gap-4 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
           <span className="size-1.5 rounded-full bg-brand" />
           Lesson planned
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="size-1.5 rounded-full bg-emerald-600" />
+          <span className="size-1.5 rounded-full bg-success" />
           Review due
         </span>
       </div>
 
-      <div className="mt-3 rounded-xl bg-muted/50 p-3 text-xs" aria-live="polite">
+      <div className="mt-3 rounded-xl bg-muted/50 p-3 text-sm" aria-live="polite">
         <p className="font-medium tabular-nums">
           {selected === activeToday ? `Today · ${longDay(selected)}` : longDay(selected)}
         </p>
         {selectedPlanned.length === 0 && selectedReviews === 0 ? (
           <p className="mt-1 text-muted-foreground">Nothing scheduled.</p>
         ) : (
-          <ul className="mt-2 space-y-1">
+          <ul className="mt-1">
             {selectedPlanned.map((entry) => (
               <li key={entry.topicId}>
                 <Link
                   href={`/dashboard/projects/${projectId}?topic=${entry.topicId}`}
-                  className="flex min-w-0 items-center gap-2 rounded-md py-0.5 hover:text-brand focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
+                  className="flex min-h-8 min-w-0 items-center gap-2 rounded-md hover:text-brand focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
                 >
                   <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-brand" />
                   <span className="truncate">{entry.title}</span>
@@ -207,7 +202,7 @@ export function ProjectCalendar({
               <li>
                 <Link
                   href={`/dashboard/projects/${projectId}/review`}
-                  className="flex items-center gap-2 rounded-md py-0.5 text-emerald-700 hover:underline focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none dark:text-emerald-400"
+                  className="flex min-h-8 items-center gap-2 rounded-md text-success hover:underline focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
                 >
                   <RotateCcw className="size-3 shrink-0" aria-hidden />
                   <span className="tabular-nums">

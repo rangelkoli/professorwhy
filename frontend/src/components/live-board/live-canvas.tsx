@@ -195,7 +195,7 @@ export function LiveCanvas({
         >
           <Button
             variant="ghost"
-            size="icon-sm"
+            size="icon"
             aria-label="Add box"
             title="Add box"
             onClick={() =>
@@ -212,7 +212,7 @@ export function LiveCanvas({
           </Button>
           <Button
             variant="ghost"
-            size="icon-sm"
+            size="icon"
             aria-label="Add text"
             title="Add text (double-click to edit)"
             onClick={() =>
@@ -229,7 +229,7 @@ export function LiveCanvas({
           </Button>
           <Button
             variant="ghost"
-            size="icon-sm"
+            size="icon"
             aria-label="Delete selected"
             title="Delete selected"
             disabled={!selected.length}
@@ -240,7 +240,7 @@ export function LiveCanvas({
         </div>
       )}
 
-      <div ref={dockRef} className="pointer-events-none absolute inset-x-0 bottom-4 z-[400] flex justify-center px-4">
+      <div ref={dockRef} className="pointer-events-none absolute inset-x-0 bottom-5 z-[400] flex justify-center px-4">
         <div className="pointer-events-auto flex w-full max-w-2xl flex-col gap-1.5">{children}</div>
       </div>
     </div>

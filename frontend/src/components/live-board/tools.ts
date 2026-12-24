@@ -119,8 +119,8 @@ export const TOOLS: Record<string, Tool> = {
 
   highlight(board, args) {
     const id = modelId(args.id);
-    const color = typeof args.color === "string" ? { color: nearestColor(args.color) } : {};
     const node = board.node(id);
+    const color = typeof args.color === "string" && node?.type !== "ui" ? { color: nearestColor(args.color) } : {};
     if (node?.type === "simulation") return { ok: true };
     if (node) board.update(id, (n) => ({ ...n, data: { ...n.data, ...color, pulse: Date.now() } }) as BoardNode);
     else if (board.edge(id)) board.updateEdge(id, (e) => ({ ...e, data: { ...e.data!, ...color, pulse: Date.now() } }));
@@ -134,6 +134,28 @@ export const TOOLS: Record<string, Tool> = {
 
   show_stage(board, args) {
     return showStage(board, text(args.id).trim(), args.stage);
+  },
+
+  async show_ui(board, args, signal) {
+    const id = modelId(args.id);
+    const before = board.node(id);
+    const { mergeCard } = await import("./ui-card");
+    const previous = board.node(id);
+    if (signal?.aborted || board.disposed || previous?.data !== before?.data) {
+      return { error: "The board changed while preparing this card. Try again." };
+    }
+    const card = previous?.type === "ui" ? previous : undefined;
+    const merged = mergeCard(card?.data.source, text(args.ui));
+    if ("error" in merged) return merged;
+    board.put({
+      id,
+      type: "ui",
+      position: { x: coordinate(args.x, previous?.position.x), y: coordinate(args.y, previous?.position.y) },
+      width: num(args.width, card?.width ?? 560, 280, 1600),
+      height: num(args.height, card?.height ?? 320, 80, 1600),
+      data: { ...merged, pulse: pulseOf(card) },
+    });
+    return { shape_id: id };
   },
 
   clear_canvas(board) {

@@ -1,10 +1,20 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { ArrowDown, ArrowUp, Check, ExternalLink, LoaderCircle, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ExternalLink, Plus, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Item } from "@/components/ui/item";
+import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   blockedReason,
   host,
@@ -32,14 +42,8 @@ const CONFIDENCE: [value: Confidence, label: string][] = [
   [95, "Certain"],
 ];
 
-const RING = "outline-none focus-visible:ring-3 focus-visible:ring-ring";
-const CHIP = `rounded-full border border-border px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground ${RING}`;
-const TEXT_BUTTON = `rounded-full text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline ${RING}`;
-const ICON_BUTTON = `flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted-foreground ${RING}`;
-const PRIMARY = `inline-flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-[opacity,transform] hover:opacity-90 active:scale-95 disabled:bg-muted disabled:text-muted-foreground/60 disabled:hover:opacity-100 disabled:active:scale-100 ${RING}`;
-const NUMBER =
-  "flex size-6 shrink-0 items-center justify-center rounded-full border border-border text-xs tabular-nums text-muted-foreground";
-const FIELD = `mt-2 w-full rounded-2xl border border-border bg-card px-3 py-2 text-sm transition-colors placeholder:text-muted-foreground/70 focus-visible:border-foreground/25 ${RING}`;
+const RADIO_CARD =
+  "cursor-pointer border bg-card font-normal transition-colors hover:border-foreground/25 has-data-[state=checked]:border-primary has-data-[state=checked]:bg-primary/5";
 
 function DepthToggle({
   value,
@@ -51,36 +55,33 @@ function DepthToggle({
   disabled?: boolean;
 }) {
   return (
-    <div
-      role="group"
+    <ToggleGroup
+      type="single"
+      variant="outline"
+      spacing={0}
       aria-label="Lesson depth"
-      className="inline-flex shrink-0 rounded-full border border-border bg-muted/40 p-0.5 text-xs"
+      value={value}
+      disabled={disabled}
+      onValueChange={(next) => {
+        if (next) onChange(next as Depth);
+      }}
+      className="shrink-0"
     >
       {(
         [
           ["standard", "Standard"],
           ["in_depth", "In depth"],
         ] as const
-      ).map(([option, label]) => {
-        const on = value === option;
-        return (
-          <button
-            key={option}
-            type="button"
-            aria-pressed={on}
-            disabled={disabled}
-            onClick={() => onChange(option)}
-            className={`rounded-full px-3 py-1 font-medium transition-colors disabled:opacity-60 ${RING} ${
-              on
-                ? "bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {label}
-          </button>
-        );
-      })}
-    </div>
+      ).map(([option, label]) => (
+        <ToggleGroupItem
+          key={option}
+          value={option}
+          className="px-3! data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
+        >
+          {label}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
   );
 }
 
@@ -233,7 +234,7 @@ export function NewProject() {
           className={`mt-1.5 scroll-mt-14 text-balance wrap-break-word font-semibold tracking-tight outline-none ${
             view === "reveal" || view === "quiz" || view === "clarify"
               ? "text-xl md:text-2xl"
-              : "text-3xl md:text-4xl"
+              : "text-3xl"
           }`}
         >
           <Prose text={title} />
@@ -251,9 +252,9 @@ export function NewProject() {
                 event.preventDefault();
                 if (goal.trim()) void ask([], false, false);
               }}
-              className="mt-8 rounded-3xl border border-border bg-card p-2 shadow-[0_2px_10px_rgba(0,0,0,0.04)] transition-[border-color,box-shadow] focus-within:border-foreground/25 focus-within:shadow-[0_4px_20px_rgba(0,0,0,0.06)]"
+              className="mt-8"
             >
-              <textarea
+              <Textarea
                 ref={textarea}
                 value={goal}
                 onChange={(event) => setGoal(event.target.value)}
@@ -271,27 +272,22 @@ export function NewProject() {
                 maxLength={500}
                 placeholder="e.g. how DNS resolves a domain name"
                 aria-label="Topic to learn"
-                className="field-sizing-content max-h-[30dvh] min-h-14 w-full resize-none bg-transparent px-3 pt-2 pb-1 font-marker text-base leading-6 outline-none [scrollbar-width:thin] placeholder:text-muted-foreground/70 md:text-sm"
+                className="max-h-[30dvh] min-h-24 resize-none bg-card px-3 [scrollbar-width:thin] md:text-base"
               />
-              <div className="flex items-center justify-between gap-2 px-0.5 pb-0.5">
-                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 pl-2">
+              <div className="mt-3 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
                   <DepthToggle value={depth} onChange={setDepth} />
-                  <span className="hidden text-xs text-muted-foreground/70 sm:inline">
+                  <span className="hidden text-sm text-muted-foreground sm:inline">
                     Enter to continue
                   </span>
                 </div>
-                <button
-                  type="submit"
-                  aria-label="Continue"
-                  disabled={!goal.trim()}
-                  className={`flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground transition-[opacity,transform] hover:opacity-90 active:scale-95 disabled:bg-muted disabled:text-muted-foreground/60 disabled:hover:opacity-100 disabled:active:scale-100 ${RING}`}
-                >
-                  <ArrowUp className="size-4" />
-                </button>
+                <Button type="submit" size="icon" aria-label="Continue" disabled={!goal.trim()} className="size-10">
+                  <ArrowUp />
+                </Button>
               </div>
             </form>
 
-            <p className="mt-2 px-1 text-xs text-muted-foreground">
+            <p className="mt-2 text-sm text-muted-foreground">
               {depth === "in_depth"
                 ? "Splits your roadmap into single-topic lessons, each with a deeper lesson."
                 : "One lesson per roadmap topic."}
@@ -299,17 +295,17 @@ export function NewProject() {
 
             <div className="mt-4 flex flex-wrap gap-2">
               {SUGGESTIONS.map((suggestion) => (
-                <button
+                <Button
                   key={suggestion}
                   type="button"
+                  variant="outline"
                   onClick={() => {
                     setGoal(suggestion);
                     textarea.current?.focus();
                   }}
-                  className={CHIP}
                 >
                   {suggestion}
-                </button>
+                </Button>
               ))}
             </div>
           </>
@@ -366,7 +362,7 @@ function Probe({
   if (next === "pending")
     return (
       <p role="status" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
-        <LoaderCircle aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
+        <Spinner aria-hidden="true" className="shrink-0 motion-reduce:animate-none" />
         This takes a few seconds.
       </p>
     );
@@ -377,12 +373,12 @@ function Probe({
         <p role="alert" className="text-destructive">
           Could not load the next step.
         </p>
-        <button type="button" onClick={() => onAsk(turns, skip, false)} className={TEXT_BUTTON}>
+        <Button type="button" variant="outline" onClick={() => onAsk(turns, skip, false)}>
           Try again
-        </button>
-        <button type="button" onClick={onStartOver} className={TEXT_BUTTON}>
+        </Button>
+        <Button type="button" variant="ghost" onClick={onStartOver}>
           Start over
-        </button>
+        </Button>
       </div>
     );
 
@@ -426,7 +422,7 @@ function Question({
       if (target?.closest("textarea, select, [contenteditable], input:not([type=radio])")) return;
       const digit = Number(event.key);
       if (digit >= 1 && digit <= count) setChosen(digit - 1);
-      else if (event.key === "Enter" && !target?.closest("form, a, button"))
+      else if (event.key === "Enter" && (target?.closest("[role=radio]") || !target?.closest("form, a, button")))
         form.current?.requestSubmit();
     }
     window.addEventListener("keydown", onKeyDown);
@@ -451,44 +447,36 @@ function Question({
       }}
       className="mt-6"
     >
-      <div role="radiogroup" aria-labelledby="new-project-heading" className="space-y-2">
+      <RadioGroup
+        aria-labelledby="new-project-heading"
+        value={chosen === null ? "" : String(chosen)}
+        onValueChange={(value) => setChosen(Number(value))}
+      >
         {next.options.map((option, index) => (
-          <label
-            key={index}
-            className="relative flex cursor-pointer items-start gap-3 rounded-2xl border border-border bg-card px-3 py-2.5 text-sm transition-colors hover:border-foreground/25 has-checked:border-foreground/40 has-checked:bg-muted/40 has-focus-visible:ring-3 has-focus-visible:ring-ring"
-          >
-            <input
-              type="radio"
-              name="option"
-              checked={chosen === index}
-              onChange={() => setChosen(index)}
-              className="peer sr-only"
-            />
-            <span
-              className={`${NUMBER} peer-checked:border-primary peer-checked:bg-primary peer-checked:text-primary-foreground`}
-            >
-              {index + 1}
-            </span>
-            <span className="min-w-0 flex-1 wrap-break-word leading-6">
+          <Label key={index} className={`items-start gap-3 rounded-xl px-3 py-2.5 leading-6 ${RADIO_CARD}`}>
+            <RadioGroupItem value={String(index)} className="mt-1" />
+            <span className="text-muted-foreground tabular-nums">{index + 1}</span>
+            <span className="min-w-0 flex-1 wrap-break-word">
               <Prose text={option} focusable={false} />
             </span>
-          </label>
+          </Label>
         ))}
-      </div>
+      </RadioGroup>
 
-      <p className="mt-3 text-xs text-muted-foreground">Press 1 to {count} to pick</p>
+      <p className="mt-3 text-sm text-muted-foreground">Press 1 to {count} to pick</p>
 
       {next.kind === "quiz" && (
-        <button
+        <Button
           type="button"
+          variant="outline"
           onClick={() => {
             const unknown: Answer = { chosen: null, confidence: null, reasoning: "" };
             onAnswer({ ...next, ...unknown });
           }}
-          className={`mt-4 ${CHIP}`}
+          className="mt-4"
         >
           I don&apos;t know
-        </button>
+        </Button>
       )}
 
       {next.kind === "quiz" ? (
@@ -500,68 +488,65 @@ function Question({
             <legend className="text-sm font-medium">
               How sure are you that your pick is right?
               {confidence !== null && carried && (
-                <span className="block text-xs font-normal text-muted-foreground">
+                <span className="block font-normal text-muted-foreground">
                   Kept from your last answer
                 </span>
               )}
             </legend>
-            <div className="mt-2 flex flex-wrap gap-2">
+            <RadioGroup
+              aria-label="How sure are you that your pick is right?"
+              disabled={chosen === null}
+              value={confidence === null ? "" : String(confidence)}
+              onValueChange={(value) => {
+                onConfidence(Number(value) as Confidence);
+                setCarried(false);
+              }}
+              className="mt-2 flex flex-wrap"
+            >
               {CONFIDENCE.map(([value, label]) => (
-                <label
-                  key={value}
-                  className="relative cursor-pointer rounded-full border border-border px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground has-checked:border-primary has-checked:bg-primary has-checked:text-primary-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring"
-                >
-                  <input
-                    type="radio"
-                    name="confidence"
-                    checked={confidence === value}
-                    onChange={() => {
-                      onConfidence(value);
-                      setCarried(false);
-                    }}
-                    className="sr-only"
-                  />
+                <Label key={value} className={`h-9 rounded-lg px-3 ${RADIO_CARD}`}>
+                  <RadioGroupItem value={String(value)} className="disabled:opacity-100" />
                   {label}
-                </label>
+                </Label>
               ))}
-            </div>
+            </RadioGroup>
           </fieldset>
 
-          <label htmlFor="reasoning" className="mt-6 block text-sm font-medium">
+          <Label htmlFor="reasoning" className="mt-6 gap-1">
             Think out loud{" "}
             <span className="font-normal text-muted-foreground">(optional)</span>
-          </label>
-          <textarea
+          </Label>
+          <Textarea
             id="reasoning"
             value={words}
             onChange={(event) => setWords(event.target.value)}
             maxLength={1000}
             placeholder="How did you get to your pick?"
-            className={`field-sizing-content max-h-[30dvh] min-h-16 resize-none [scrollbar-width:thin] ${FIELD}`}
+            className="mt-2 max-h-[30dvh] resize-none bg-card [scrollbar-width:thin]"
           />
         </>
       ) : (
         <>
-          <label htmlFor="own-words" className="mt-6 block text-sm font-medium">
+          <Label htmlFor="own-words" className="mt-6">
             Or answer in your own words
-          </label>
-          <input
+          </Label>
+          <Input
             id="own-words"
             value={words}
             onChange={(event) => setWords(event.target.value)}
             maxLength={500}
-            className={FIELD}
+            className="mt-2 h-10 bg-card"
           />
         </>
       )}
 
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-        <button type="button" onClick={onSkip} className={`text-sm ${TEXT_BUTTON}`}>
+        <Button type="button" variant="ghost" onClick={onSkip}>
           Skip, I&apos;m starting from zero
-        </button>
-        <button type="submit" disabled={!turn} className={PRIMARY}>
+        </Button>
+        <Button type="submit" disabled={!turn} className="h-10 px-4">
           {next.kind === "quiz" ? "Check answer" : "Continue"}
-        </button>
+        </Button>
       </div>
     </form>
   );
@@ -591,25 +576,29 @@ function Reveal({ turn, onContinue }: { turn: Quiz & Answer; onContinue: () => v
           const picked = index === turn.chosen;
           const Mark = answer ? Check : X;
           return (
-            <li
+            <Item
               key={index}
-              className={`flex items-start gap-3 rounded-2xl border bg-card px-3 py-2.5 text-sm ${
-                answer ? "border-foreground/40" : "border-border text-muted-foreground"
+              asChild
+              variant="outline"
+              className={`flex-nowrap items-start gap-3 rounded-xl bg-card ${
+                answer ? "border-success" : "text-muted-foreground"
               }`}
             >
-              <span className={NUMBER}>{index + 1}</span>
-              <div className="min-w-0 flex-1">
-                <p className="wrap-break-word leading-6">
-                  <Prose text={option} focusable={false} />
-                </p>
-                {(answer || picked) && (
-                  <p className="mt-1 flex items-center gap-1 text-xs font-medium text-foreground">
-                    <Mark aria-hidden="true" className="size-3.5 shrink-0" />
-                    {answer ? (picked ? "Your pick, correct" : "Correct answer") : "Your pick"}
+              <li>
+                <span className="leading-6 tabular-nums">{index + 1}</span>
+                <div className="min-w-0 flex-1">
+                  <p className="wrap-break-word leading-6">
+                    <Prose text={option} focusable={false} />
                   </p>
-                )}
-              </div>
-            </li>
+                  {(answer || picked) && (
+                    <p className={`mt-1 flex items-center gap-1 font-medium ${answer ? "text-success" : "text-foreground"}`}>
+                      <Mark aria-hidden="true" className="size-3.5 shrink-0" />
+                      {answer ? (picked ? "Your pick, correct" : "Correct answer") : "Your pick"}
+                    </p>
+                  )}
+                </div>
+              </li>
+            </Item>
           );
         })}
       </ul>
@@ -622,7 +611,7 @@ function Reveal({ turn, onContinue }: { turn: Quiz & Answer; onContinue: () => v
       </p>
 
       <div className="mt-6 flex justify-end">
-        <button
+        <Button
           id="continue"
           type="button"
           aria-describedby="verdict explanation"
@@ -631,10 +620,10 @@ function Reveal({ turn, onContinue }: { turn: Quiz & Answer; onContinue: () => v
           onClick={(event) => {
             if (event.detail <= 1) onContinue();
           }}
-          className={PRIMARY}
+          className="h-10 px-4"
         >
           Continue
-        </button>
+        </Button>
       </div>
     </>
   );
@@ -794,7 +783,7 @@ function Review({
         This is a draft. Nothing is saved until you start.
       </p>
 
-      <h2 className="mt-8 text-sm font-medium">What the quiz found</h2>
+      <h2 className="mt-8 text-lg font-semibold">What the quiz found</h2>
       <p className="mt-2 text-pretty wrap-break-word text-sm text-muted-foreground">
         <Prose text={conclusion.summary} focusable={false} />
       </p>
@@ -812,7 +801,7 @@ function Review({
       </dl>
 
       <div className="mt-8 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-medium">Your roadmap</h2>
+        <h2 className="text-lg font-semibold">Your roadmap</h2>
         <DepthToggle value={depth} onChange={changeDepth} disabled={expanding || saving} />
       </div>
       <p className="mt-2 text-pretty text-sm text-muted-foreground">
@@ -820,10 +809,10 @@ function Review({
           ? "Each topic is one focused lesson. Rename, reorder, remove, or add topics."
           : "This is the path, in order. Rename, reorder, remove, or add topics."}
       </p>
-      <p className="mt-1 text-xs text-muted-foreground">Changing depth replaces edits to this list.</p>
+      <p className="mt-1 text-sm text-muted-foreground">Changing depth replaces edits to this list.</p>
       {waiting && !expandError ? (
         <p role="status" className="mt-4 flex items-center gap-2 text-sm text-muted-foreground">
-          <LoaderCircle aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
+          <Spinner aria-hidden="true" className="shrink-0 motion-reduce:animate-none" />
           Expanding your roadmap into single-topic lessons…
         </p>
       ) : waiting && expandError ? (
@@ -831,9 +820,9 @@ function Review({
           <p role="alert" className="text-destructive">
             Could not expand the roadmap.
           </p>
-          <button type="button" onClick={() => void expand()} className={TEXT_BUTTON}>
+          <Button type="button" variant="outline" onClick={() => void expand()}>
             Try again
-          </button>
+          </Button>
         </div>
       ) : (
         <>
@@ -855,7 +844,7 @@ function Review({
                 <span
                   className={`mt-3 flex size-6 shrink-0 items-center justify-center rounded-full border text-xs tabular-nums ${
                     row.known
-                      ? "border-emerald-600 bg-emerald-600 text-white"
+                      ? "border-success bg-success text-card"
                       : "border-border text-muted-foreground"
                   }`}
                 >
@@ -870,15 +859,11 @@ function Review({
                 />
               </div>
 
-              <div
-                className={`min-w-0 flex-1 rounded-2xl border p-2 shadow-[0_1px_3px_rgba(0,0,0,0.03)] ${
-                  row.known ? "bg-muted/30" : "bg-card"
-                } ${last ? "" : "mb-3"} ${
-                  row.title.trim() ? "border-border" : "border-destructive/50"
-                }`}
+              <Card
+                className={`min-w-0 flex-1 gap-0 rounded-2xl p-2 ${row.known ? "bg-muted/30" : ""} ${last ? "" : "mb-3"}`}
               >
                 <div className="flex items-start gap-1">
-                  <textarea
+                  <Textarea
                     id={`${row.id}-title`}
                     value={row.title}
                     rows={1}
@@ -898,60 +883,59 @@ function Review({
                     placeholder="Topic title"
                     aria-label={`Title of topic ${index + 1}`}
                     aria-invalid={!row.title.trim()}
-                    className={`field-sizing-content max-h-24 min-h-8 min-w-0 flex-1 resize-none rounded-lg bg-transparent px-2 py-1.5 text-sm leading-5 font-medium transition-colors [scrollbar-width:thin] placeholder:font-normal placeholder:text-muted-foreground/70 hover:bg-muted/60 focus-visible:bg-transparent ${RING}`}
+                    className="max-h-24 min-h-8 min-w-0 flex-1 resize-none px-2 py-1 font-medium border-transparent [scrollbar-width:thin] hover:bg-muted/60 dark:bg-transparent"
                   />
-                  <button
+                  <Button
                     id={`${row.id}-up`}
                     type="button"
+                    variant="ghost"
+                    size="icon"
                     aria-label={`Move ${name} up`}
                     disabled={index === 0}
                     onClick={() => move(index, "up")}
-                    className={ICON_BUTTON}
                   >
-                    <ArrowUp className="size-4" />
-                  </button>
-                  <button
+                    <ArrowUp />
+                  </Button>
+                  <Button
                     id={`${row.id}-down`}
                     type="button"
+                    variant="ghost"
+                    size="icon"
                     aria-label={`Move ${name} down`}
                     disabled={index === rows.length - 1}
                     onClick={() => move(index, "down")}
-                    className={ICON_BUTTON}
                   >
-                    <ArrowDown className="size-4" />
-                  </button>
-                  <button
+                    <ArrowDown />
+                  </Button>
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon"
                     aria-label={`Remove ${name}`}
                     onClick={() => remove(index)}
-                    className={ICON_BUTTON}
                   >
-                    <X className="size-4" />
-                  </button>
+                    <X />
+                  </Button>
                 </div>
 
-                <div className="mt-1 flex flex-wrap items-start justify-between gap-x-3 gap-y-1 px-2 pb-1 text-xs text-muted-foreground">
-                  <p
-                    className={`min-w-0 flex-1 basis-56 wrap-break-word ${
-                      row.body ? "" : "text-muted-foreground/70"
-                    }`}
-                  >
+                <div className="mt-1 flex flex-wrap items-start justify-between gap-x-3 gap-y-1 px-2 pb-1 text-muted-foreground">
+                  <p className="min-w-0 flex-1 basis-56 wrap-break-word">
                     {row.body || "No objective yet"}
                   </p>
                   {row.known && (
-                    <span className="flex shrink-0 items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
-                      <Check aria-hidden="true" className="size-3.5" />
+                    <Badge className="bg-success/10 text-success">
+                      <Check aria-hidden="true" />
                       Already solid
-                    </span>
+                    </Badge>
                   )}
                 </div>
                 {buildsOn.length > 0 && (
-                  <p className="px-2 pb-1 text-xs text-muted-foreground">
+                  <p className="px-2 pb-1 text-muted-foreground">
                     Builds on {buildsOn.join(", ")}
                   </p>
                 )}
                 {row.sources.length > 0 && (
-                  <ul aria-label={`Sources for ${name}`} className="flex flex-wrap gap-x-3 gap-y-0.5 px-2 pb-1.5 text-xs">
+                  <ul aria-label={`Sources for ${name}`} className="flex flex-wrap gap-x-3 px-2">
                     {row.sources.map((source) => (
                       <li key={source.url} className="min-w-0">
                         <a
@@ -959,7 +943,7 @@ function Review({
                           target="_blank"
                           rel="noopener noreferrer"
                           title={source.title}
-                          className="inline-flex max-w-full items-center gap-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
+                          className="inline-flex min-h-8 max-w-full items-center gap-1 rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
                         >
                           <ExternalLink aria-hidden="true" className="size-3 shrink-0" />
                           <span className="truncate">{host(source.url)}</span>
@@ -969,7 +953,7 @@ function Review({
                     ))}
                   </ul>
                 )}
-              </div>
+              </Card>
             </li>
           );
         })}
@@ -979,36 +963,31 @@ function Review({
         <div aria-hidden="true" className="flex w-6 shrink-0 justify-center">
           <span className="h-6 w-px border-l border-dashed border-border" />
         </div>
-        <button
-          id="add-topic"
-          type="button"
-          onClick={add}
-          className={`inline-flex items-center gap-1 self-start mt-2 ${CHIP}`}
-        >
-          <Plus className="size-3.5" />
+        <Button id="add-topic" type="button" variant="outline" onClick={add} className="mt-2">
+          <Plus />
           Add topic
-        </button>
+        </Button>
       </div>
         </>
       )}
 
       <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
-        <button type="button" onClick={onStartOver} className={`text-sm ${TEXT_BUTTON}`}>
+        <Button type="button" variant="ghost" onClick={onStartOver}>
           Start over
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
           disabled={startBlocked}
           aria-describedby={blocked ? "start-hint" : undefined}
           onClick={() => void save()}
           aria-busy={saving}
-          className={PRIMARY}
+          className="h-10 px-4"
         >
           {saving && (
-            <LoaderCircle aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
+            <Spinner aria-hidden="true" className="shrink-0 motion-reduce:animate-none" />
           )}
           Start this project
-        </button>
+        </Button>
       </div>
 
       {blocked && (

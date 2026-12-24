@@ -3,6 +3,8 @@
 import { Check, Circle, Target } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import type { CanvasObjective } from "@/lib/canvas";
 
 export function ObjectivesPopover({ objectives }: { objectives: CanvasObjective[] }) {
@@ -24,8 +26,10 @@ export function ObjectivesPopover({ objectives }: { objectives: CanvasObjective[
         if (e.key === "Escape") setOpen(false);
       }}
     >
-      <button
+      <Button
         type="button"
+        variant="outline"
+        size="lg"
         aria-label={`Objectives: ${mastered} of ${objectives.length} mastered`}
         aria-expanded={open}
         aria-controls={panelId}
@@ -34,17 +38,17 @@ export function ObjectivesPopover({ objectives }: { objectives: CanvasObjective[
           openAtPress.current = open;
         }}
         onClick={(e) => setOpen(e.detail === 0 ? !open : !openAtPress.current)}
-        className="voice-chip"
+        className="voice-chip rounded-full"
       >
         <Target aria-hidden="true" className="size-3.5" />
         <span className="voice-chip-label">Objectives</span>
         <span className="voice-chip-dot" aria-hidden="true" />
-      </button>
+      </Button>
       {open && (
         // Padding, not margin, fills the gap so the pointer can cross from the button into the card.
         <div id={panelId} className="absolute bottom-full left-0 z-30 pb-2">
-          <div className="max-h-80 w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-border bg-card p-3 shadow-lg">
-            <p className="px-1 pb-2 text-xs font-medium text-muted-foreground">Concepts to master</p>
+          <Card className="block max-h-80 w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl p-3 shadow-lg">
+            <p className="px-1 pb-2 font-medium text-muted-foreground">Concepts to master</p>
             <ul role="list" className="flex flex-col gap-1.5">
               {objectives.map((item) => (
                 <li
@@ -67,7 +71,7 @@ export function ObjectivesPopover({ objectives }: { objectives: CanvasObjective[
                 </li>
               ))}
             </ul>
-          </div>
+          </Card>
         </div>
       )}
     </div>

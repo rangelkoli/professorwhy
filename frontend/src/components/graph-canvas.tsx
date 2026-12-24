@@ -95,7 +95,7 @@ export function GraphCanvas({
                 markerHeight="4.5"
                 orient="auto"
               >
-                <path d="M 0 0 L 8 4 L 0 8 Z" className="fill-emerald-600/70" />
+                <path d="M 0 0 L 8 4 L 0 8 Z" className="fill-success/70" />
               </marker>
             </defs>
             {routes.map((item, index) => {
@@ -111,7 +111,7 @@ export function GraphCanvas({
                     strokeLinecap="round"
                     strokeLinejoin="round"
                     markerEnd={`url(#${done ? arrowDone : arrow})`}
-                    className={done ? "stroke-emerald-600/70" : "stroke-foreground/30"}
+                    className={done ? "stroke-success/70" : "stroke-foreground/30"}
                   />
                   {edge.label && (
                     <text

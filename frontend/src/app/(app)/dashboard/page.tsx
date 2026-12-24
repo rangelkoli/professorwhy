@@ -18,7 +18,7 @@ export default async function DashboardPage() {
 
   return (
     <div data-dashboard-shell className="flex flex-1 flex-col px-4 sm:px-6">
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col pt-6 md:pt-8">
+      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col py-6 md:py-8">
         <Overview projects={projects} />
       </div>
     </div>

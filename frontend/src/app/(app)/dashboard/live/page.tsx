@@ -13,5 +13,10 @@ export default async function LivePage() {
   const { userId } = await auth();
   if (!userId) redirect("/sign-in");
 
-  return <LiveWhiteboard />;
+  return (
+    <>
+      <h1 className="sr-only">Live whiteboard</h1>
+      <LiveWhiteboard />
+    </>
+  );
 }

@@ -17,6 +17,7 @@ import {
 import { getAudioContext } from "@/lib/speech";
 
 import type { Board } from "./board";
+import { followIfOutside } from "./camera";
 import { COMPOSER, LiveCanvas } from "./live-canvas";
 import { LiveSession, initialLiveView, type LiveView } from "./live-session";
 import { describeBoard } from "./tools";
@@ -75,7 +76,16 @@ export function LiveLessonBoard({
   }, [itemKey]);
   const [loadError, setLoadError] = useState("");
   const [tutorNotes, setTutorNotes] = useState<string[]>([]);
-  const [panelOpen, setPanelOpen] = useState(false);
+  // null means the default: open beside the board on wide screens, closed on narrow ones.
+  const [panelOpen, setPanelOpen] = useState<boolean | null>(null);
+  const [compact, setCompact] = useState(false);
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 640px)");
+    const sync = () => setCompact(query.matches);
+    sync();
+    query.addEventListener("change", sync);
+    return () => query.removeEventListener("change", sync);
+  }, []);
   const [tab, setTab] = useState<NotesTab>("tutor");
   const notesListRef = useRef<HTMLOListElement>(null);
   const startedRef = useRef(false);
@@ -111,6 +121,10 @@ export function LiveLessonBoard({
     for (const { id, type } of target.nodes)
       if (type === "simulation")
         target.update(id, (node) => (node.type === "simulation" ? { ...node, data: { ...node.data, start: now } } : node), "restore");
+    // The saved board can extend far past the page; frame the latest diagram instead of the page center.
+    const simulations = target.nodes.filter((node) => node.type === "simulation");
+    const focus = simulations[simulations.length - 1] ?? target.nodes[target.nodes.length - 1];
+    if (focus) followIfOutside(target, target.bounds(focus));
   }, []);
 
   const refetch = useCallback(async () => {
@@ -304,9 +318,13 @@ export function LiveLessonBoard({
             onSubmit={async (content) => session.current?.send(content) ?? false}
             variant="live"
             placeholder={
-              <>
-                Ask anything, or hold <kbd className="voice-kbd">Space</kbd> to talk
-              </>
+              compact ? (
+                "Ask anything"
+              ) : (
+                <>
+                  Ask anything, or hold <kbd className="voice-kbd">Space</kbd> to talk
+                </>
+              )
             }
             suggestions={suggestions}
             onSuggestion={(suggestion) => void session.current?.send(suggestion.label)}
@@ -328,7 +346,7 @@ export function LiveLessonBoard({
         </LiveCanvas>
 
         {loaded && !started && (
-          <div className="pointer-events-none absolute inset-0 z-[450] flex items-center justify-center pb-24">
+          <div className="pointer-events-none absolute inset-0 z-[450] flex items-end justify-center pb-28">
             <button
               type="button"
               onClick={startLesson}
@@ -345,29 +363,29 @@ export function LiveLessonBoard({
             <div className="live-lesson-modal-card">{overlay}</div>
           </div>
         )}
-      </div>
 
-      <button
-        type="button"
-        onClick={() => setPanelOpen((open) => !open)}
-        aria-expanded={panelOpen}
-        aria-controls="live-lesson-notes-panel"
-        className="absolute right-3 top-3 z-[500] flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium shadow-sm lg:hidden"
-      >
-        <NotebookPen aria-hidden="true" className="size-3.5" />
-        Notes
-        {tutorNotes.length > 0 && <span className="text-muted-foreground">{tutorNotes.length}</span>}
-      </button>
+        <button
+          type="button"
+          onClick={() => setPanelOpen(panelOpen === null ? compact : !panelOpen)}
+          aria-expanded={panelOpen === true || (panelOpen === null && !compact)}
+          aria-controls="live-lesson-notes-panel"
+          className="absolute right-3 top-3 z-[500] flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium shadow-sm"
+        >
+          <NotebookPen aria-hidden="true" className="size-3.5" />
+          Notes
+          {tutorNotes.length > 0 && <span className="text-muted-foreground">{tutorNotes.length}</span>}
+        </button>
+      </div>
 
       <aside
         id="live-lesson-notes-panel"
         aria-label="Lesson notes"
         className={cn(
-          "absolute inset-y-0 right-0 z-[600] w-[min(360px,100vw-1.5rem)] flex-col border-l border-border bg-card shadow-2xl lg:static lg:z-auto lg:w-[360px] lg:shrink-0 lg:shadow-none",
-          panelOpen ? "flex" : "hidden lg:flex",
+          "absolute inset-y-0 right-0 z-[600] w-[min(360px,100%)] flex-col border-l border-border bg-card shadow-2xl lg:static lg:z-auto lg:w-[360px] lg:shrink-0 lg:shadow-none",
+          panelOpen === true ? "flex" : panelOpen === false ? "hidden" : "hidden lg:flex",
         )}
       >
-        <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-2 lg:hidden">
+        <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-2">
           <span className="text-xs font-medium tracking-wide text-muted-foreground">Lesson notes</span>
           <button
             type="button"
