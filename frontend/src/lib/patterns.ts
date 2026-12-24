@@ -27,6 +27,7 @@ type Layout = {
   entries: Entry[];
   order: string[];
   pointerFor?: (id: string) => Point;
+  pointerLabelFor?: (id: string) => Point;
   endpoints?: Record<string, string[]>;
   edgeEndpoints?: Record<string, string[]>;
 };
@@ -377,6 +378,14 @@ const trace: LayoutFn = (raw, variant = "array") => {
     return [cell.at[0] + cell.w / 2, cell.at[1] - 26];
   };
 
+  const pointerLabelAt = (i: number): Point => {
+    const pointer = pointerAt(i);
+    const width = textWidth(pointerLabel ?? "", 12);
+    if (variant === "stack") return [pointer[0] + 14, pointer[1] - 6];
+    if (variant === "matrix") return [pointer[0] - width / 2, pointer[1] - 24];
+    return [pointer[0] - width / 2, pointer[1] - 21];
+  };
+
   const pointerActions: BoardAction[] = [
     { op: "circle", id: "pointer", at: pointerAt(0), r: 7, tone: 3 },
   ];
@@ -385,7 +394,7 @@ const trace: LayoutFn = (raw, variant = "array") => {
       op: "text",
       id: "pointer:label",
       text: pointerLabel,
-      at: [M, 44],
+      at: pointerLabelAt(0),
       small: true,
       tone: 3,
     });
@@ -412,6 +421,7 @@ const trace: LayoutFn = (raw, variant = "array") => {
     entries,
     order: ["pointer", ...items.map((item) => item.id)],
     pointerFor: (id) => pointerAt(items.findIndex((item) => item.id === id)),
+    pointerLabelFor: (id) => pointerLabelAt(items.findIndex((item) => item.id === id)),
   };
 };
 
@@ -731,7 +741,7 @@ const plot: LayoutFn = (raw, variant) => {
       axes.push({
         op: "text",
         text: fitted,
-        at: [right - textWidth(fitted, 12) - 4, Math.max(46, y - 16)],
+        at: [left + 6, Math.max(46, y - 16)],
         small: true,
         tone: 5,
       });
@@ -755,16 +765,21 @@ const plot: LayoutFn = (raw, variant) => {
 
   if (kind === "bars") {
     const barW = Math.min(52, slot * 0.6);
+    const thresholdY = threshold === undefined ? null : base - (Math.max(0, threshold) / max) * room;
     values.forEach((v, i) => {
       const [cx, y] = points[i];
       const h = Math.max(2, base - y);
       const valueText = formatValue(v.value);
       const label = fitLabel(v.label, slot - 6, 12);
+      let valueY = Math.max(46, base - h - 18);
+      if (thresholdY !== null && valueY < thresholdY && valueY + 16 > thresholdY) {
+        valueY = Math.max(46, thresholdY - 18);
+      }
       entries.push({
         id: `v${i}`,
         actions: [
           { op: "box", at: [cx - barW / 2, base - h], w: barW, h, tone: 1 },
-          { op: "text", text: valueText, at: [centeredText(valueText, cx, 12), Math.max(46, base - h - 18)], small: true },
+          { op: "text", text: valueText, at: [centeredText(valueText, cx, 12), valueY], small: true },
           { op: "text", text: label, at: [centeredText(label, cx, 12), base + 10], small: true, tone: "muted" },
         ],
       });
@@ -1353,6 +1368,9 @@ export function compilePattern(scene: PatternScene): BoardScene {
           revealed.add("pointer");
         }
         write.push({ op: "move", target: "pointer", to: layout.pointerFor(cell) });
+        if (layout.pointerLabelFor) {
+          write.push({ op: "move", target: "pointer:label", to: layout.pointerLabelFor(cell) });
+        }
         focus = [
           ...focus.filter(
             (id) => id !== cell && id !== "pointer" && id !== "pointer:label" && revealed.has(id),

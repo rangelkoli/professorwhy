@@ -117,8 +117,10 @@ function RevisionCard({
                 <span className="text-2xl font-semibold tracking-tight tabular-nums">{revision.dueNow}</span>
                 <span className="text-sm font-medium text-brand">due now</span>
               </>
-            ) : (
+            ) : revision.left === 0 ? (
               <span className="text-sm font-medium">All caught up</span>
+            ) : (
+              <span className="text-sm font-medium">No reviews due</span>
             )}
           </p>
           <div aria-hidden="true" className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-muted">
@@ -307,6 +309,7 @@ async function ProjectDashboard({
                   projectId={project.id}
                   topicId={active.id}
                   topicTitle={active.title}
+                  graph={active.status === "todo" ? "no-lesson" : undefined}
                   known={active.status === "done"}
                   depth={project.depth}
                 />

@@ -48,7 +48,7 @@ export function ProjectIllustration({
     <svg
       className={className}
       viewBox="-160 -160 320 320"
-      stroke="#172c46"
+      stroke="currentColor"
       strokeWidth={6}
       strokeLinecap="round"
       strokeLinejoin="round"

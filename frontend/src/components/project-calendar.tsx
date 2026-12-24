@@ -13,7 +13,7 @@ import { addDays, isoDay } from "@/lib/schedule";
 const WEEKDAY_HEADERS = ["S", "M", "T", "W", "T", "F", "S"];
 const KEY_STEP: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
 const navButton =
-  "inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none";
+  "inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none";
 
 function pad(n: number): string {
   return String(n).padStart(2, "0");

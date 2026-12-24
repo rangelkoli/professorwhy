@@ -5,6 +5,7 @@
 
 @custom-variant dark (&:is(.dark *));
 @custom-variant has-active-canvas (&:has([data-project-canvas]:not([style*="display: none"], [style*="display: none"] *)));
+@custom-variant has-dashboard (&:has([data-dashboard-shell]:not([style*="display: none"], [style*="display: none"] *)));
 
 @theme inline {
   --color-background: var(--background);
@@ -330,8 +331,8 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: color-mix(in oklch, var(--background) 82%, transparent);
@@ -2617,6 +2618,9 @@
   text-wrap: balance;
   overflow-wrap: anywhere;
 }
+.lesson-screen .board-question:focus {
+  outline: none;
+}
 .lesson-screen .board-note {
   max-width: none;
   margin-top: 8px;
@@ -2889,6 +2893,37 @@
   }
 }
 @media (max-width: 760px) {
+  /* Full-bleed board on phones: no room gutter, no card frame. */
+  .lesson-screen,
+  .lesson-main {
+    padding: 0;
+  }
+  .lesson-board,
+  .lesson-board.is-closed {
+    border-width: 1px 0 0;
+    border-radius: 0;
+  }
+  .lesson-header {
+    gap: 6px;
+    padding: 0 8px;
+  }
+  .lesson-header .lesson-topics-btn {
+    padding: 0 8px;
+  }
+  .lesson-header .lesson-topics-btn > span:not(.lesson-topics-dot) {
+    display: none;
+  }
+  .lesson-header h1 {
+    flex: 1 1 auto;
+  }
+  .lesson-header .sp,
+  .lesson-header-spacer,
+  .lesson-header .lesson-rail {
+    display: none;
+  }
+  .lesson-header .lesson-btn {
+    padding: 0 9px;
+  }
   .lesson-board-body {
     flex-direction: column;
   }
@@ -3191,7 +3226,7 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: 28px;
+    height: 32px;
     padding: 0 11px;
     border: 1px solid var(--border);
     border-radius: 999px;
@@ -3302,3 +3337,8 @@
 #live-lesson-notes-panel .bn-editor [data-content-type="heading"] { --level: 1.15em; padding-top: 10px; }
 #live-lesson-notes-panel .bn-editor [data-content-type="heading"][data-level="2"] { --level: 1.05em; }
 #live-lesson-notes-panel .bn-editor [data-content-type="heading"][data-level="3"] { --level: 1em; }
+
+/* Clerk's shadcn theme leaves placeholder text below AA contrast. */
+.cl-formFieldInput::placeholder {
+  color: color-mix(in oklch, var(--foreground) 65%, transparent);
+}

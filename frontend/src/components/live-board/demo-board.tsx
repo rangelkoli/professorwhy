@@ -4,8 +4,10 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { ChatComposer, type Suggestion } from "@/components/chat-composer";
+import { PAGE } from "@/lib/layout";
 
 import type { Board } from "./board";
+import { fitContent } from "./camera";
 import { LiveCanvas } from "./live-canvas";
 import { demoSlug } from "./simulation/demos";
 import narration from "./simulation/narration.json";
@@ -70,6 +72,7 @@ export function DemoBoard() {
       const failure = await demo.run(board);
       if (run !== playing.current) return;
       if (failure) return setError(failure);
+      fitContent(board, PAGE);
       narrate(demoSlug(demo.label));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unable to run the demo.");

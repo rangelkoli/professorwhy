@@ -27,12 +27,15 @@ export type SimulationData = {
   /** The stage the tutor is narrating, or null to loop on its own clock. */
   held: number | null;
 };
+/** `source` is the card's whole OpenUI Lang text; `title` is read from it when the node is written. */
+export type UiData = { title: string; source: string; pulse: number };
 
 type Sized = { width: number; height: number };
 export type ShapeNode = Node<ShapeData, "shape"> & Sized;
 export type TextNode = Node<TextData, "text"> & Sized;
 export type SimulationNode = Node<SimulationData, "simulation"> & Sized;
-export type BoardNode = ShapeNode | TextNode | SimulationNode;
+export type UiNode = Node<UiData, "ui"> & Sized;
+export type BoardNode = ShapeNode | TextNode | SimulationNode | UiNode;
 
 export type ArrowData = { label: string; color: BoardColor; pulse: number };
 export type ArrowEdge = Edge<ArrowData, "arrow">;

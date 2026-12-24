@@ -208,3 +208,12 @@ def test_simulations_are_staged_storyboards():
     assert "show_stage" in {t["function"]["name"] for t in live.TOOLS}
     assert "call show_stage" in live.SYSTEM_PROMPT
     assert "hotspot(x,y,w,h,label)" in live.SIMULATION_API
+
+
+def test_show_ui_is_offered_and_the_prompt_says_when_to_use_it():
+    assert "show_ui" in offered("Compare arrays and linked lists")
+    tool = next(t for t in live.TOOLS if t["function"]["name"] == "show_ui")["function"]
+    assert tool["parameters"]["required"] == ["id", "ui"]
+    assert set(tool["parameters"]["properties"]) == {"id", "ui", "x", "y", "width", "height"}
+    assert "show_ui card instead when" in live.SYSTEM_PROMPT
+    assert "it is a simulation, whatever the topic" not in live.SYSTEM_PROMPT

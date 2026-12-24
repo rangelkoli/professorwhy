@@ -1723,7 +1723,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
                   type="button"
                   onClick={() => setQuery("")}
                   aria-label="Clear search"
-                  className="inline-flex size-6 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >
                   <X aria-hidden="true" className="size-3.5" />
                 </button>
@@ -1943,7 +1943,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
             onClick={() => zoomBy(0.75)}
             aria-label="Zoom out"
             title="Zoom out"
-            className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
             <Minus aria-hidden="true" className="size-3.5" />
           </button>
@@ -1961,7 +1961,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
             onClick={() => zoomBy(1.35)}
             aria-label="Zoom in"
             title="Zoom in"
-            className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
             <Plus aria-hidden="true" className="size-3.5" />
           </button>
@@ -2079,7 +2079,7 @@ export function KnowledgeUniverse({ graph }: { graph: KnowledgeGraph }) {
                   type="button"
                   onClick={() => setSelectedId(null)}
                   aria-label="Close concept details"
-                  className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >
                   <X aria-hidden="true" className="size-4" />
                 </button>

@@ -26,7 +26,7 @@ export async function AppShell({ children }: { children: ReactNode }) {
         <ProjectSidebar projects={projects} />
         <SidebarInset id="main-content" tabIndex={-1} className="has-active-canvas:h-dvh has-active-canvas:overflow-hidden">
           <AppMobileHeader />
-          <div className="flex w-full flex-1 flex-col p-6 has-active-canvas:min-h-0 has-active-canvas:p-0 has-data-[dashboard-shell]:p-0">{children}</div>
+          <div className="flex w-full flex-1 flex-col p-6 has-active-canvas:min-h-0 has-active-canvas:p-0 has-dashboard:p-0">{children}</div>
         </SidebarInset>
       </SidebarProvider>
     </TooltipProvider>

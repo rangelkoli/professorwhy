@@ -521,7 +521,7 @@ export function ChatComposer({
                 type="button"
                 onClick={onMic}
                 disabled={micDisabled}
-                aria-label="Start voice mode"
+                aria-label="Talk to your tutor"
                 title="Talk to your tutor"
                 className="voice-chip"
               >

@@ -39,7 +39,7 @@ export function DeleteProject({ projectId, title }: { projectId: string; title: 
       disabled={busy}
       aria-label={`Delete ${title}`}
       title="Delete project"
-      className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
+      className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
     >
       <Trash2 className="size-3.5" />
     </button>

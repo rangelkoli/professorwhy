@@ -4,8 +4,10 @@ import { useAuth } from "@clerk/nextjs";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { ChatComposer, type Suggestion } from "@/components/chat-composer";
+import { PAGE } from "@/lib/layout";
 
 import type { Board } from "./board";
+import { fitContent } from "./camera";
 import { COMPOSER, LiveCanvas } from "./live-canvas";
 import { LiveSession, initialLiveView, type LiveView } from "./live-session";
 import { DEMOS } from "./welcome";
@@ -64,6 +66,7 @@ export function LiveWhiteboard() {
     try {
       const failure = await run(board);
       if (failure) setDemoError(failure);
+      else fitContent(board, PAGE);
     } catch (e) {
       setDemoError(e instanceof Error ? e.message : "Unable to run the demo.");
     }

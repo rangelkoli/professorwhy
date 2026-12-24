@@ -3,7 +3,7 @@
 import { useAuth } from "@clerk/nextjs";
 import { LoaderCircle } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { GraphCanvas, type CanvasNode } from "@/components/graph-canvas";
 import { layered, place, postGraph, type Idea, type TopicGraph } from "@/lib/graph";
@@ -52,6 +52,10 @@ export function KnowledgeGraph({
   const [state, setState] = useState<State>(() => initialState(graph));
   const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
+  const detailRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (selected) detailRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [selected]);
 
   useEffect(() => {
     if (graph !== undefined) return;
@@ -90,7 +94,7 @@ export function KnowledgeGraph({
             : "This topic has no lesson yet. Open the whiteboard to write it; its concept map appears once it's saved."}
         </p>
         <Link
-          href={`/dashboard/projects/${projectId}?topic=${topicId}`}
+          href="/dashboard/live"
           className="mt-3 inline-flex rounded-sm text-sm font-medium text-brand underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring focus-visible:outline-none"
         >
           Open whiteboard
@@ -194,7 +198,7 @@ export function KnowledgeGraph({
       />
       <div aria-live="polite">
         {picked && (
-          <div className="mx-auto mt-4 max-w-md rounded-2xl border border-border bg-card p-4">
+          <div ref={detailRef} className="mx-auto mt-4 max-w-md rounded-2xl border border-border bg-card p-4">
             {KIND_LABEL[picked.kind] && (
               <p className="text-[10px] font-medium text-destructive">{KIND_LABEL[picked.kind]}</p>
             )}

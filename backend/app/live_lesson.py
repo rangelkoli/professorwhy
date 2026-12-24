@@ -156,6 +156,7 @@ def build_context(
         "Lesson rules:",
         "- Present only the current segment's concepts. Never teach ahead to later timeline items.",
         "- The simulation's stages cover every beat of the current item in order, plus a last big-picture stage that ties this segment's concepts together.",
+        "- When the main visual is a show_ui table instead, its rows cover those beats in order. A Quiz must never repeat, preview or hint at an authored check.",
         "- If the learner asks something off-plan, answer briefly, then return to the current item.",
         "- Never claim the learner has mastered anything; only the authored checks decide mastery.",
         "- Never reveal a check answer, explanation, or rubric.",

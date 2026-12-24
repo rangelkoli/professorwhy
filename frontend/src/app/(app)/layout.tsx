@@ -14,7 +14,15 @@ export const metadata: Metadata = { robots: { index: false, follow: false } };
 
 export default function AppLayout({ children }: { children: ReactNode }) {
   return (
-    <ClerkProvider appearance={{ theme: shadcn }}>
+    <ClerkProvider
+      appearance={{
+        theme: shadcn,
+        variables: {
+          colorInput: "var(--card)",
+          colorInputForeground: "var(--foreground)",
+        },
+      }}
+    >
       <Suspense>
         <SiteHeader />
       </Suspense>

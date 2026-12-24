@@ -7,6 +7,8 @@ import type { Board, Screen } from "./board";
 const MARGIN = 24;
 // The strip at the top of the board kept clear for the learner toolbar.
 const TOP = 48;
+// Below this the board text is too small to read, so narrow screens pan instead of fitting everything.
+const READABLE_ZOOM = 0.55;
 
 type Point = { x: number; y: number };
 
@@ -55,15 +57,44 @@ export function followIfOutside(board: Board, bounds: Rect) {
     Math.max(1, w - MARGIN) / Math.max(1, bounds.w),
     Math.max(1, h - TOP - bottom - MARGIN) / Math.max(1, bounds.h),
   );
-  setCenter(board, { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 }, Math.min(viewport(board).zoom, maxZoom));
+  const fitZoom = Math.min(viewport(board).zoom, maxZoom);
+  if (w < 640 && fitZoom < READABLE_ZOOM) {
+    void board.flow?.setViewport(
+      { x: MARGIN - bounds.x * READABLE_ZOOM, y: TOP + MARGIN - bounds.y * READABLE_ZOOM, zoom: READABLE_ZOOM },
+      { duration: 250 },
+    );
+    return true;
+  }
+  setCenter(board, { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 }, fitZoom);
   return true;
 }
 
 export function fitPage(board: Board, page: Rect) {
   const { w, h, bottom } = board.screen;
-  const zoom = Math.min((w - 2 * MARGIN) / page.w, (h - TOP - bottom - MARGIN) / page.h);
-  if (!(zoom > 0)) return;
+  const fit = Math.min((w - 2 * MARGIN) / page.w, (h - TOP - bottom - MARGIN) / page.h);
+  if (!(fit > 0)) return;
+  const zoom = w < 640 ? Math.max(fit, READABLE_ZOOM) : fit;
   setCenter(board, { x: page.x + page.w / 2, y: page.y + page.h / 2 }, zoom, false);
+}
+
+/** Fits the board's actual content; on narrow screens it keeps text readable and anchors top-left. */
+export function fitContent(board: Board, page: Rect) {
+  if (!board.nodes.length) return fitPage(board, page);
+  const rects = board.nodes.map((node) => board.bounds(node));
+  const left = Math.min(...rects.map((r) => r.x));
+  const top = Math.min(...rects.map((r) => r.y));
+  const right = Math.max(...rects.map((r) => r.x + r.w));
+  const bottom = Math.max(...rects.map((r) => r.y + r.h));
+  const bounds = { x: left, y: top, w: right - left, h: bottom - top };
+  const { w, h, bottom: dock } = board.screen;
+  const fit = Math.min((w - 2 * MARGIN) / bounds.w, (h - TOP - dock - MARGIN) / bounds.h);
+  if (!(fit > 0)) return;
+  const zoom = w < 640 ? Math.max(fit, READABLE_ZOOM) : fit;
+  if (zoom > fit) {
+    void board.flow?.setViewport({ x: MARGIN - bounds.x * zoom, y: TOP + MARGIN - bounds.y * zoom, zoom }, { duration: 0 });
+    return;
+  }
+  setCenter(board, { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 }, zoom, false);
 }
 
 /** Moves the world point that was centered on `previous` to the center of `board.screen`. */

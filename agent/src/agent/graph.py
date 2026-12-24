@@ -11,7 +11,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
 BASE_URL = "https://api.fireworks.ai/inference/v1"
-MODEL = os.getenv("FIREWORKS_MODEL", "accounts/fireworks/routers/glm-5p3-fast")
+MODEL = os.getenv("FIREWORKS_MODEL", "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast")
 
 PROBE_PROMPT = """You find out what a learner already understands before a course is planned for them. You are given their goal and the exchange so far. Reply with exactly one JSON object: a clarifying question, a quiz question, or your conclusion.
 
